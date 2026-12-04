@@ -17,7 +17,11 @@ function fakeDatabase() {
             if (Number(id) === 14) return { year: YEAR - 1 };
             return undefined;
           }
-          if (sql.includes("session")) return Number(id) === 33 ? { year: YEAR - 1 } : undefined;
+          if (sql.includes("session")) {
+            if (Number(id) === 33) return { year: YEAR - 1 };
+            if (Number(id) === 34) return { year: YEAR + 1 };
+            return undefined;
+          }
           return undefined;
         },
       };
@@ -56,6 +60,34 @@ describe("Competition mutation year guard", () => {
     const documents = createModuleYearGuard({ module: "documents", db: fakeDatabase() });
     assert.throws(
       () => documents({ query: {}, body: {}, path: "/api/sessions/33/submit" }),
+      (error) => error.status === 409 && error.code === "YEAR_READ_ONLY" && error.year === YEAR - 1,
+    );
+  });
+
+  it("accepts current- and next-year Documents mutations and rejects other years", () => {
+    const guard = createModuleYearGuard({ module: "documents", db: fakeDatabase() });
+    const requests = (year) => [
+      { query: {}, body: { year }, path: "/api/admin/sessions" },
+      { query: {}, body: { year }, path: "/api/admin/student-teams" },
+      { query: {}, body: {}, path: `/api/admin/student-teams/${encodeURIComponent("a@test.invalid")}/${year}` },
+      { query: {}, body: {}, path: `/api/admin/years/${year}/files` },
+    ];
+    for (const year of [YEAR, YEAR + 1]) {
+      for (const request of requests(year)) assert.deepEqual(guard(request).years, [year]);
+    }
+    for (const year of [YEAR - 1, YEAR + 2]) {
+      for (const request of requests(year)) {
+        assert.throws(
+          () => guard(request),
+          (error) => error.status === 409 && error.code === "YEAR_READ_ONLY" && error.year === year,
+        );
+      }
+    }
+    for (const path of ["/api/admin/sessions/34", "/api/sessions/34/submit"]) {
+      assert.deepEqual(guard({ query: {}, body: {}, path }).years, [YEAR + 1]);
+    }
+    assert.throws(
+      () => guard({ query: {}, body: {}, path: "/api/admin/sessions/33" }),
       (error) => error.status === 409 && error.code === "YEAR_READ_ONLY" && error.year === YEAR - 1,
     );
   });

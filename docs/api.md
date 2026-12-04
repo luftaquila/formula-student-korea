@@ -21,7 +21,7 @@ other module tables use the prefix above (Queue `/health` means
 Former standalone, nested `/{module}/api/*`, lifecycle, finalize, snapshot, and version routes are not compatibility APIs and return `404`.
 Modules of disabled [site features](architecture.md#site-configuration) serve no API or UI and also return `404`.
 
-Competition years use `Asia/Seoul`. Reads may select any valid year. Team, vehicle-type, and Inspection mutations may select the current or next KST year; Queue, Registration, Traffic, Score, and Documents mutations remain limited to the current KST year. A year outside the applicable write window returns `409 YEAR_READ_ONLY`. There is no draft/finalize state.
+Competition years use `Asia/Seoul`. Reads may select any valid year. Team, vehicle-type, Inspection, and Documents mutations may select the current or next KST year; Queue, Registration, Traffic, and Score mutations remain limited to the current KST year. A year outside the applicable write window returns `409 YEAR_READ_ONLY`. There is no draft/finalize state.
 
 Competition process health is separate from module compatibility health:
 

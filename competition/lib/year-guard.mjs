@@ -86,21 +86,25 @@ function addDocumentYears(req, db, years) {
   const sessionCapture = path.match(/^\/api\/(?:admin\/)?sessions\/([^/]+)(?:\/submit)?$/)?.[1];
   const sessionId = sessionCapture == null ? null : Number(decodePathCapture(sessionCapture));
   if (Number.isInteger(sessionId)) {
-    addStoredYear(years, db.prepare("SELECT year FROM session WHERE id = ?").get(sessionId)?.year);
+    addStoredYear(
+      years,
+      db.prepare("SELECT year FROM session WHERE id = ?").get(sessionId)?.year,
+      assertCompetitionPreparationYear,
+    );
     return;
   }
   if (path === "/api/admin/sessions" || path === "/api/admin/student-teams") {
-    addExplicitYear(years, req.body?.year);
+    addExplicitYear(years, req.body?.year, assertCompetitionPreparationYear);
     return;
   }
   const studentTeamYear = path.match(/^\/api\/admin\/student-teams\/[^/]+\/([^/]+)$/)?.[1];
   if (studentTeamYear != null) {
-    addExplicitYear(years, decodePathCapture(studentTeamYear));
+    addExplicitYear(years, decodePathCapture(studentTeamYear), assertCompetitionPreparationYear);
     return;
   }
   const fileYear = path.match(/^\/api\/admin\/years\/([^/]+)\/files$/)?.[1];
   if (fileYear != null) {
-    addExplicitYear(years, decodePathCapture(fileYear));
+    addExplicitYear(years, decodePathCapture(fileYear), assertCompetitionPreparationYear);
     return;
   }
   years.add(currentCompetitionYear());
@@ -173,7 +177,7 @@ export function createModuleYearGuard({ module, db }) {
     else years.add(currentCompetitionYear());
     if (credentialedRead) return { module, years: [] };
     if (years.size === 0) years.add(currentCompetitionYear());
-    const assertWritableYear = module === "inspection"
+    const assertWritableYear = module === "inspection" || module === "documents"
       ? assertCompetitionPreparationYear
       : assertCurrentCompetitionYear;
     for (const year of years) assertWritableYear(year);

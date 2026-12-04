@@ -140,8 +140,9 @@ still converges rows left in an older layout, for example from a restored backup
 `competition_team` is the only team source of truth. Its `id` is the stable identity used by operational rows. Team number, university, team name, and vehicle-type name are mutable projections updated transactionally in the shared database.
 
 Competition years use `Asia/Seoul`. Reads accept any valid year; Team, vehicle-type,
-and Inspection writes accept the current or next year. Other Competition writes
-accept only the current year; violations return `409 YEAR_READ_ONLY`.
+Inspection, and Documents writes accept the current or next year. Other Competition
+writes accept only the current year; violations return `409 YEAR_READ_ONLY`.
+Documents sends scheduled notifications only for sessions of those two years.
 There is no draft/finalize state, roster version, snapshot, or soft-delete inference.
 
 Teams are created individually or imported once into an empty current or next year. A full import is not a replacement operation. Teams are never deleted through the service; setting `active: false` preserves history and clears only transient Queue/Registration/Traffic state. A team can be edited later without changing its stable ID. Vehicle types are year-scoped and may be created, edited, or deleted in the current or next year.
