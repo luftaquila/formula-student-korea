@@ -7,7 +7,7 @@ import { useTableHeadBand } from "@shared/browser/useTableHeadBand.js";
 import { parseDbTimestamp } from "@shared/common/parse-timestamp.js";
 import { formatDateLines } from "@shared/common/format-date.js";
 import { permissionComputed } from "@shared/browser/officialsStore.js";
-import { currentCompetitionYear } from "@shared/common/competition-year.mjs";
+import { currentCompetitionYear, isCompetitionPreparationYear } from "@shared/common/competition-year.mjs";
 
 const { notyf } = useNotification();
 const canManage = permissionComputed("documents.manage");
@@ -21,6 +21,8 @@ const BASE_URL = "/competition/api/v1/documents";
 const loading = ref(true);
 const years = ref([]);
 const selectedYear = ref(null);
+const isReadOnly = computed(() => selectedYear.value != null && !isCompetitionPreparationYear(selectedYear.value));
+const canEdit = computed(() => canManage.value && !isReadOnly.value);
 const sessions = ref([]);
 const entries = ref({});
 const studentTeams = ref([]);
@@ -313,6 +315,8 @@ onUnmounted(() => {
       </div>
     </div>
 
+    <div v-if="isReadOnly" class="readonly-banner">읽기 전용 모드</div>
+
     <div v-if="loading" class="loading">
       <div class="loading-spinner"></div>
     </div>
@@ -359,7 +363,7 @@ onUnmounted(() => {
                     <span v-if="e.type" class="badge" :class="'badge-type-' + getTypeColor(e.type)">{{ e.type }}</span>
                   </td>
                   <td v-if="showAccount" class="col-account">
-                    <div v-if="canManage" class="student-select">
+                    <div v-if="canEdit" class="student-select">
                       <div class="select-display" @click.stop="openDropdown(e.num, $event)">
                         <span v-if="teamStudentMap[e.num]" class="selected-email">{{ studentDisplayName(teamStudentMap[e.num]) }}</span>
                         <span v-else class="select-placeholder">-</span>
@@ -422,7 +426,7 @@ onUnmounted(() => {
       </div>
 
       <!-- 파일 관리 -->
-      <div v-if="canManage" class="card danger-card">
+      <div v-if="canEdit" class="card danger-card">
         <div class="card-header">
           <h3>파일 관리</h3>
         </div>
@@ -440,6 +444,16 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 1rem;
+}
+
+.readonly-banner {
+  background: rgba(245, 158, 11, 0.15);
+  color: var(--accent-warning);
+  padding: 0.75rem 1rem;
+  border-radius: 8px;
+  font-weight: 600;
+  font-size: 0.875rem;
+  text-align: center;
 }
 
 /* 필터 바 (성적표 동일) */

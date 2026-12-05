@@ -183,7 +183,10 @@ onMounted(fetchSession);
 
 <template>
   <div class="submit-container">
-    <button class="btn btn-ghost back-btn" @click="router.push('/')">← 목록으로</button>
+    <button
+      class="btn btn-ghost back-btn"
+      @click="router.push(session ? { path: '/', query: { year: session.year } } : '/')"
+    >← 목록으로</button>
 
     <div v-if="loading" class="loading">
       <div class="loading-spinner"></div>

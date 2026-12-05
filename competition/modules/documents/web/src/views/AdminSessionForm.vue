@@ -4,7 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 import { useNotification } from "@shared/browser/useNotification.js";
 import { request, fetchEntryYears, fetchAdminEntries, fetchVehicleTypes } from "../api.js";
 import { parseDbTimestamp } from "@shared/common/parse-timestamp.js";
-import { currentCompetitionYear } from "@shared/common/competition-year.mjs";
+import { currentCompetitionYear, isCompetitionPreparationYear } from "@shared/common/competition-year.mjs";
 
 const route = useRoute();
 const router = useRouter();
@@ -16,6 +16,7 @@ const saving = ref(false);
 
 const years = ref([]);
 const selectedYear = ref(null);
+const isReadOnly = computed(() => selectedYear.value != null && !isCompetitionPreparationYear(selectedYear.value));
 const entries = ref([]);
 
 const form = ref({
@@ -145,6 +146,7 @@ async function loadSession() {
 }
 
 async function save() {
+  if (isReadOnly.value) return;
   if (!form.value.name.trim()) { notyf.error("세션 이름을 입력하세요."); return; }
   if (!form.value.start || !form.value.end) { notyf.error("시간을 모두 입력하세요."); return; }
   if (form.value.teams.length === 0) { notyf.error("대상 팀을 선택하세요."); return; }
@@ -229,6 +231,8 @@ onMounted(async () => {
     </div>
 
     <template v-else>
+      <div v-if="isReadOnly" class="readonly-banner">읽기 전용 모드</div>
+
       <div class="card">
         <div class="card-header">
           <h3>{{ isEdit ? "세션 수정" : "세션 생성" }}</h3>
@@ -301,7 +305,7 @@ onMounted(async () => {
               </div>
             </div>
 
-            <button type="submit" class="btn btn-primary" :disabled="saving">
+            <button type="submit" class="btn btn-primary" :disabled="saving || isReadOnly">
               {{ saving ? "저장 중..." : isEdit ? "수정" : "생성" }}
             </button>
           </form>
@@ -323,6 +327,16 @@ onMounted(async () => {
 
 .back-btn {
   align-self: flex-start;
+}
+
+.readonly-banner {
+  background: rgba(245, 158, 11, 0.15);
+  color: var(--accent-warning);
+  padding: 0.75rem 1rem;
+  border-radius: 8px;
+  font-weight: 600;
+  font-size: 0.875rem;
+  text-align: center;
 }
 
 .session-form {

@@ -949,6 +949,7 @@ describe('Student API - sessions list', () => {
     assert.ok(data.team);
     assert.equal(data.team.team_num, 1);
     assert.equal(data.team.year, 2026);
+    assert.deepEqual(data.years, [2026]);
     assert.ok(Array.isArray(data.sessions));
     assert.ok(data.sessions.length >= 1);
     assert.ok(data.sessions.find(s => s.id === sessionId));
@@ -959,6 +960,7 @@ describe('Student API - sessions list', () => {
     assert.equal(res.status, 200);
     const data = await res.json();
     assert.equal(data.team, null);
+    assert.deepEqual(data.years, []);
     assert.deepEqual(data.sessions, []);
   });
 });
@@ -1582,7 +1584,13 @@ describe('Historical submission reads', () => {
       assert.equal(listResponse.status, 200);
       const list = await listResponse.json();
       assert.deepEqual(list.team, { team_num: 10, year: 2025 });
+      assert.deepEqual(list.years, [2026, 2025]);
       assert.ok(list.sessions.some((session) => session.id === historicalSessionId));
+
+      const defaultList = await (await client.get('/api/sessions', { cookie: studentCookie })).json();
+      assert.deepEqual(defaultList.team, { team_num: 1, year: 2026 });
+      assert.deepEqual(defaultList.years, [2026, 2025]);
+      assert.ok(!defaultList.sessions.some((session) => session.id === historicalSessionId));
 
       const fileResponse = await fetch(
         `${baseUrl}/api/submissions/${historicalSubmissionId}/files/${historicalFileId}`,

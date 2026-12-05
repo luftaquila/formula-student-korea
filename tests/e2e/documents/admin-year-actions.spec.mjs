@@ -9,10 +9,12 @@ import {
 } from "../helpers/documents.mjs";
 
 const YEAR = currentCompetitionYear();
+const PREV_YEAR = YEAR - 1;
 const NEXT_YEAR = YEAR + 1;
 const SESSION_NAME = "E2E 연도별 다운로드 격리 세션";
+const API = "/competition/api/v1/documents";
 
-async function exposeNextYear(page) {
+async function exposeYears(page, extraYears) {
   await page.route("**/competition/api/v1/meta", async (route) => {
     const response = await route.fetch();
     const meta = await response.json();
@@ -20,10 +22,23 @@ async function exposeNextYear(page) {
       response,
       json: {
         ...meta,
-        years: [...new Set([...meta.years, NEXT_YEAR])].sort((a, b) => b - a),
+        years: [...new Set([...meta.years, ...extraYears])].sort((a, b) => b - a),
       },
     });
   });
+}
+
+// Serve the current-year roster for the past year so its team rows render.
+async function reuseCurrentEntriesFor(page, year) {
+  await page.route(
+    (url) => url.pathname === `${API}/admin/entries` && url.searchParams.get("year") === String(year),
+    async (route) => {
+      const current = new URL(route.request().url());
+      current.searchParams.set("year", String(YEAR));
+      const response = await route.fetch({ url: current.toString() });
+      await route.fulfill({ response });
+    },
+  );
 }
 
 async function expectDescendingYearsWithCurrentSelected(yearSelect) {
@@ -67,7 +82,7 @@ test.describe("Documents admin year-level actions", () => {
   });
 
   test("lists years descending without changing the Documents default year", async ({ page }) => {
-    await exposeNextYear(page);
+    await exposeYears(page, [NEXT_YEAR]);
     await page.goto("/documents/admin");
     await waitForPageReady(page);
 
@@ -78,6 +93,64 @@ test.describe("Documents admin year-level actions", () => {
     const sessionYear = page.locator(".session-form select.form-select");
     await expect(sessionYear).toBeVisible();
     await expectDescendingYearsWithCurrentSelected(sessionYear);
+  });
+
+  test("marks years outside the write window read-only", async ({ page }) => {
+    await exposeYears(page, [NEXT_YEAR, PREV_YEAR]);
+    await reuseCurrentEntriesFor(page, PREV_YEAR);
+    await page.goto("/documents/admin");
+    await waitForPageReady(page);
+
+    const yearSelect = page.locator(".filter-bar select.filter-input").first();
+    const banner = page.locator(".readonly-banner");
+    const purge = page.getByRole("button", { name: "파일 정리" });
+    await expect(yearSelect).toHaveValue(String(YEAR));
+    await expect(page.locator(".student-select").first()).toBeVisible();
+    await expect(purge).toBeVisible();
+    await expect(banner).toHaveCount(0);
+
+    await yearSelect.selectOption(String(NEXT_YEAR));
+    await expect(purge).toBeVisible();
+    await expect(banner).toHaveCount(0);
+
+    await yearSelect.selectOption(String(PREV_YEAR));
+    await expect(banner).toBeVisible();
+    await expect(page.locator(".entry-num").first()).toBeVisible();
+    await expect(page.locator(".student-select")).toHaveCount(0);
+    await expect(purge).toHaveCount(0);
+
+    await page.getByRole("link", { name: "세션 생성" }).click();
+    const formYear = page.locator(".session-form select.form-select");
+    const submit = page.locator(".session-form button[type=submit]");
+    await expect(formYear).toHaveValue(String(YEAR));
+    await expect(submit).toBeEnabled();
+    await formYear.selectOption(String(PREV_YEAR));
+    await expect(banner).toBeVisible();
+    await expect(submit).toBeDisabled();
+    await formYear.selectOption(String(NEXT_YEAR));
+    await expect(banner).toHaveCount(0);
+    await expect(submit).toBeEnabled();
+  });
+
+  test("shows a past-year session read-only", async ({ page }) => {
+    const actions = page.locator(".header-actions");
+    await page.goto(`/documents/admin/session/${sessionId}`);
+    await waitForPageReady(page);
+    await expect(actions.getByRole("link", { name: "수정" })).toBeVisible();
+    await expect(actions.getByRole("button", { name: "삭제" })).toBeVisible();
+    await expect(page.locator(".readonly-banner")).toHaveCount(0);
+
+    await page.route((url) => url.pathname === `${API}/admin/sessions/${sessionId}/status`, async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      await route.fulfill({ response, json: { ...json, session: { ...json.session, year: PREV_YEAR } } });
+    });
+    await page.reload();
+    await waitForPageReady(page);
+    await expect(page.locator(".readonly-banner")).toBeVisible();
+    await expect(actions.getByRole("button", { name: "다운로드" })).toBeVisible();
+    await expect(actions.getByRole("link", { name: "수정" })).toHaveCount(0);
+    await expect(actions.getByRole("button", { name: "삭제" })).toHaveCount(0);
   });
 
   test("downloads current-year files as a zip from the dashboard", async ({ page }) => {

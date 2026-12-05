@@ -7,6 +7,7 @@ import { usePersistentTypeFilters } from "@shared/browser/usePersistentTypeFilte
 import { useTableHeadBand } from "@shared/browser/useTableHeadBand.js";
 import { formatDate, formatDateLines, formatSize } from "@shared/common/format-date.js";
 import { permissionComputed } from "@shared/browser/officialsStore.js";
+import { isCompetitionPreparationYear } from "@shared/common/competition-year.mjs";
 
 const route = useRoute();
 const router = useRouter();
@@ -22,6 +23,8 @@ const BASE_URL = "/competition/api/v1/documents";
 
 const loading = ref(true);
 const session = ref(null);
+const isReadOnly = computed(() => session.value != null && !isCompetitionPreparationYear(session.value.year));
+const canEdit = computed(() => canManage.value && !isReadOnly.value);
 const status = ref([]);
 const entries = ref({});
 const students = ref([]);
@@ -160,7 +163,7 @@ function toggleExpand(teamNum) {
 }
 
 async function deleteSession() {
-  if (!canManage.value) return;
+  if (!canEdit.value) return;
   if (!confirm("이 세션을 삭제하시겠습니까? 모든 제출 파일도 삭제됩니다.")) return;
   try {
     await request(`/api/admin/sessions/${route.params.id}`, { method: "DELETE" });
@@ -183,14 +186,16 @@ onMounted(loadStatus);
     <template v-else-if="session">
       <button class="btn btn-ghost back-btn" @click="router.push('/admin')">← 목록으로</button>
 
+      <div v-if="isReadOnly" class="readonly-banner">읽기 전용 모드</div>
+
       <!-- 세션 정보 카드 -->
       <div class="card team-table-card">
         <div class="card-header">
           <h3>{{ session.name }}</h3>
           <div class="header-actions">
             <button class="btn btn-sm btn-ghost" @click="downloadSessionArchive">다운로드</button>
-            <router-link v-if="canManage" :to="'/admin/session/' + session.id + '/edit'" class="btn btn-sm btn-ghost">수정</router-link>
-            <button v-if="canManage" class="btn btn-sm btn-danger" @click="deleteSession">삭제</button>
+            <router-link v-if="canEdit" :to="'/admin/session/' + session.id + '/edit'" class="btn btn-sm btn-ghost">수정</router-link>
+            <button v-if="canEdit" class="btn btn-sm btn-danger" @click="deleteSession">삭제</button>
           </div>
         </div>
         <div class="card-body">
@@ -368,6 +373,16 @@ onMounted(loadStatus);
 
 .back-btn {
   align-self: flex-start;
+}
+
+.readonly-banner {
+  background: rgba(245, 158, 11, 0.15);
+  color: var(--accent-warning);
+  padding: 0.75rem 1rem;
+  border-radius: 8px;
+  font-weight: 600;
+  font-size: 0.875rem;
+  text-align: center;
 }
 
 /* 세션 정보 카드 */

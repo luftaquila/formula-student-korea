@@ -1,24 +1,39 @@
 <script setup>
-import { ref, onMounted, computed } from "vue";
+import { ref, onMounted, computed, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
 import { request, fetchEntries } from "../api.js";
 import { parseDbTimestamp } from "@shared/common/parse-timestamp.js";
 import { formatDate } from "@shared/common/format-date.js";
 
+const route = useRoute();
+const router = useRouter();
 const loading = ref(true);
 const team = ref(null);
+const years = ref([]);
 const sessions = ref([]);
 const entries = ref({});
+
+// The list year lives in the URL so returning from a session keeps it.
+function requestedYear() {
+  const year = Number(route.query.year);
+  return Number.isInteger(year) ? year : null;
+}
+
+const selectedYear = computed({
+  get: () => team.value?.year ?? requestedYear(),
+  set: (year) => router.replace({ query: { year } }),
+});
 
 async function load() {
   loading.value = true;
   try {
-    const res = await request("/api/sessions");
+    const year = requestedYear();
+    const res = await request(year == null ? "/api/sessions" : `/api/sessions?year=${year}`);
     const data = await res.json();
     team.value = data.team;
+    years.value = data.years;
     sessions.value = data.sessions;
-    if (team.value) {
-      entries.value = await fetchEntries(team.value.year);
-    }
+    entries.value = team.value ? await fetchEntries(team.value.year) : {};
   } catch { /* redirect handled by api */ }
   finally { loading.value = false; }
 }
@@ -64,11 +79,24 @@ function timestampMs(value) {
   return parseDbTimestamp(value)?.getTime() ?? 0;
 }
 
+watch(() => route.query.year, load);
 onMounted(load);
 </script>
 
 <template>
   <div class="sessions-container">
+    <div v-if="years.length > 1" class="year-bar">
+      <label class="year-label" for="documents-student-year">연도</label>
+      <select
+        id="documents-student-year"
+        class="form-select"
+        data-testid="documents-student-year"
+        v-model="selectedYear"
+      >
+        <option v-for="y in years" :key="y" :value="y">{{ y }}</option>
+      </select>
+    </div>
+
     <div v-if="loading" class="loading">
       <div class="loading-spinner"></div>
     </div>
@@ -123,6 +151,19 @@ onMounted(load);
   max-width: 800px;
   margin: 0 auto;
   width: 100%;
+}
+
+.year-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.year-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-tertiary);
 }
 
 .session-card {
