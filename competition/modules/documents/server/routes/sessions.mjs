@@ -7,6 +7,12 @@ export function registerSessionsRoutes({ app, db, logger }) {
 
   // GET /api/sessions - 내 팀에 열린 세션 목록
   app.get("/api/sessions", (req, res) => {
+    // Students may be mapped in both the current and next year; the client offers
+    // these years so a newer mapping never hides an older year's open sessions.
+    const years = db
+      .prepare("SELECT DISTINCT year FROM student_team WHERE email = ? ORDER BY year DESC")
+      .all(req.user.email)
+      .map((row) => row.year);
     let team;
     if (req.query.year !== undefined) {
       const yearCheck = validateYear(req.query.year);
@@ -21,7 +27,7 @@ export function registerSessionsRoutes({ app, db, logger }) {
         )
         .get(req.user.email);
     }
-    if (!team) return res.json({ team: null, sessions: [] });
+    if (!team) return res.json({ team: null, years, sessions: [] });
 
     const rows = db
       .prepare(
@@ -48,7 +54,7 @@ export function registerSessionsRoutes({ app, db, logger }) {
         : null,
     }));
 
-    res.json({ team, sessions: result });
+    res.json({ team, years, sessions: result });
   });
 
   // GET /api/sessions/:id - 세션 상세

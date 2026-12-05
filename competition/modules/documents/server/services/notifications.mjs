@@ -1,5 +1,5 @@
 import { serviceUrl } from "../../../../../shared/server/services.mjs";
-import { currentCompetitionYear } from "../../../../../shared/common/competition-year.mjs";
+import { competitionPreparationYears } from "../../../../../shared/common/competition-year.mjs";
 
 export function createDocumentNotifications({ options, site, db, now, subtractHours, logger, toKST }) {
   const enableNotificationScheduler = options.enableNotificationScheduler !== false;
@@ -129,11 +129,14 @@ export function createDocumentNotifications({ options, site, db, now, subtractHo
   async function runScheduledNotifications() {
     try {
       const currentTime = now();
+      // Sessions of the current and next year are writable, so their reminders are due
+      // now; past-year reminders stay unsent like every other past-year mutation.
+      const years = competitionPreparationYears();
       const pending = db
         .prepare(
-          "SELECT sn.*, s.name, s.notice, s.start_at, s.end_at, s.late_end_at, s.year FROM scheduled_notification sn JOIN session s ON sn.session_id = s.id WHERE sn.sent = 0 AND sn.scheduled_at <= ? AND s.year = ?",
+          `SELECT sn.*, s.name, s.notice, s.start_at, s.end_at, s.late_end_at, s.year FROM scheduled_notification sn JOIN session s ON sn.session_id = s.id WHERE sn.sent = 0 AND sn.scheduled_at <= ? AND s.year IN (${years.map(() => "?").join(", ")})`,
         )
-        .all(currentTime, currentCompetitionYear());
+        .all(currentTime, ...years);
 
       for (const n of pending) {
         try {

@@ -21,7 +21,7 @@ other module tables use the prefix above (Queue `/health` means
 Former standalone, nested `/{module}/api/*`, lifecycle, finalize, snapshot, and version routes are not compatibility APIs and return `404`.
 Modules of disabled [site features](architecture.md#site-configuration) serve no API or UI and also return `404`.
 
-Competition years use `Asia/Seoul`. Reads may select any valid year. Team, vehicle-type, and Inspection mutations may select the current or next KST year; Queue, Registration, Traffic, Score, and Documents mutations remain limited to the current KST year. A year outside the applicable write window returns `409 YEAR_READ_ONLY`. There is no draft/finalize state.
+Competition years use `Asia/Seoul`. Reads may select any valid year. Team, vehicle-type, Inspection, and Documents mutations may select the current or next KST year; Queue, Registration, Traffic, and Score mutations remain limited to the current KST year. A year outside the applicable write window returns `409 YEAR_READ_ONLY`. There is no draft/finalize state.
 
 Competition process health is separate from module compatibility health:
 
@@ -487,7 +487,7 @@ mutation endpoint. `answer_updated_by`, `answer_updated_at`, `memo_updated_by`, 
 | Method | Path | Role | Request | Response | Description |
 |--------|------|------|---------|----------|-------------|
 | GET | `/entries` | student | `?year=` | `{ num: { univ, team, type, active } }` | 로그인 학생에게 해당 연도의 자기 매핑 팀만 반환. 비활성 팀도 포함 |
-| GET | `/sessions` | student | `?year=` | `{ team, sessions }` | My team's sessions and latest submission for the selected year; defaults to the latest mapped year |
+| GET | `/sessions` | student | `?year=` | `{ team, years, sessions }` | My team's sessions and latest submission for the selected year; defaults to the latest mapped year. `years` lists every mapped year, newest first |
 | GET | `/sessions/:id` | student | — | `{ session, team_num, submission, files }` | Session detail with files |
 | POST | `/sessions/:id/submit` | student | `multipart/form-data` | `{ id, submitted_at, is_late, total_size }` | Upload files (validates time window, extensions, size) |
 | GET | `/submissions/:subId/files/:fileId` | student | — | File stream | Download own submission file (PDF/text/image/AV → `inline`, other → `attachment`) |

@@ -489,6 +489,76 @@ describe("Competition modular monolith", () => {
     }
   });
 
+  it("allows next-year Documents mappings, sessions, and submissions while rejecting other years", async () => {
+    const fixture = fixtureRoot();
+    fixtures.push(fixture);
+    const created = createCompetitionApp({
+      dbPath: fixture.dbPath, staticRoots: fixture.staticRoots, uploadRoot: fixture.uploadRoot,
+      validateUser: TRUST_JWT, enableNotificationScheduler: false,
+    });
+    const { server, baseUrl } = await startServer(created.app);
+    const client = createClient(baseUrl);
+    const admin = makeAuthCookie({ email: "admin@test.invalid", name: "Admin", role: "admin" });
+    const email = "next-year@test.invalid";
+    const api = "/competition/api/v1/documents";
+    const openWindow = {
+      start_at: new Date(Date.now() - 60_000).toISOString(),
+      end_at: new Date(Date.now() + 3_600_000).toISOString(),
+    };
+    try {
+      const team = created.teams.createTeam(YEAR + 1, { number: 7, university: "Next U", name: "Next T" });
+      const mapped = await client.post(`${api}/admin/student-teams`, {
+        cookie: admin, body: { email, team_num: 7, year: YEAR + 1 },
+      });
+      assert.equal(mapped.status, 201, await mapped.clone().text());
+      assert.equal(created.db.prepare(
+        "SELECT team_id FROM student_team WHERE email = ? AND year = ?",
+      ).get(email, YEAR + 1).team_id, team.id);
+
+      const session = await client.post(`${api}/admin/sessions`, {
+        cookie: admin,
+        body: { name: "Next-year report", ...openWindow, year: YEAR + 1, teams: [7], allowed_extensions: "pdf" },
+      });
+      assert.equal(session.status, 201, await session.clone().text());
+      const { id: sessionId } = await session.json();
+
+      const form = new FormData();
+      form.append("files", new Blob(["next-year payload"], { type: "application/pdf" }), "report.pdf");
+      const submitted = await fetch(`${baseUrl}${api}/sessions/${sessionId}/submit`, {
+        method: "POST",
+        headers: { Cookie: makeAuthCookie({ email, name: "Next Student", role: "student" }) },
+        body: form,
+      });
+      assert.equal(submitted.status, 200, await submitted.clone().text());
+      assert.equal(created.db.prepare(
+        "SELECT team_id FROM submission WHERE session_id = ?",
+      ).get(sessionId).team_id, team.id);
+
+      for (const year of [YEAR - 1, YEAR + 2]) {
+        for (const [route, body] of [
+          ["admin/student-teams", { email: "other@test.invalid", team_num: 7, year }],
+          ["admin/sessions", { name: "Out of window", ...openWindow, year, teams: [7] }],
+        ]) {
+          const rejected = await client.post(`${api}/${route}`, { cookie: admin, body });
+          assert.equal(rejected.status, 409, await rejected.clone().text());
+          assert.equal((await rejected.json()).code, "YEAR_READ_ONLY");
+        }
+      }
+      assert.equal(created.db.prepare("SELECT COUNT(*) AS count FROM session").get().count, 1);
+      assert.equal(created.db.prepare("SELECT COUNT(*) AS count FROM student_team").get().count, 1);
+
+      const unmapped = await client.delete(
+        `${api}/admin/student-teams/${encodeURIComponent(email)}/${YEAR + 1}`,
+        { cookie: admin },
+      );
+      assert.equal(unmapped.status, 200, await unmapped.clone().text());
+      assert.equal(created.db.prepare("SELECT COUNT(*) AS count FROM student_team").get().count, 0);
+    } finally {
+      await stopServer(server);
+      created.close();
+    }
+  });
+
   it("normalizes persisted prior-year booth occupancy without touching either year history", async () => {
     const fixture = fixtureRoot();
     fixtures.push(fixture);
@@ -1238,6 +1308,53 @@ describe("Competition modular monolith", () => {
         before: { sent: 0 },
         after: { sent: 1 },
       });
+    } finally {
+      await created.close();
+    }
+  });
+
+  it("sends due Documents reminders for next-year sessions and leaves past-year reminders pending", async () => {
+    const fixture = fixtureRoot();
+    fixtures.push(fixture);
+    const calls = [];
+    const created = createCompetitionApp({
+      dbPath: fixture.dbPath, staticRoots: fixture.staticRoots, uploadRoot: fixture.uploadRoot,
+      validateUser: TRUST_JWT, enableNotificationScheduler: false,
+      sendNotificationEmail: async (_subject, _html, recipient) => {
+        calls.push(recipient);
+        return { ok: true };
+      },
+    });
+    try {
+      const nextTeam = created.teams.createTeam(YEAR + 1, { number: 51, university: "Next U", name: "Next T" });
+      const pastTeamId = Number(created.db.prepare(`
+        INSERT INTO competition_team (year, num, univ, name) VALUES (?, 52, 'Past U', 'Past T')
+      `).run(YEAR - 1).lastInsertRowid);
+      const notificationIds = new Map();
+      for (const [year, number, teamId, recipient] of [
+        [YEAR + 1, 51, nextTeam.id, "next-notify@test.invalid"],
+        [YEAR - 1, 52, pastTeamId, "past-notify@test.invalid"],
+      ]) {
+        created.db.prepare("INSERT INTO student_team (email, team_num, year, team_id) VALUES (?, ?, ?, ?)")
+          .run(recipient, number, year, teamId);
+        const sessionId = Number(created.db.prepare(`
+          INSERT INTO session (name, notice, start_at, end_at, late_end_at, created_by, year)
+          VALUES (?, '', '2020-01-01', '2030-01-01', '', 'admin', ?)
+        `).run(`Reminder ${year}`, year).lastInsertRowid);
+        created.db.prepare("INSERT INTO session_team (session_id, team_num, team_id) VALUES (?, ?, ?)")
+          .run(sessionId, number, teamId);
+        notificationIds.set(year, Number(created.db.prepare(`
+          INSERT INTO scheduled_notification (session_id, type, scheduled_at)
+          VALUES (?, 'session_open', '2000-01-01T00:00:00.000Z')
+        `).run(sessionId).lastInsertRowid));
+      }
+
+      await created.modules.documents.processScheduledNotifications();
+
+      assert.deepEqual(calls, ["next-notify@test.invalid"]);
+      const sent = created.db.prepare("SELECT sent FROM scheduled_notification WHERE id = ?");
+      assert.equal(sent.get(notificationIds.get(YEAR + 1)).sent, 1);
+      assert.equal(sent.get(notificationIds.get(YEAR - 1)).sent, 0);
     } finally {
       await created.close();
     }
