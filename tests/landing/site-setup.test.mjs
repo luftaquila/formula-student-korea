@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
+import { parse as parseYaml } from "yaml";
 import { createRequire } from "node:module";
 
 import { renderLandingIndex, setupSite } from "../../landing/site-setup.mjs";
@@ -56,9 +57,23 @@ test("every packaged route snippet belongs to a site feature", () => {
   assert.match(caddyfile, /^\s*import \/etc\/caddy\/routes\.d\/\*\.caddy$/m);
   for (const file of snippets) {
     // Each upstream appears only in its snippet, so a disabled feature has no route.
-    const upstream = fs.readFileSync(path.join("landing/routes", file), "utf8").match(/reverse_proxy (\S+)/)[1];
-    assert.equal(caddyfile.includes(upstream), false, upstream);
+    const snippet = fs.readFileSync(path.join("landing/routes", file), "utf8");
+    const upstreams = [...snippet.matchAll(/reverse_proxy (\S+)/g)].map(match => match[1]);
+    // The Files route first consults Auth, which is always deployed.
+    const targets = upstreams.filter(target => target !== "auth:9100");
+    assert.ok(targets.length, file);
+    for (const target of targets) assert.equal(caddyfile.includes(target), false, target);
   }
+});
+
+test("FileBrowser consumes only the proxy identity and cannot publish unauthenticated shares", () => {
+  const config = parseYaml(fs.readFileSync("filebrowser/config.yaml", "utf8"));
+  assert.equal(config.server.baseURL, "/files");
+  assert.equal(config.auth.methods.password.enabled, false);
+  assert.equal(config.auth.methods.proxy.enabled, true);
+  assert.equal(config.auth.methods.proxy.header.toLowerCase(), "x-forwarded-user");
+  assert.equal(config.userDefaults.permissions.share, false);
+  assert.equal(config.userDefaults.permissions.admin, false);
 });
 
 test("the unconfigured landing page keeps the FSK title and the packaged host-aware image", () => {

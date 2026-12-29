@@ -7,6 +7,9 @@ import path from "node:path";
 import {
   createClient, makeAuthCookie, setupTestEnv, startServer, stopServer, testSite, TRUST_JWT,
 } from "../helpers/test-utils.mjs";
+import uiModules from "../../competition/ui-modules.json" with { type: "json" };
+import { COMPETITION_SERVICES } from "../../shared/common/service-names.js";
+import { logAggregationTargets, serviceUrl } from "../../shared/server/services.mjs";
 import { validateCompetitionDatabase } from "../../competition/lib/database-validation.mjs";
 
 setupTestEnv();
@@ -42,6 +45,9 @@ async function startCompetition(features, options = {}) {
   for (const name of ["entry", "queue", "registration", "inspection", "traffic", "score", "documents"]) {
     staticRoots[name] = path.join(root, name);
     fs.mkdirSync(staticRoots[name]);
+    fs.mkdirSync(path.join(staticRoots[name], "assets"));
+    fs.writeFileSync(path.join(staticRoots[name], "assets", "app-09fea7.js"), name);
+    fs.writeFileSync(path.join(staticRoots[name], "env-config.js"), name);
     fs.writeFileSync(path.join(staticRoots[name], "index.html"),
       `<html><head><title>${name}</title></head><body>${name}</body></html>`);
   }
@@ -144,4 +150,46 @@ describe("Competition modules follow the enabled site features", () => {
       await competition.stop();
     }
   });
+});
+
+it("maps all packaged UIs to their gated entries, cache policy and log endpoints", async () => {
+  const names = ["entry", "queue", "registration", "inspection", "traffic", "score", "documents"];
+  assert.deepEqual(Object.keys(uiModules), names);
+  assert.deepEqual(COMPETITION_SERVICES, names);
+  const targets = logAggregationTargets(names);
+  const { client, baseUrl, stop } = await startCompetition([...names, "email"].join(","));
+  try {
+    for (const name of names) {
+      const prefix = "/" + name;
+      const endpoint = "/competition/api/v1" + (name === "entry" ? "" : prefix) + "/logs";
+      assert.equal(targets[name], serviceUrl("competition") + endpoint);
+      assert.equal((await client.get(endpoint, { cookie: adminCookie })).status, 200);
+      const asset = await client.get(prefix + "/assets/app-09fea7.js");
+      assert.equal(await asset.text(), name);
+      assert.equal(asset.headers.get("cache-control"), "public, max-age=31536000, immutable");
+      const env = await client.get(prefix + "/env-config.js", { cookie: adminCookie });
+      assert.equal(env.status, 200, name + " env " + env.status);
+      assert.equal(env.headers.get("cache-control"), "no-cache");
+      assert.equal(await env.text(), name);
+      const reader = name === "documents"
+        ? makeAuthCookie({ email: "student@test.com", name: "Student", role: "student" }) : adminCookie;
+      if (name === "documents") {
+        assert.equal((await client.get(prefix + "/env-config.js", { cookie: reader })).status, 200);
+        assert.equal((await client.get(prefix + "/admin", { cookie: adminCookie })).status, 200);
+        assert.equal((await fetch(baseUrl + prefix + "/env-config.js", { redirect: "manual" })).status, 302);
+      }
+      for (const route of ["/index.html", "/settings/deep"]) {
+        const res = await client.get(prefix + route, { cookie: reader });
+        assert.equal(res.status, 200, prefix + route);
+        assert.equal(res.headers.get("cache-control"), "no-cache");
+        assert.ok((await res.text()).includes("<title>TC " + name + "</title>"));
+      }
+    }
+    for (const path of ["/entry/", "/entry/index.html", "/entry/deep", "/entry/env-config.js", "/entry/assets/missing.js"]) {
+      const res = await fetch(baseUrl + path, { redirect: "manual" });
+      assert.ok([302, 401].includes(res.status), path + " " + res.status);
+    }
+  } finally {
+    await stop();
+  }
 });

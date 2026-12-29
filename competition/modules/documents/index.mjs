@@ -39,6 +39,9 @@ export function createDocumentsApp(options = {}) {
           : access.permission("documents.manage");
       }
       if (req.path.startsWith("/api/")) return access.student;
+      if (req.path === "/env-config.js") {
+        return access.anyOf(access.student, access.permission("documents.operate"));
+      }
       if (req.path.startsWith("/admin")) return access.permission("documents.operate");
       return access.student;
     },

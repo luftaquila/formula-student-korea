@@ -52,65 +52,16 @@
 		}
 	}
 
-	# Competition modular monolith. UI prefixes stay stable while all API/SSE
-	# traffic uses the explicit versioned namespace.
-	handle /competition/* {
-		request_header -X-Internal-Service
-		request_header -Authuser
-		reverse_proxy competition:9200
-	}
-
-	# Entry UI
+	# Preserve prefixes for all Competition UIs and the versioned API/SSE.
 	redir /entry /entry/
-	handle /entry/* {
-		request_header -X-Internal-Service
-		request_header -Authuser
-		reverse_proxy competition:9200
-	}
-
-	# Queue UI
 	redir /queue /queue/
-	handle /queue/* {
-		request_header -X-Internal-Service
-		request_header -Authuser
-		reverse_proxy competition:9200
-	}
-
-	# Registration queue UI
 	redir /registration /registration/
-	handle /registration/* {
-		request_header -X-Internal-Service
-		request_header -Authuser
-		reverse_proxy competition:9200
-	}
-
-	# Inspection UI
 	redir /inspection /inspection/
-	handle /inspection/* {
-		request_header -X-Internal-Service
-		request_header -Authuser
-		reverse_proxy competition:9200
-	}
-
-	# Traffic UI
 	redir /traffic /traffic/
-	handle /traffic/* {
-		request_header -X-Internal-Service
-		request_header -Authuser
-		reverse_proxy competition:9200
-	}
-
-	# Score UI
 	redir /score /score/
-	handle /score/* {
-		request_header -X-Internal-Service
-		request_header -Authuser
-		reverse_proxy competition:9200
-	}
-
-	# Documents UI
 	redir /documents /documents/
-	handle /documents/* {
+	@competition path /competition/* /entry/* /queue/* /registration/* /inspection/* /traffic/* /score/* /documents/*
+	handle @competition {
 		request_header -X-Internal-Service
 		request_header -Authuser
 		reverse_proxy competition:9200

@@ -514,6 +514,14 @@ jobs:
           targets: ${{ steps.shard-plan.outputs.bake_targets }}
           load: true
 
+      - name: Check packaged proxy contracts
+        if: matrix.shard == 'calendar-security'
+        run: |
+          image=$(docker compose --profile local config --format json | jq -er '.services["caddy-local"].image')
+          docker run --rm --network none --entrypoint node \
+            -v "$PWD/tests/landing/caddy-contract.mjs:/tmp/caddy-contract.mjs:ro" \
+            "$image" /tmp/caddy-contract.mjs /etc/caddy
+
       # No --wait: services boot in the background while node/playwright install
       # below, and global-setup polls every 2s for readiness. The compose
       # healthcheck interval is 30s, so --wait blocked ~30s even though the

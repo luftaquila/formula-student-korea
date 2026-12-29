@@ -1,5 +1,6 @@
 import uiModules from "./ui-modules.json" with { type: "json" };
-import { htmlEntries, htmlPage } from "../shared/server/social-image.mjs";
+import { servicePort } from "../shared/server/services.mjs";
+import { htmlPage } from "../shared/server/social-image.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,7 +22,6 @@ import { ensureCompetitionTeamSchema } from "./lib/team-store.mjs";
 import { createTeamsModule } from "./modules/teams/index.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_PORT = 9200;
 const UI_MODULES = Object.freeze(Object.keys(uiModules));
 
 function defaultStaticRoots() {
@@ -33,15 +33,10 @@ function defaultStaticRoots() {
 // Site feature that enables each module. Modules of disabled features still
 // initialize their schema, so every deployment keeps one database contract, but
 // they serve no API or UI and run no background work.
-const MODULE_FEATURES = Object.freeze({
-  teams: "entry",
-  queue: "queue",
-  registration: "registration",
-  inspection: "inspection",
-  traffic: "traffic",
-  score: "score",
-  documents: "documents",
-});
+const MODULE_FEATURES = Object.freeze(Object.fromEntries(
+  Object.entries(uiModules).map(([feature, module]) => [module, feature]),
+));
+const FLAT_MODULES = UI_MODULES.filter(name => name !== "entry");
 
 // The participant lookup page of the Queue SPA. With Registration enabled and
 // Queue disabled, only this page and its static files are served.
@@ -54,16 +49,6 @@ function mountUi(app, prefix, staticRoot, moduleApp, site) {
   // serves its SPA. Without this pass, consolidating static hosting would
   // silently make every module UI public even though its API stayed gated.
   app.use(prefix, moduleApp);
-  app.use(prefix, htmlEntries(staticRoot, site));
-  app.use(prefix, express.static(staticRoot, {
-    index: false,
-    fallthrough: true,
-    setHeaders(res, filePath) {
-      if (filePath.endsWith("index.html") || filePath.endsWith("env-config.js")) {
-        res.setHeader("Cache-Control", "no-cache");
-      }
-    },
-  }));
   app.get([prefix, `${prefix}/{*splat}`], htmlPage("index.html", staticRoot, { site }));
 }
 
@@ -225,7 +210,7 @@ export function createCompetitionApp(options = {}) {
       teams.app(req, res, next);
     });
   }
-  for (const name of ["queue", "registration", "inspection", "traffic", "score", "documents"]) {
+  for (const name of FLAT_MODULES) {
     if (enabled[name]) mountFlatModuleApi(app, `/competition/api/v1/${name}`, modules[name].app);
   }
 
@@ -249,8 +234,8 @@ export function createCompetitionApp(options = {}) {
   if (enabled.queue || enabled.registration) {
     mountUi(app, "/queue", staticRoots.queue, queue.app, site);
   }
-  for (const name of ["registration", "inspection", "traffic", "score", "documents"]) {
-    if (enabled[name]) mountUi(app, `/${name}`, staticRoots[name], modules[name].app, site);
+  for (const name of FLAT_MODULES) {
+    if (name !== "queue" && enabled[name]) mountUi(app, `/${name}`, staticRoots[name], modules[name].app, site);
   }
 
   app.use((req, res) => res.status(404).json({ code: "NOT_FOUND" }));
@@ -341,8 +326,8 @@ export function createShutdownHandler({
 }
 
 if (import.meta.filename === process.argv[1]) {
-  const port = Number(process.env.PORT || DEFAULT_PORT);
-  const created = createCompetitionApp({ port });
+  const port = Number(process.env.PORT || servicePort("competition"));
+  const created = createCompetitionApp();
   const server = created.app.listen(port, () => {
     console.log(`Competition service running on port ${port}`);
     created.start().catch((error) => console.error(`[competition] startup task failed: ${error.message || error}`));
