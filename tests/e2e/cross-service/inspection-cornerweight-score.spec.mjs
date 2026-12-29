@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady, scoreTable } from "../helpers/utils.mjs";
+import { storageStatePath, scoreTable } from "../helpers/utils.mjs";
 import { getAuthCookie, BASE_URL } from "../helpers/auth.mjs";
 
 // Corner-weight (코너웨이트) propagation, inspection → score:
@@ -113,7 +113,6 @@ test.describe("Inspection corner-weight answer propagates to score dashboard", (
 
     // Open the score dashboard.
     await page.goto("/score");
-    await waitForPageReady(page);
 
     const table = scoreTable(page);
     await expect(table).toBeVisible({ timeout: 10000 });
@@ -151,7 +150,6 @@ test.describe("Inspection corner-weight answer propagates to score dashboard", (
     // It now renders every category from /api/sheet/summary, so the column must appear
     // in the header AND as a result cell on each team row.
     await page.goto("/inspection");
-    await waitForPageReady(page);
 
     const table = page.locator(".sheet-table");
     await expect(table).toBeVisible({ timeout: 10000 });

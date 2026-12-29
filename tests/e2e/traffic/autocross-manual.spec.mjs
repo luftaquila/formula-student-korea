@@ -7,7 +7,6 @@ import {
   installTestClock,
   setCustomEventName,
   storageStatePath,
-  waitForPageReady,
 } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
@@ -28,7 +27,6 @@ test.describe("Autocross manual mode measurement", () => {
   test.beforeEach(async ({ page }) => {
     await installTestClock(page);
     await page.goto("/traffic/autocross");
-    await waitForPageReady(page);
   });
 
   test("enables manual mode and measures a record (start → finish)", async ({ page }) => {

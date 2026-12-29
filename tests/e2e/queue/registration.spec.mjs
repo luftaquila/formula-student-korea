@@ -3,7 +3,6 @@ import {
   expectNotification,
   expectNotificationAfter,
   storageStatePath,
-  waitForPageReady,
 } from "../helpers/utils.mjs";
 import { createInspectionQueue } from "../helpers/inspection-queue.mjs";
 
@@ -18,7 +17,6 @@ test.describe("Queue registration", () => {
   const queue = createInspectionQueue(TYPE);
   test.beforeEach(async ({ page }) => {
     await page.goto("/queue/register");
-    await waitForPageReady(page);
   });
 
   test.afterEach(() => queue.cleanup());

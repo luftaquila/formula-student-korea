@@ -2,7 +2,6 @@ import { test, expect } from "@playwright/test";
 import {
   expectNotification,
   expectNotificationAfter,
-  waitForPageReady,
 } from "../helpers/utils.mjs";
 
 // rank-realtime.spec.mjs owns entries 1-3 on the electric queue in this shard.
@@ -13,7 +12,6 @@ const NO_QUEUE_ENTRY = 30;
 test.describe("Queue public status page", () => {
   test.beforeEach(async ({ page }) => {
     await page.goto("/queue");
-    await waitForPageReady(page);
   });
 
   test("renders its empty state and gives immediate entry feedback", async ({ page }) => {

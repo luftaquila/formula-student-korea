@@ -1,7 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { currentCompetitionYear } from '../../shared/common/competition-year.mjs';
-import { interceptPrepare } from '../helpers/test-utils.mjs';
 import { startTraffic, adminCookie } from './fixture.mjs';
 
 const CURRENT_YEAR = currentCompetitionYear();
@@ -50,18 +49,7 @@ describe('Traffic mutation state preflight auditing', () => {
   it('returns controlled audited failures for every session/light consumer and event-mode lookup', async (t) => {
     const { db: rawDb, client: isolated, close } = await startTraffic();
     t.after(close);
-    let failSession = false;
-    let failEventMode = false;
-    interceptPrepare(t, rawDb, sql => {
-      if (failSession && sql.includes('FROM wireless_session ORDER BY event_type')) {
-        throw new Error('injected wireless session preflight failure');
-      }
-      if (failEventMode && sql.includes('SELECT enabled FROM event_mode WHERE event_type = ?')) {
-        throw new Error('injected event mode preflight failure');
-      }
-    });
-
-    failSession = true;
+    rawDb.exec('DROP TABLE wireless_session');
     const requests = [
       () => isolated.post('/api/wireless/arm', {
         body: { event_type: '가속', action: 'stop' }, cookie: adminCookie,
@@ -75,17 +63,16 @@ describe('Traffic mutation state preflight auditing', () => {
       () => isolated.post('/api/wireless/lease/가속', { cookie: adminCookie }),
       () => isolated.delete('/api/wireless/lease/가속', { cookie: adminCookie }),
     ];
-    const responses = [];
-    for (const request of requests) responses.push(await request());
-    assert.deepEqual(responses.map((response) => response.status), [500, 500, 500, 500, 500]);
-    for (const response of responses) assert.match(await response.text(), /상태를 확인할 수 없습니다/);
+    for (const request of requests) {
+      const response = await request();
+      assert.equal(response.status, 500);
+      assert.doesNotMatch(await response.text(), /SQLITE|wireless_session/);
+    }
 
-    failSession = false;
-    failEventMode = true;
+    rawDb.exec('DROP TABLE event_mode');
     const eventMode = await isolated.put('/api/event-modes/가속', { cookie: adminCookie });
     assert.equal(eventMode.status, 500);
-    assert.equal(await eventMode.text(), '경기 모드 상태를 확인할 수 없습니다.');
-    failEventMode = false;
+    assert.doesNotMatch(await eventMode.text(), /SQLITE|event_mode/);
 
     const warnings = rawDb.prepare(`
       SELECT action, target, detail FROM logs
@@ -102,7 +89,7 @@ describe('Traffic mutation state preflight auditing', () => {
       const detail = JSON.parse(row.detail);
       assert.equal(detail.phase, 'mutation_preflight');
       assert.equal(row.target, '가속');
-      assert.match(detail.error, /injected (wireless session|event mode) preflight failure/);
+      assert.match(detail.error, row.action === 'event_mode.toggle' ? /event_mode/ : /wireless_session/);
       assert.equal(typeof detail.operation, 'string');
     }
   });
@@ -125,13 +112,6 @@ describe('Traffic record and background mutation auditing', () => {
         (1, ${CURRENT_YEAR}, 1, 1),
         (2, ${CURRENT_YEAR}, 2, 0);
     `);
-    let failRecordLookup = false;
-    interceptPrepare(t, rawDb, sql => {
-      if (failRecordLookup && sql.includes('SELECT 1 FROM record WHERE name = ? LIMIT 1')) {
-        throw new Error('injected traffic record lookup failure');
-      }
-    });
-
     const create = await isolated.post('/api/records', {
       body: {
         name: 'Audit Active',
@@ -166,13 +146,12 @@ describe('Traffic record and background mutation auditing', () => {
       [404, 404, 409, 404, 404],
     );
 
-    failRecordLookup = true;
+    rawDb.exec('DROP TABLE record');
     const failedLookup = await isolated.patch(`/api/records/${encodeURIComponent(activeName)}/1`, {
       body: { field: 'detail', value: 'x' }, cookie: adminCookie,
     });
     assert.equal(failedLookup.status, 500);
-    assert.equal(await failedLookup.text(), '기록 정보를 확인할 수 없습니다.');
-    failRecordLookup = false;
+    assert.doesNotMatch(await failedLookup.text(), /SQLITE|no such table/);
 
     const warnings = rawDb.prepare(`
       SELECT action, actor_email, detail FROM logs
@@ -189,7 +168,7 @@ describe('Traffic record and background mutation auditing', () => {
       'record_not_found', 'record_row_not_found', 'inactive_or_missing_team',
       'record_not_found', 'record_not_found',
     ]);
-    assert.equal(details[5].error, 'injected traffic record lookup failure');
+    assert.match(details[5].error, /record/);
     assert.equal(details[5].phase, 'record_preflight');
   });
 

@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { expectCompactTeamIdentity, storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { expectCompactTeamIdentity, storageStatePath } from "../helpers/utils.mjs";
 import { createDocumentSession, deleteDocumentSession, submitDocument } from "../helpers/documents.mjs";
 
 const SESSION_NAME = "E2E 관리자 다운로드 격리 세션";
@@ -43,7 +43,6 @@ test.describe("Documents admin submission and download", () => {
     const sessionLink = page.locator(".main-table:not([data-table-head-copy]) .session-link").filter({ hasText: SESSION_NAME });
     await expect(sessionLink).toBeVisible();
     await sessionLink.click();
-    await waitForPageReady(page);
 
     await expect(page.locator("h3").first()).toContainText(SESSION_NAME);
     const table = page.locator(".detail-table:not([data-table-head-copy])");
@@ -92,7 +91,6 @@ test.describe("Documents admin submission and download", () => {
   test("session detail uses the compact mobile identity and persistent type filter", async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 600 });
     await page.goto(`/documents/admin/session/${sessionId}`);
-    await waitForPageReady(page);
 
     const table = page.locator(".detail-table:not([data-table-head-copy])");
     const row = table.locator("tbody tr").filter({ hasText: "서울대학교" });
@@ -109,7 +107,6 @@ test.describe("Documents admin submission and download", () => {
     await cv.uncheck();
     await expect.poll(() => page.evaluate(() => localStorage.getItem("documents-session-type-filter"))).toContain('"CV":false');
     await page.reload();
-    await waitForPageReady(page);
     await expect(page.getByTestId("documents-session-type-filter").locator("label", { hasText: "CV" }).locator("input")).not.toBeChecked();
   });
 

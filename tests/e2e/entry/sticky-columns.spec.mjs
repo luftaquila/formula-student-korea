@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { expectCompactTeamIdentity, storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { expectCompactTeamIdentity, storageStatePath } from "../helpers/utils.mjs";
 
 test.describe("Entry team table layout", () => {
   test.use({ storageState: storageStatePath("admin") });
@@ -7,7 +7,6 @@ test.describe("Entry team table layout", () => {
   test.beforeEach(async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 500 });
     await page.goto("/entry");
-    await waitForPageReady(page);
     await expect(page.locator(".entry-table:not([data-table-head-copy])")).toBeVisible();
   });
 
@@ -57,7 +56,6 @@ test.describe("Entry team table layout", () => {
     await expect(page.locator(".entry-table tbody")).not.toContainText("고려대학교");
     await expect.poll(() => page.evaluate(() => localStorage.getItem("entry-team-type-filter"))).toContain('"CV":false');
     await page.reload();
-    await waitForPageReady(page);
     await expect(page.getByTestId("entry-team-type-filter").locator('input[value="CV"]')).not.toBeChecked();
   });
 });

@@ -14,6 +14,8 @@ test("account CSV handles headers, quoted records, Korean names and legacy expor
   const csv = serializeUsers([account]);
   assert.equal(csv[0], "\uFEFF");
   assert.deepEqual(parseUsers(csv), [account]);
+  const summary = importSummary({ added: 3, skipped: 2, errors: [{ reason: "invalid" }] });
+  assert.deepEqual(summary.match(/\d+/g), ["3", "2", "1"]);
   const legacy = parseUsers('\uFEFF"email@example.test","수정 무시",,한글,,\r"x@x.co",,student,,,\r\n');
   assert.deepEqual(legacy.map(u => [u.email, u.role, u.grants]), [
     ["email@example.test", "official", []], ["x@x.co", "student", []],
@@ -25,7 +27,6 @@ test("account CSV handles headers, quoted records, Korean names and legacy expor
     const text = serializeUsers([{ ...account, realname: prefix + "test" }]);
     assert.ok(text.includes(`"'${prefix}test"`));
   }
-  assert.equal(importSummary({ added: 2, skipped: 1, errors: [{ reason: "invalid" }] }), "2명 추가, 1명 중복, 1건 오류");
 });
 
 test("admin requests surface text and JSON errors, revision conflicts, empty success and expired sessions", async (t) => {

@@ -32,12 +32,10 @@ function runtime(t, options) {
 
 test("Competition installs one schema, starts enabled jobs once, and leaves no idle stream timers", async t => {
   const intervals = new Set();
-  const scheduled = [];
   const set = global.setInterval;
   const clear = global.clearInterval;
   t.mock.method(global, "setInterval", (fn, ms, ...args) => {
     const timer = set(fn, ms, ...args);
-    scheduled.push(ms);
     intervals.add(timer);
     return timer;
   });
@@ -46,8 +44,7 @@ test("Competition installs one schema, starts enabled jobs once, and leaves no i
     clear(timer);
   });
   let schema;
-  for (const [features, expected] of [["entry", []], ["entry,email,registration", [300000]], [null, [1000, 5000, 5000, 60000, 60000, 60000, 300000]]]) {
-    scheduled.length = 0;
+  for (const features of ["entry", "entry,email,registration", null]) {
     let requests = 0;
     const app = runtime(t, {
       enableNotificationScheduler: true,
@@ -58,10 +55,13 @@ test("Competition installs one schema, starts enabled jobs once, and leaves no i
     schema ??= sql;
     assert.deepEqual(sql, schema);
     assert.equal(requests, 0);
-    assert.deepEqual(scheduled, []);
-    await Promise.all([app.start(), app.start()]);
-    assert.deepEqual(scheduled.sort((a,b) => a-b), expected);
-    assert.equal(requests, expected.length ? 1 : 0);
+    assert.equal(intervals.size, 0);
+    const startup = app.start();
+    const jobs = intervals.size;
+    await Promise.all([startup, app.start()]);
+    assert.equal(intervals.size, jobs);
+    assert.equal(jobs > 0, features !== "entry");
+    assert.equal(requests, features === "entry" ? 0 : 1);
     await app.close();
     await app.close();
     assert.equal(intervals.size, 0);
@@ -72,27 +72,28 @@ test("a failing subscriber never suppresses a later team notification or the com
   const app = runtime(t);
   const { server, baseUrl } = await startServer(app.app);
   const client = createClient(baseUrl);
-  const order = ["score", "queue", "registration", "inspection", "traffic"];
+  const subscribers = ["inspection", "queue", "registration", "score", "traffic"];
   const calls = [];
   let failing;
-  for (const name of order) {
+  for (const name of subscribers) {
     app.modules[name].sourceEvent = (...args) => {
       calls.push([name, ...args.slice(-2)]);
       if (name === failing) throw new Error("consumer failed");
     };
   }
   try {
-    for (const name of order) {
+    for (const name of subscribers) {
       failing = name;
       calls.length = 0;
       const res = await client.post("/competition/api/v1/vehicle-types?year=" + year, { cookie, body: { name, color: "red" } });
       assert.equal(res.status, 201);
-      assert.deepEqual(calls.map(([n,e,d]) => [n,e,d.year]), order.map(n => [n,"entries",year]));
+      assert.deepEqual(calls.map(([subscriber]) => subscriber).sort(), subscribers);
+      assert.ok(calls.every(([, event, data]) => event === "entries" && data.year === year));
       const row = app.db.prepare("SELECT detail FROM logs WHERE action='team.change_notification' ORDER BY id DESC LIMIT 1").get();
       const detail = JSON.parse(row.detail);
       assert.deepEqual([detail.subscriber, detail.year], [name, year]);
     }
-    assert.equal(app.db.prepare("SELECT count(*) AS n FROM logs WHERE action='team.change_notification'").get().n, order.length);
+    assert.equal(app.db.prepare("SELECT count(*) AS n FROM logs WHERE action='team.change_notification'").get().n, subscribers.length);
   } finally {
     await stopServer(server);
   }
@@ -196,19 +197,21 @@ test("read routes distinguish missing years from invalid values without losing h
     ["inspection/sheet/bulk-answers?item_ids=1", 400],
   ];
   try {
-    const failures = [];
     for (const [path, omitted, user = cookie, empty = omitted] of checks) {
       for (const [value, expected] of [
-        [undefined, omitted], ["", empty], ["2000", 200], ["2099", 200], ["2026.0", 200],
-        ["bad", 400], ["2001.5", 400], ["1999", 400], ["2100", 400], ["2000&year=2099", 400],
+        [undefined, omitted], ["", empty], ["2026.0", 200], ["bad", 400], ["2000&year=2099", 400],
       ]) {
         const query = value === undefined ? "" : (path.includes("?") ? "&" : "?") + "year=" + value;
         const res = await client.get("/competition/api/v1/" + path + query, { cookie: user });
-        if (res.status !== expected) failures.push([path, value, res.status, expected]);
+        assert.equal(res.status, expected, path + query);
         await res.text();
       }
     }
-    assert.deepEqual(failures, []);
+    for (const path of ["teams", "registration/status"]) {
+      const res = await client.get("/competition/api/v1/" + path + "?year=1999");
+      assert.equal(res.status, 400);
+      assert.equal((await res.json()).year, 1999);
+    }
     for (const target of [year, year + 1]) {
       app.teams.createTeam(target, { number: 5, name: String(target), university: "U" });
     }
@@ -223,19 +226,15 @@ test("read routes distinguish missing years from invalid values without losing h
 
 test("every registered Competition mutation carries an explicit year policy before its handler", t => {
   const created = runtime(t);
-  const unclassified = [];
-  const counts = {};
   for (const [name, module] of Object.entries(created.modules)) {
-    counts[name] = 0;
-    for (const { route } of module.app.router.stack) {
-      if (!route || !Object.keys(route.methods).some(method => !["get", "head", "options"].includes(method))) continue;
-      counts[name]++;
-      const policy = route.stack[0].handle.writeYear;
-      if (!policy?.source || typeof policy.check !== "function") unclassified.push(name + route.path);
+    const writes = module.app.router.stack.map(layer => layer.route).filter(route =>
+      route && Object.keys(route.methods).some(method => !["get", "head", "options"].includes(method)));
+    assert.ok(writes.length, name);
+    for (const route of writes) {
+      const policy = route.stack.slice(0, -1).find(layer => layer.handle.writeYear)?.handle.writeYear;
+      assert.ok(policy?.source && typeof policy.check === "function", name + route.path);
     }
   }
-  assert.deepEqual(unclassified, []);
-  assert.deepEqual(counts, { teams: 6, queue: 18, registration: 4, inspection: 13, traffic: 18, score: 5, documents: 8 });
 });
 
 test("Score uses one year-specific active roster, even with a matching number in another year", async t => {

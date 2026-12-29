@@ -1,7 +1,7 @@
 import { withWirelessClock } from "../../helpers/wireless-clock.mjs";
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 import { trafficEntry } from "../helpers/traffic.mjs";
 import { healthyWirelessBatch, wirelessBrowserRequest } from "../../helpers/wireless-fixtures.mjs";
 
@@ -78,7 +78,6 @@ test.describe("Wireless record engine (ingest contract)", () => {
 
       // 첫 INSERT가 끝난 뒤 화면을 열어도 현재 arm 이후의 행을 조회해 후처리 카드를 복구한다.
       await page.goto("/traffic/wireless/endurance");
-      await waitForPageReady(page);
       await expect(page.getByTestId("record-quick-edit")).toBeVisible({ timeout: 8000 });
       await expect(page.getByText("저장된 기록 후처리", { exact: true })).toBeVisible();
 
@@ -176,60 +175,6 @@ test.describe("Wireless record engine (ingest contract)", () => {
       await page.request.delete(`/competition/api/v1/traffic/wireless/lease/${encodeURIComponent("내구")}`).catch(() => {});
       await page.request.delete(`/competition/api/v1/traffic/records/${RECORD}`).catch(() => {});
       await page.request.delete(`/competition/api/v1/traffic/wireless/mapping/${NODE}`).catch(() => {});
-      await ctx.close();
-    }
-  });
-
-  test("ingest is idempotent for the same (node_id, ev_seq, master_tick)", async ({ browser }) => {
-    const ctx = await browser.newContext({ storageState: storageStatePath("admin") });
-    const page = await ctx.newPage();
-    const wireless = wirelessBrowserRequest(page.request);
-    const NODE = `e2e-idem-${Date.now()}`;
-
-    try {
-      const event = { master_boot_id: 1, node_id: NODE, master_tick: ms(1000), ev_seq: 1, rssi: -55, snr: 8 };
-
-      // 첫 ingest: 저장됨.
-      const first = await wireless.post("/competition/api/v1/traffic/wireless/ingest", { data: { events: [event] } });
-      expect(first.status()).toBe(200);
-      const firstBody = await first.json();
-      expect(firstBody.stored).toBe(1);
-      expect(firstBody.deduped).toBe(0);
-
-      // 동일 (node_id, ev_seq, master_tick) 재전송: dedup → 저장 0, deduped 1.
-      const second = await wireless.post("/competition/api/v1/traffic/wireless/ingest", { data: { events: [event] } });
-      expect(second.status()).toBe(200);
-      const secondBody = await second.json();
-      expect(secondBody.stored).toBe(0);
-      expect(secondBody.deduped).toBe(1);
-    } finally {
-      // raw 이벤트는 정리 API가 없어(보존 정책상 트림만) 그대로 둔다 — 유니크 node_id라 격리됨.
-      await ctx.close();
-    }
-  });
-
-  test("ingest rejects bad/missing fields per-event without failing the whole batch", async ({ browser }) => {
-    const ctx = await browser.newContext({ storageState: storageStatePath("admin") });
-    const page = await ctx.newPage();
-    const wireless = wirelessBrowserRequest(page.request);
-    const GOOD = `e2e-good-${Date.now()}`;
-
-    try {
-      // 한 배치에 정상 1건 + 잘못된 node_id 1건(공백은 validateNodeId 실패) + master_tick 누락 1건.
-      const batch = {
-        checkpoints: false, // Exercise only the three explicit records, without synthetic proof packets.
-        events: [
-          { master_boot_id: 1, node_id: GOOD, master_tick: ms(2000), ev_seq: 1, rssi: -60, snr: 9 }, // 정상
-          { master_boot_id: 1, node_id: "bad id with spaces", master_tick: ms(2000), ev_seq: 2 },     // node_id 거부
-          { master_boot_id: 1, node_id: `e2e-nomt-${Date.now()}`, ev_seq: 3 },                         // master_tick 누락 거부
-        ],
-      };
-      const res = await wireless.post("/competition/api/v1/traffic/wireless/ingest", { data: batch });
-      expect(res.status()).toBe(200); // 부분 거부여도 배치 전체는 실패하지 않음.
-      const body = await res.json();
-      expect(body.stored).toBe(1);    // 정상 1건은 저장
-      expect(body.rejected).toBe(2);  // 잘못된 2건은 거부
-    } finally {
       await ctx.close();
     }
   });

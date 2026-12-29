@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
 const NEXT_YEAR = YEAR + 1;
@@ -36,7 +36,6 @@ test.describe("Documents student years", () => {
 
   test("hides the year selector when only one year is mapped", async ({ page }) => {
     await page.goto("/documents");
-    await waitForPageReady(page);
 
     await expect(page.locator(".session-card").filter({ hasText: SESSION_NAME })).toBeVisible();
     await expect(page.getByTestId("documents-student-year")).toHaveCount(0);
@@ -45,7 +44,6 @@ test.describe("Documents student years", () => {
   test("switches mapped years and keeps the year after visiting a session", async ({ page }) => {
     await exposeNextYearMapping(page);
     await page.goto("/documents");
-    await waitForPageReady(page);
 
     const yearSelect = page.getByTestId("documents-student-year");
     await expect(yearSelect).toHaveValue(String(NEXT_YEAR));

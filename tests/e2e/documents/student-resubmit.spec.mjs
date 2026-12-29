@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady, expectNotification } from "../helpers/utils.mjs";
+import { storageStatePath, expectNotification } from "../helpers/utils.mjs";
 import { PDF_CONTENT, createDocumentSession, deleteDocumentSession, submitDocument } from "../helpers/documents.mjs";
 
 const SESSION_NAME = "E2E 재제출 격리 세션";
@@ -32,11 +32,9 @@ test.describe("Documents student resubmission flow", () => {
 
   test("resubmitting replaces the previous submission", async ({ page }) => {
     await page.goto("/documents");
-    await waitForPageReady(page);
 
     const sessionCard = page.locator(".session-card").filter({ hasText: SESSION_NAME });
     await sessionCard.click();
-    await waitForPageReady(page);
 
     // The spec owns an existing submission created in beforeAll.
     await expect(page.locator("h3").filter({ hasText: "현재 제출" })).toBeVisible();
@@ -60,7 +58,6 @@ test.describe("Documents student resubmission flow", () => {
 
     // Verify success notification
     await expectNotification(page, "success", "제출 완료");
-    await waitForPageReady(page);
 
     // Verify the submission card now shows the new file
     await expect(page.locator("h3").filter({ hasText: "현재 제출" })).toBeVisible();

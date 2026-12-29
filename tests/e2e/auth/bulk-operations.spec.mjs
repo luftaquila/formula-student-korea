@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady, expectNotification } from "../helpers/utils.mjs";
+import { storageStatePath, expectNotification } from "../helpers/utils.mjs";
 import { getAuthCookie, BASE_URL } from "../helpers/auth.mjs";
 
 const BULK_EMAILS = ["e2e-bulk-op1@test.com", "e2e-bulk-op2@test.com", "e2e-bulk-op3@test.com"];
@@ -38,7 +38,6 @@ test.describe("Auth bulk operations", () => {
 
   test("select multiple users and bulk deactivate", async ({ page }) => {
     await page.goto("/auth");
-    await waitForPageReady(page);
 
     // Accept all confirm dialogs
     page.on("dialog", (dialog) => dialog.accept());
@@ -67,7 +66,6 @@ test.describe("Auth bulk operations", () => {
 
   test("select multiple users and bulk activate", async ({ page }) => {
     await page.goto("/auth");
-    await waitForPageReady(page);
 
     page.on("dialog", (dialog) => dialog.accept());
 
@@ -103,7 +101,6 @@ test.describe("Auth bulk operations", () => {
 
   test("select multiple users and bulk delete", async ({ page }) => {
     await page.goto("/auth");
-    await waitForPageReady(page);
 
     page.on("dialog", (dialog) => dialog.accept());
 
@@ -149,7 +146,6 @@ test.describe("Auth bulk operations", () => {
 
     // Verify new users appear in UI
     await page.goto("/auth");
-    await waitForPageReady(page);
 
     for (const email of bulkAddEmails) {
       await expect(usersTable(page).getByRole("cell", { name: email, exact: true })).toBeVisible();
@@ -172,7 +168,6 @@ test.describe("Auth bulk operations", () => {
 
   test("ADMIN_EMAIL user cannot be deactivated or deleted", async ({ page }) => {
     await page.goto("/auth");
-    await waitForPageReady(page);
 
     // The admin user row should have protected indicator
     const adminRow = userRow(page, "e2e-admin@test.com");

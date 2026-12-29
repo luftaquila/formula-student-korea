@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady, expectNotification } from "../helpers/utils.mjs";
+import { storageStatePath, expectNotification } from "../helpers/utils.mjs";
 import { healthyWirelessTelemetry } from "../../helpers/wireless-fixtures.mjs";
 
 const NODE = "e2e-map-1";
@@ -22,7 +22,6 @@ test.describe("Wireless sensor mapping", () => {
     });
 
     await page.goto("/traffic/wireless/settings");
-    await waitForPageReady(page);
 
     // 진단 SSE로 매핑 행이 등장
     const row = page.getByTestId(`mapping-row-${NODE}`);

@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady, expectNotification, expectNotificationAfter } from "../helpers/utils.mjs";
+import { storageStatePath, expectNotification, expectNotificationAfter } from "../helpers/utils.mjs";
 import { PDF_CONTENT } from "../helpers/documents.mjs";
 
 const SESSION_NAME = "E2E 테스트 세션";
@@ -9,7 +9,6 @@ test.describe("Documents student flow", () => {
 
   test("lists the assigned team's session, opens its details, and navigates back", async ({ page }) => {
     await page.goto("/documents");
-    await waitForPageReady(page);
 
     await expect(page.locator(".card-header h3").first()).toContainText("서울대학교");
     await expect(page.locator(".card-header h3").first()).toContainText("SNU Racing");
@@ -34,7 +33,6 @@ test.describe("Documents student flow", () => {
   test("uploads, views, downloads, and validates files in one student journey", async ({ page }) => {
     await page.goto("/documents");
     await page.locator(".session-card").filter({ hasText: SESSION_NAME }).click();
-    await waitForPageReady(page);
 
     // A retry may encounter the successful submission from the first attempt.
     page.on("dialog", (dialog) => dialog.accept());

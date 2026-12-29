@@ -36,22 +36,6 @@ describe('Template CRUD', () => {
     assert.equal(data.length, 0);
   });
 
-  it('POST /api/sheet/template creates category (requires chief)', async () => {
-    await createCategory();
-  });
-
-  it('POST /api/sheet/template creates subcategory with parent_id', async () => {
-    await createSubcategory();
-  });
-
-  it('POST /api/sheet/template creates group under subcategory', async () => {
-    await createGroup();
-  });
-
-  it('POST /api/sheet/template creates item under group with answer_type', async () => {
-    await createItem();
-  });
-
   it('POST /api/sheet/template rejects missing required fields (400)', async () => {
     const res = await client.post('/api/sheet/template', {
       body: { year: CURRENT_YEAR },

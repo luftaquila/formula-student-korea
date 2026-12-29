@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 import { getAuthCookie, BASE_URL } from "../helpers/auth.mjs";
 
 const YEAR = currentCompetitionYear();
@@ -89,9 +89,6 @@ test.describe("Three concurrent inspection editors", () => {
     await page2.goto(`/inspection/${YEAR}/30`);
     await page3.goto(`/inspection/${YEAR}/30`);
 
-    await waitForPageReady(page1);
-    await waitForPageReady(page2);
-    await waitForPageReady(page3);
     await sse1;
     await sse2;
     await sse3;

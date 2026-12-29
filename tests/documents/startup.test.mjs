@@ -111,73 +111,51 @@ describe('managed upload startup cleanup', () => {
     fs.rmSync(cleanupUploads, { recursive: true, force: true });
   });
 
-  it('fails before cleanup when a submission storage directory normalizes to the upload root', () => {
-    const cleanupPath = tmpDbPath();
-    const cleanupUploads = path.join(os.tmpdir(), `fsk-test-uploads-${crypto.randomUUID()}`);
-    const first = createDocumentsApp({
-      dbPath: cleanupPath, uploadsDir: cleanupUploads, enableNotificationScheduler: false,
+  const invalidDirectories = [
+    [
+      'a submission storage directory normalizes to the upload root', '.',
+      /managed upload cleanup failed: submission storage path escapes the uploads directory/,
+    ],
+    [
+      'a zero-file submission storage directory is only a vertical tab', '\u000b',
+      /managed upload cleanup failed: submission .* has no canonical storage directory/,
+    ],
+  ];
+  for (const [scenario, storageDir, expectedError] of invalidDirectories) {
+    it(`fails before cleanup when ${scenario}`, () => {
+      const cleanupPath = tmpDbPath();
+      const cleanupUploads = path.join(os.tmpdir(), `fsk-test-uploads-${crypto.randomUUID()}`);
+      const first = createDocumentsApp({
+        dbPath: cleanupPath, uploadsDir: cleanupUploads, enableNotificationScheduler: false,
+      });
+      const sessionId = Number(first.db.prepare(`
+        INSERT INTO session (name, notice, start_at, end_at, late_end_at, max_file_size, allowed_extensions, created_by, year, created_at)
+        VALUES ('invalid path', '', '2020-01-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z', '', 1000, '', 'test', 2026, '2026-01-01T00:00:00.000Z')
+      `).run().lastInsertRowid);
+      first.db.prepare(`
+        INSERT INTO submission (session_id, team_num, submitted_by, submitted_at, storage_dir)
+        VALUES (?, 1, 'test', '2026-01-01T00:00:00.000Z', ?)
+      `).run(sessionId, storageDir);
+      first.db.close();
+      const marker = path.join(cleanupUploads, 'must-remain.txt');
+      fs.writeFileSync(marker, 'kept');
+      const secondDb = new Database(cleanupPath);
+
+      try {
+        assert.throws(
+          () => createDocumentsApp({
+            db: secondDb, uploadsDir: cleanupUploads, enableNotificationScheduler: false,
+          }),
+          expectedError,
+        );
+        assert.equal(fs.readFileSync(marker, 'utf8'), 'kept');
+      } finally {
+        secondDb.close();
+        cleanup(cleanupPath);
+        fs.rmSync(cleanupUploads, { recursive: true, force: true });
+      }
     });
-    const sessionId = Number(first.db.prepare(`
-      INSERT INTO session (name, notice, start_at, end_at, late_end_at, max_file_size, allowed_extensions, created_by, year, created_at)
-      VALUES ('root path', '', '2020-01-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z', '', 1000, '', 'test', 2026, '2026-01-01T00:00:00.000Z')
-    `).run().lastInsertRowid);
-    first.db.prepare(`
-      INSERT INTO submission (session_id, team_num, submitted_by, submitted_at, storage_dir)
-      VALUES (?, 1, 'test', '2026-01-01T00:00:00.000Z', '.')
-    `).run(sessionId);
-    first.db.close();
-    const marker = path.join(cleanupUploads, 'must-remain.txt');
-    fs.writeFileSync(marker, 'kept');
-    const secondDb = new Database(cleanupPath);
-
-    try {
-      assert.throws(
-        () => createDocumentsApp({
-          db: secondDb, uploadsDir: cleanupUploads, enableNotificationScheduler: false,
-        }),
-        /managed upload cleanup failed: submission storage path escapes the uploads directory/,
-      );
-      assert.equal(fs.readFileSync(marker, 'utf8'), 'kept');
-    } finally {
-      secondDb.close();
-      cleanup(cleanupPath);
-      fs.rmSync(cleanupUploads, { recursive: true, force: true });
-    }
-  });
-
-  it('fails before cleanup when a zero-file submission storage directory is only a vertical tab', () => {
-    const cleanupPath = tmpDbPath();
-    const cleanupUploads = path.join(os.tmpdir(), `fsk-test-uploads-${crypto.randomUUID()}`);
-    const first = createDocumentsApp({
-      dbPath: cleanupPath, uploadsDir: cleanupUploads, enableNotificationScheduler: false,
-    });
-    const sessionId = Number(first.db.prepare(`
-      INSERT INTO session (name, notice, start_at, end_at, late_end_at, max_file_size, allowed_extensions, created_by, year, created_at)
-      VALUES ('blank path', '', '2020-01-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z', '', 1000, '', 'test', 2026, '2026-01-01T00:00:00.000Z')
-    `).run().lastInsertRowid);
-    first.db.prepare(`
-      INSERT INTO submission (session_id, team_num, submitted_by, submitted_at, storage_dir)
-      VALUES (?, 1, 'test', '2026-01-01T00:00:00.000Z', ?)
-    `).run(sessionId, '\u000b');
-    first.db.close();
-    const marker = path.join(cleanupUploads, 'must-remain.txt');
-    fs.writeFileSync(marker, 'kept');
-    const secondDb = new Database(cleanupPath);
-
-    try {
-      assert.throws(
-        () => createDocumentsApp({
-          db: secondDb, uploadsDir: cleanupUploads, enableNotificationScheduler: false,
-        }),
-        /managed upload cleanup failed: submission .* has no canonical storage directory/,
-      );
-      assert.equal(fs.readFileSync(marker, 'utf8'), 'kept');
-    } finally {
-      secondDb.close();
-      cleanup(cleanupPath);
-      fs.rmSync(cleanupUploads, { recursive: true, force: true });
-    }
-  });
+  }
 
   it('fails before touching an uploads root that is a symbolic link', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fsk-upload-root-link-'));

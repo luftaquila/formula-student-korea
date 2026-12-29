@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady, expectNotification } from "../helpers/utils.mjs";
+import { storageStatePath, expectNotification } from "../helpers/utils.mjs";
 import { getAuthCookie, BASE_URL } from "../helpers/auth.mjs";
 
 const SETTINGS_TYPE = "battery";
@@ -58,7 +58,6 @@ test.describe("Queue settings management", () => {
 
   test("admin settings button opens per-inspection settings above priorities", async ({ page }) => {
     await page.goto("/queue/admin");
-    await waitForPageReady(page);
 
     await expect(page.locator(".top-actions .btn")).toHaveText([
       "검차 등록",
@@ -84,7 +83,6 @@ test.describe("Queue settings management", () => {
 
   test("change cancel penalty setting", async ({ page }) => {
     await page.goto("/queue/settings");
-    await waitForPageReady(page);
 
     // Wait for the per-inspection settings to load.
     const batterySettings = page.locator(".inspection-setting-group", { hasText: "축전지" });
@@ -112,7 +110,6 @@ test.describe("Queue settings management", () => {
     await apiSetInspectionActive("noise", false);
 
     await page.goto("/queue/admin");
-    await waitForPageReady(page);
 
     // The noise inspection tab should not be visible in the active tabs
     // (only active inspections show as tabs)
@@ -127,7 +124,6 @@ test.describe("Queue settings management", () => {
 
     // Reload and verify it's back
     await page.reload();
-    await waitForPageReady(page);
     await expect(page.locator(".tab").first()).toBeVisible({ timeout: 10000 });
 
     const updatedTabTexts = await page.locator(".tab").allTextContents();
@@ -136,7 +132,6 @@ test.describe("Queue settings management", () => {
 
   test("inspection active/inactive toggle button in settings page", async ({ page }) => {
     await page.goto("/queue/settings");
-    await waitForPageReady(page);
 
     await expect(page.getByRole("heading", { name: "검차별 설정", exact: true })).toBeVisible({ timeout: 10000 });
 
@@ -158,7 +153,6 @@ test.describe("Queue settings management", () => {
     const page = await context.newPage();
 
     await page.goto("/queue/admin");
-    await waitForPageReady(page);
 
     // Official should see the queue panel but not the management-only settings entry.
     await expect(page.getByRole("heading", { name: /검차 대기열/ })).toBeVisible({ timeout: 10000 });
@@ -172,7 +166,6 @@ test.describe("Queue settings management", () => {
 
   test("change booth count and verify persistence", async ({ page }) => {
     await page.goto("/queue/settings");
-    await waitForPageReady(page);
 
     await expect(page.getByRole("heading", { name: "검차별 설정", exact: true })).toBeVisible({ timeout: 10000 });
 
@@ -195,7 +188,6 @@ test.describe("Queue settings management", () => {
     const settingsLoaded = page.waitForResponse((res) => res.url().includes("/competition/api/v1/queue/admin/all") && res.status() === 200);
     await page.reload();
     await settingsLoaded;
-    await waitForPageReady(page);
     await expect(page.getByRole("heading", { name: "검차별 설정", exact: true })).toBeVisible({ timeout: 10000 });
 
     const updatedInput = page.locator(".booth-setting input[type='number']").first();
@@ -250,7 +242,6 @@ test.describe("Queue settings management", () => {
 
   test("change SMS rank setting", async ({ page }) => {
     await page.goto("/queue/settings");
-    await waitForPageReady(page);
     const batterySettings = page.locator(".inspection-setting-group", { hasText: "축전지" });
     await expect(batterySettings.getByText("SMS 알림 순번")).toBeVisible({ timeout: 10000 });
 
@@ -278,7 +269,6 @@ test.describe("Queue settings management", () => {
 
       // Reload and verify persistence
       await page.reload();
-      await waitForPageReady(page);
       const reloadedBatterySettings = page.locator(".inspection-setting-group", { hasText: "축전지" });
       await expect(reloadedBatterySettings.getByText("SMS 알림 순번")).toBeVisible({ timeout: 10000 });
       const reloadedInput = reloadedBatterySettings.locator(".setting-item", { hasText: "SMS 알림 순번" }).locator("input[type='number']");
@@ -290,7 +280,6 @@ test.describe("Queue settings management", () => {
 
   test("booth count setting is shown in each inspection card", async ({ page }) => {
     await page.goto("/queue/settings");
-    await waitForPageReady(page);
 
     await expect(page.getByRole("heading", { name: "검차별 설정", exact: true })).toBeVisible({ timeout: 10000 });
 

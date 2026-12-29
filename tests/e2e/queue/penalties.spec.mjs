@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady, expectNotification, expectNotificationAfter } from "../helpers/utils.mjs";
+import { storageStatePath, expectNotification, expectNotificationAfter } from "../helpers/utils.mjs";
 
 test.describe("Queue active penalties modal", () => {
   test.use({ storageState: storageStatePath("operationsOperator") });
@@ -56,7 +56,6 @@ test.describe("Queue active penalties modal", () => {
     });
 
     await page.goto("/queue/admin");
-    await waitForPageReady(page);
 
     const statsButton = page.getByRole("button", { name: "통계" });
     const penaltyButton = page.getByRole("button", { name: "페널티", exact: true });
@@ -105,7 +104,6 @@ test.describe("Queue active penalties modal", () => {
     }));
 
     await page.goto("/queue/admin");
-    await waitForPageReady(page);
     await page.getByRole("button", { name: "페널티", exact: true }).click();
 
     const modal = page.getByRole("dialog", { name: "현재 적용 중인 페널티" });
@@ -122,7 +120,6 @@ test.describe("Queue active penalties modal", () => {
     }));
 
     await page.goto("/queue/admin");
-    await waitForPageReady(page);
     await page.getByRole("button", { name: "페널티", exact: true }).click();
 
     const modal = page.getByRole("dialog", { name: "현재 적용 중인 페널티" });

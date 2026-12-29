@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { expectCompactTeamIdentity, storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { expectCompactTeamIdentity, storageStatePath } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
 const DROPDOWN_EMAIL = "e2e-student2@test.com";
@@ -18,7 +18,6 @@ test.describe("Documents admin dashboard", () => {
   test.beforeEach(async ({ page }) => {
     await removeDropdownMapping(page.request);
     await page.goto("/documents/admin");
-    await waitForPageReady(page);
   });
 
   test.afterEach(async ({ page }) => {
@@ -67,7 +66,6 @@ test.describe("Documents admin dashboard", () => {
     await cv.uncheck();
     await expect.poll(() => page.evaluate(() => localStorage.getItem("documents-admin-type-filter"))).toContain('"CV":false');
     await page.reload();
-    await waitForPageReady(page);
     await expect(page.getByTestId("documents-team-type-filter").locator("label", { hasText: "CV" }).locator("input")).not.toBeChecked();
   });
 
@@ -106,16 +104,12 @@ test.describe("Documents admin dashboard", () => {
     const option = dropdown.locator(".select-option").filter({ hasText: DROPDOWN_EMAIL });
     await option.click();
 
-    // Wait for data to reload
-    await waitForPageReady(page);
-
     // Verify mapping was created
     const updatedRow = table.locator("tbody tr").filter({ hasText: "한양대학교" });
     await expect(updatedRow.locator(".selected-email")).toContainText(DROPDOWN_EMAIL);
 
     // Clean up: remove the mapping using the clear button
     await updatedRow.locator(".clear-btn").click();
-    await waitForPageReady(page);
 
     // Verify mapping is cleared
     const clearedRow = table.locator("tbody tr").filter({ hasText: "한양대학교" });
@@ -206,22 +200,20 @@ test.describe("Documents admin dashboard", () => {
   test("sort columns work", async ({ page }) => {
     const table = page.locator(".main-table:not([data-table-head-copy])");
 
-    // Click "번호" header to sort ascending (default)
-    await table.locator("th.col-num").click();
-    const firstNum = table.locator("tbody tr").first().locator(".entry-num");
-    await expect(firstNum).toHaveText("1");
-
-    // Click again to sort descending
-    await table.locator("th.col-num").click();
-    const firstNumDesc = table.locator("tbody tr").first().locator(".entry-num");
-    await expect(firstNumDesc).toHaveText("32");
+    const entries = table.locator("tbody .entry-num");
+    await expect(entries.nth(1)).toBeVisible();
+    const ascending = (await entries.allTextContents()).map(Number).sort((a, b) => a - b).map(String);
+    const header = table.locator("th.col-num");
+    await header.click();
+    await expect(entries).toHaveText(ascending);
+    await header.click();
+    await expect(entries).toHaveText(ascending.toReversed());
   });
 
   test("session column links navigate to session detail", async ({ page }) => {
     const sessionLink = page.locator(".main-table:not([data-table-head-copy]) .session-link").filter({ hasText: "E2E 테스트 세션" });
     await expect(sessionLink).toBeVisible();
     await sessionLink.click();
-    await waitForPageReady(page);
 
     // Should navigate to session detail page
     await expect(page.locator("h3").first()).toContainText("E2E 테스트 세션");

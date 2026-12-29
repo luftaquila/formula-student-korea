@@ -44,27 +44,31 @@ describe('formatSize', () => {
 });
 
 describe('createKeyedDebouncer', () => {
-  it('runs only the last fn per key after the delay', async () => {
+  it('runs only the last fn per key after the delay', t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const { debounce } = createKeyedDebouncer(10);
     const calls = [];
     debounce('k', () => calls.push('first'));
     debounce('k', () => calls.push('second'));
-    await new Promise((r) => setTimeout(r, 40));
+    t.mock.timers.tick(9);
+    assert.deepEqual(calls, []);
+    t.mock.timers.tick(1);
     assert.deepEqual(calls, ['second']);
   });
 
-  it('flush() runs pending fns immediately, exactly once', async () => {
+  it('flush() runs pending fns immediately, exactly once', t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const { debounce, flush } = createKeyedDebouncer(10_000);
     const calls = [];
     debounce('a', () => calls.push('a'));
     debounce('b', () => calls.push('b'));
     flush();
     assert.deepEqual(calls.sort(), ['a', 'b']);
-    await new Promise((r) => setTimeout(r, 20));
+    t.mock.timers.tick(10_000);
     assert.equal(calls.length, 2); // 타이머가 취소되어 재실행 없음
   });
 
-  it('cancel(key) discards without running', async () => {
+  it('cancel(key) discards without running', () => {
     const { debounce, cancel, flush } = createKeyedDebouncer(10_000);
     const calls = [];
     debounce('a', () => calls.push('a'));

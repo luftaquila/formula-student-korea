@@ -1,7 +1,12 @@
 import { expect } from "@playwright/test";
 
-export async function waitForSSEUpdate(page, selector, expectedText, timeout = 5000) {
-  await expect(page.locator(selector)).toContainText(expectedText, { timeout });
+export async function clickAndAcceptConfirm(page, button, expectedMessage) {
+  const handled = page.waitForEvent("dialog").then(async dialog => {
+    await dialog.accept();
+    expect(dialog.type()).toBe("confirm");
+    if (expectedMessage !== undefined) expect(dialog.message()).toContain(expectedMessage);
+  });
+  await Promise.all([handled, button.click()]);
 }
 
 export async function expectNotification(page, type, text) {
@@ -68,14 +73,6 @@ export async function expectSSEEventAfter(page, eventName, action) {
   return result;
 }
 
-export async function waitForPageReady(page) {
-  await page.waitForLoadState("domcontentloaded");
-}
-
-export async function selectOption(page, selector, value) {
-  await page.locator(selector).selectOption(value);
-}
-
 export async function setCustomEventName(page, name) {
   await page.getByTestId("event-name-option").selectOption("custom");
   const input = page.getByTestId("event-name-custom");
@@ -91,7 +88,7 @@ export function storageStatePath(profile) {
 // 실제 표나 그 안의 th 를 집으려면 범위를 좁혀야 한다. 선택자는 여기에만 둔다 —
 // locator 는 아래 헬퍼를 쓰고, 문자열이 필요한 곳(page.evaluate 인자 등)은 상수를 넘긴다.
 export const SCORE_TABLE = ".table-container table.score-table";
-export const ENDURANCE_TABLE = ".table-container table.endurance-table";
+const ENDURANCE_TABLE = ".table-container table.endurance-table";
 
 export function scoreTable(page) {
   return page.locator(SCORE_TABLE);

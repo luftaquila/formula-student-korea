@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
 
@@ -9,7 +9,6 @@ test.describe("Score penalty and score settings", () => {
 
   test.beforeEach(async ({ page }) => {
     await page.goto("/score");
-    await waitForPageReady(page);
   });
 
   test("penalty settings table is displayed with event columns", async ({ page }) => {

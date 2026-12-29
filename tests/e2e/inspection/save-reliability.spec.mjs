@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
 const TEAM = 28;
@@ -62,7 +62,6 @@ test.describe("Inspection answer and memo save reliability", () => {
     await replaceAnswer(page, item.id, "");
 
     await page.goto(`/inspection/${YEAR}/${TEAM}`);
-    await waitForPageReady(page);
     const row = page.locator(".item-row").filter({ hasText: "전압 확인" });
     await expect(row.locator(".answer-edit-metadata time")).toBeVisible();
     const pass = row.locator(".pf-toggle button").first();
@@ -91,7 +90,6 @@ test.describe("Inspection answer and memo save reliability", () => {
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`/inspection/${YEAR}/${TEAM}`);
-    await waitForPageReady(page);
     const row = page.locator(".item-row").filter({ hasText: "전압 확인" });
     await row.locator(".memo-text").click();
 
@@ -142,7 +140,6 @@ test.describe("Inspection answer and memo save reliability", () => {
     });
 
     await page.goto(`/inspection/${YEAR}/${TEAM}`);
-    await waitForPageReady(page);
     const row = page.locator(".item-row").filter({ hasText: "전압 확인" });
     await expect(row.locator(".answer-edit-metadata time")).toBeVisible();
     const pass = row.locator(".pf-toggle button").first();
@@ -179,7 +176,6 @@ test.describe("Inspection answer and memo save reliability", () => {
     });
 
     await page.goto(`/inspection/${YEAR}/${TEAM}`);
-    await waitForPageReady(page);
     const row = page.locator(".item-row").filter({ hasText: "전압 확인" });
     await expect(row.locator(".memo-edit-metadata time")).toBeVisible();
     await row.locator(".memo-text").click();
@@ -210,7 +206,6 @@ test.describe("Inspection answer and memo save reliability", () => {
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`/inspection/${YEAR}/${TEAM}`);
-    await waitForPageReady(page);
     await page.locator(".tab").filter({ hasText: category.name }).click();
 
     const progress = page.locator(".inspection-progress");
@@ -251,7 +246,6 @@ test.describe("Inspection answer and memo save reliability", () => {
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`/inspection/${YEAR}/${TEAM}`);
-    await waitForPageReady(page);
 
     const progress = page.locator(".inspection-progress");
     const progressValue = progress.locator(".inspection-progress-label");

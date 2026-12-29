@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady, scoreTable } from "../helpers/utils.mjs";
+import { storageStatePath, scoreTable } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
 
@@ -43,8 +43,6 @@ test.describe("Score dashboard real-time sync via SSE", () => {
     await page1.goto("/score");
     await page2.goto("/score");
 
-    await waitForPageReady(page1);
-    await waitForPageReady(page2);
     await sse1;
     await sse2;
 
@@ -94,8 +92,6 @@ test.describe("Score dashboard real-time sync via SSE", () => {
       await page1.goto("/score");
       await page2.goto("/score");
 
-      await waitForPageReady(page1);
-      await waitForPageReady(page2);
       await sse1;
       await sse2;
 
@@ -166,8 +162,6 @@ test.describe("Score dashboard real-time sync via SSE", () => {
     await page1.goto("/score");
     await page2.goto("/score");
 
-    await waitForPageReady(page1);
-    await waitForPageReady(page2);
     await sse1;
     await sse2;
 

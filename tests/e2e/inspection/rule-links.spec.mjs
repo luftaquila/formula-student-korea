@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
 const HASH = `sha256:${"a".repeat(64)}`;
@@ -46,7 +46,6 @@ test.describe("Inspection rule reference UI", () => {
     });
 
     await page.goto("/inspection/template");
-    await waitForPageReady(page);
     const statusButton = page.getByRole("button", { name: /규정 연결 편집/ }).first();
     await statusButton.click();
     const dialog = page.getByRole("dialog", { name: "규정 연결" });
@@ -103,7 +102,6 @@ test.describe("Inspection rule reference UI", () => {
     });
 
     await page.goto("/inspection/template");
-    await waitForPageReady(page);
     const statusButton = page.getByRole("button", { name: /규정 연결 편집/ }).first();
     await statusButton.click();
     const dialog = page.getByRole("dialog", { name: "규정 연결" });
@@ -168,7 +166,6 @@ test.describe("Inspection rule reference UI", () => {
     });
 
     await page.goto(`/inspection/${YEAR}/1`);
-    await waitForPageReady(page);
     const ruleButton = page.getByRole("button", { name: `${ruleItemNames[0]} 대응 규정 보기` });
     await ruleButton.focus();
     await ruleButton.press("Enter");

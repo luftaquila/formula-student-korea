@@ -197,9 +197,9 @@ describe("team binding and projection boundaries", () => {
     db.close();
   });
 
-  for (const count of [0, 1, 100]) it("limits type edits to actual copies for " + count + " teams", () => {
-    const queries = [];
-    const db = new Database(":memory:", { verbose: sql => queries.push(sql) });
+  function measureTypeEdits(count) {
+    let queries = 0;
+    const db = new Database(":memory:", { verbose: () => queries++ });
     const store = new TeamStore(db);
     const type = store.createVehicleType(YEAR, { name: "Old", color: "red" });
     db.exec(`
@@ -215,13 +215,14 @@ describe("team binding and projection boundaries", () => {
         .run(JSON.stringify({ num: i, teamId: team.id, type: type.name, extra: 42 }));
     }
     installCanonicalTeamReferences(db);
+    const costs = [];
     for (const patch of [{ color: "blue" }, { sortOrder: 7 }, { name: "New" }]) {
-      queries.length = 0;
+      queries = 0;
       const { projections } = store.updateVehicleType(type.id, patch);
-      assert.deepEqual(projections, patch.name && count ? { wireless_session: 1 } : {});
-      assert.ok(queries.length <= 10, "SQL count " + queries.length);
+      assert.deepEqual(projections, patch.name ? { wireless_session: 1 } : {});
+      costs.push(queries);
     }
-    if (count) {
+    if (count === 1) {
       const snapshot = JSON.parse(db.prepare("SELECT team_json FROM wireless_session").get().team_json);
       assert.equal(snapshot.type, "New");
       assert.equal(snapshot.extra, 42);
@@ -232,5 +233,12 @@ describe("team binding and projection boundaries", () => {
       assert.equal(store.getVehicleType(type.id).name, "New");
     }
     db.close();
+    return costs;
+  }
+
+  it("updates actual type copies without adding queries per team", () => {
+    const single = measureTypeEdits(1);
+    const many = measureTypeEdits(100);
+    assert.ok(many.every((cost, i) => cost <= single[i]), JSON.stringify({ single, many }));
   });
 });

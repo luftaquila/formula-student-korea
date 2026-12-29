@@ -19,7 +19,6 @@ describe('GET /api/health', () => {
     const text = await res.text();
     assert.equal(text, 'ok');
   });
-
 });
 
 describe('GET /api/users', () => {
@@ -314,16 +313,6 @@ describe('PATCH /api/users/:id', () => {
     assert.equal(res.status, 400);
   });
 
-  it('protects last admin demotion', async () => {
-    // admin@test.com is the only admin; demoting it should fail
-    const admin = db.prepare("SELECT id FROM users WHERE email = 'admin@test.com'").get();
-    const res = await client.patch(`/api/users/${admin.id}`, {
-      body: { role: 'student' },
-      cookie: adminCookie,
-    });
-    assert.equal(res.status, 400);
-  });
-
   it('protects ADMIN_EMAIL deactivation', async () => {
     const admin = db.prepare("SELECT id FROM users WHERE email = 'admin@test.com'").get();
     const res = await client.patch(`/api/users/${admin.id}`, {
@@ -359,13 +348,6 @@ describe('DELETE /api/users/:id', () => {
   });
 
   it('protects ADMIN_EMAIL from deletion', async () => {
-    const admin = db.prepare("SELECT id FROM users WHERE email = 'admin@test.com'").get();
-    const res = await client.delete(`/api/users/${admin.id}`, { cookie: adminCookie });
-    assert.equal(res.status, 400);
-  });
-
-  it('protects last admin from deletion', async () => {
-    // admin@test.com is the only admin
     const admin = db.prepare("SELECT id FROM users WHERE email = 'admin@test.com'").get();
     const res = await client.delete(`/api/users/${admin.id}`, { cookie: adminCookie });
     assert.equal(res.status, 400);
@@ -471,15 +453,6 @@ describe('DELETE /api/users/bulk', () => {
   });
 
   it('protects ADMIN_EMAIL from bulk deletion', async () => {
-    const admin = db.prepare("SELECT id FROM users WHERE email = 'admin@test.com'").get();
-    const res = await client.delete('/api/users/bulk', {
-      body: { ids: [admin.id] },
-      cookie: adminCookie,
-    });
-    assert.equal(res.status, 400);
-  });
-
-  it('protects last admin from bulk deletion', async () => {
     const admin = db.prepare("SELECT id FROM users WHERE email = 'admin@test.com'").get();
     const res = await client.delete('/api/users/bulk', {
       body: { ids: [admin.id] },

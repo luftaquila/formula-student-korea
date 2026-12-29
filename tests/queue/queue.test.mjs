@@ -1,5 +1,6 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { openSse } from '../helpers/sse.mjs';
 import { useTestApp } from '../helpers/test-utils.mjs';
 import { currentCompetitionYear } from '../../shared/common/competition-year.mjs';
 import { INSPECTIONS } from '../../competition/modules/queue/index.mjs';
@@ -28,22 +29,12 @@ before(async () => {
 after(() => fixture?.close());
 
 describe('INSPECTIONS export', () => {
-  it('contains 8 inspection types', () => {
-    assert.equal(Object.keys(INSPECTIONS).length, 8);
-    assert.ok(INSPECTIONS.battery);
-    assert.ok(INSPECTIONS.electric);
-    assert.ok(INSPECTIONS.chassis);
-    assert.ok(INSPECTIONS.tilting);
-    assert.ok(INSPECTIONS.braking);
-    assert.ok(INSPECTIONS.noise);
-    assert.ok(INSPECTIONS.rain);
-    assert.ok(INSPECTIONS.report);
-  });
 
   it('keys carry the operational display order and the accumulator name', () => {
     assert.deepEqual(Object.keys(INSPECTIONS), [
       'chassis', 'battery', 'electric', 'tilting', 'rain', 'noise', 'braking', 'report',
     ]);
+    assert.ok(Object.values(INSPECTIONS).every(Boolean));
     assert.equal(INSPECTIONS.battery, '축전지');
   });
 });
@@ -414,44 +405,19 @@ describe('GET /api/logs', () => {
 });
 
 describe('GET /api/events', () => {
-  it('returns SSE stream (public)', async () => {
-    const controller = new AbortController();
-    const res = await fetch(`${baseUrl}/api/events`, { signal: controller.signal });
-    assert.equal(res.status, 200);
-    assert.ok(res.headers.get('content-type')?.includes('text/event-stream'));
-    controller.abort();
-  });
-
-  it('broadcasts penalty invalidation without protected penalty data', async () => {
+  it('broadcasts public penalty invalidation without protected penalty data', async t => {
     const year = CURRENT_YEAR;
     db.prepare(`
       INSERT OR REPLACE INTO cancel_penalty (num, inspection, year, until, phone, queue_timestamp)
       VALUES (?, ?, ?, ?, ?, ?)
     `).run(3, 'electric', year, Date.now() + 600000, '01033334444', Date.now());
 
-    const controller = new AbortController();
-    const res = await fetch(`${baseUrl}/api/events`, { signal: controller.signal });
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-
-    try {
-      const init = await reader.read();
-      assert.match(decoder.decode(init.value), /event: init/);
-
-      const clear = await client.delete('/api/admin/penalties/electric/3', { cookie: officialCookie });
-      assert.equal(clear.status, 200);
-
-      const event = await Promise.race([
-        reader.read(),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('penalty SSE timeout')), 2000)),
-      ]);
-      const payload = decoder.decode(event.value);
-      assert.match(payload, /event: penalties/);
-      assert.match(payload, /data: \{\}/);
-      assert.doesNotMatch(payload, /01033334444|queue_timestamp|electric/);
-    } finally {
-      controller.abort();
-    }
+    const stream = await openSse(baseUrl + '/api/events');
+    t.after(stream.close);
+    await stream.next('init');
+    const clear = await client.delete('/api/admin/penalties/electric/3', { cookie: officialCookie });
+    assert.equal(clear.status, 200);
+    assert.deepEqual(await stream.next('penalties'), {});
   });
 });
 

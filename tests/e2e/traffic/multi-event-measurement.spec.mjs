@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { advanceTestClock, installTestClock, storageStatePath, waitForPageReady, expectNotification, setCustomEventName } from "../helpers/utils.mjs";
+import { advanceTestClock, installTestClock, storageStatePath, expectNotification, setCustomEventName } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
 
@@ -27,11 +27,9 @@ test.describe("Simultaneous event measurement", () => {
 
     // Context 1: accel page
     await page1.goto("/traffic/accel");
-    await waitForPageReady(page1);
 
     // Context 2: autocross page
     await page2.goto("/traffic/autocross");
-    await waitForPageReady(page2);
 
     // Both enable manual mode
     await page1.getByTestId("manual-mode-toggle").click();

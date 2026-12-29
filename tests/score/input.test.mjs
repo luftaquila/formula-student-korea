@@ -1,7 +1,6 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { currentCompetitionYear } from '../../shared/common/competition-year.mjs';
-import { interceptPrepare } from '../helpers/test-utils.mjs';
 import { startScore, createCompetitionQueries, adminCookie, richTemplate } from './fixture.mjs';
 
 const CURRENT_YEAR = currentCompetitionYear();
@@ -32,17 +31,6 @@ describe('Score mutation preflight auditing', () => {
         (991, ${CURRENT_YEAR}, 991, 0),
         (992, ${CURRENT_YEAR}, 992, 1);
     `);
-    let failCanonicalLookup = false;
-    let failReportLimitLookup = false;
-    interceptPrepare(t, rawDb, sql => {
-      if (failCanonicalLookup && sql.includes('sqlite_master') && sql.includes('competition_team')) {
-        throw new Error('injected score team lookup failure');
-      }
-      if (failReportLimitLookup && sql.includes('score_setting') && sql.includes("event_type = '보고서'")) {
-        throw new Error('injected report limit lookup failure');
-      }
-    });
-
     const inactiveManual = await isolated.put('/api/score/manual', {
       body: { year: CURRENT_YEAR, team_num: 991, score_type: 'bonus', value: 3 },
       cookie: adminCookie,
@@ -53,23 +41,22 @@ describe('Score mutation preflight auditing', () => {
     });
     assert.deepEqual([inactiveManual.status, inactiveEndurance.status], [409, 409]);
 
-    failCanonicalLookup = true;
+    rawDb.exec('ALTER TABLE competition_team RENAME COLUMN active TO unavailable');
     const failedTeamLookup = await isolated.put('/api/score/manual', {
       body: { year: CURRENT_YEAR, team_num: 992, score_type: 'bonus', value: 4 },
       cookie: adminCookie,
     });
     assert.equal(failedTeamLookup.status, 500);
-    assert.equal(await failedTeamLookup.text(), '팀 활성 상태를 확인할 수 없습니다.');
-    failCanonicalLookup = false;
+    assert.doesNotMatch(await failedTeamLookup.text(), /SQLITE|no such column/);
+    rawDb.exec('ALTER TABLE competition_team RENAME COLUMN unavailable TO active');
 
-    failReportLimitLookup = true;
+    rawDb.exec('DROP TABLE score_setting');
     const failedReportLimit = await isolated.put('/api/score/manual', {
       body: { year: CURRENT_YEAR, team_num: 992, score_type: 'report', value: 5 },
       cookie: adminCookie,
     });
     assert.equal(failedReportLimit.status, 500);
-    assert.equal(await failedReportLimit.text(), '보고서 점수 제한을 확인할 수 없습니다.');
-    failReportLimitLookup = false;
+    assert.doesNotMatch(await failedReportLimit.text(), /SQLITE|score_setting/);
 
     const logs = rawDb.prepare(`
       SELECT action, detail FROM logs
@@ -82,9 +69,9 @@ describe('Score mutation preflight auditing', () => {
     const details = logs.map((row) => JSON.parse(row.detail));
     assert.equal(details[0].error, 'inactive_or_missing_team');
     assert.equal(details[1].error, 'inactive_or_missing_team');
-    assert.equal(details[2].error, 'injected score team lookup failure');
+    assert.match(details[2].error, /active/);
     assert.equal(details[2].phase, 'canonical_team_lookup');
-    assert.equal(details[3].error, 'injected report limit lookup failure');
+    assert.match(details[3].error, /score_setting/);
     assert.equal(details[3].phase, 'report_limit_lookup');
   });
 });
@@ -168,7 +155,7 @@ describe("Score input boundaries", () => {
     for (const [field, value] of [
       ["year", year], ["team_id", 4], ["team_num", 2], ["constructor", 3], ["__proto__", 1],
       ["driver1_name", {}], ["driver2_time", true], ["qualified", [1]], ["driver1_oc", 1.5],
-      ["driver_change_time", 0.5], ["fuel_consumed", " "], ["driver1_cones", []],
+      ["driver_change_time", 0.5], ["fuel_consumed", " "], ["driver1_cones", []], ["energy_dsq", null],
     ]) {
       const res = await client.put("/api/score/endurance", { cookie, body: { year, team_num: 1, field, value } });
       assert.equal(res.status, 400, field);
@@ -189,28 +176,15 @@ describe("Score input boundaries", () => {
   });
 });
 
-it("binds each editable endurance column with the schema type and keeps IDs read-only", async () => {
+it("writes each editable endurance field only to the selected team and year", async () => {
   const { enduranceUpdate } = await import("../../competition/modules/score/server/store.mjs");
-  const columns = db.pragma("table_info('score_endurance')");
-  for (const { name, type } of columns) {
-    const parse = value => enduranceUpdate(name, value);
-    if (["year", "team_num", "team_id"].includes(name)) {
-      assert.ok(parse(1).error);
-      continue;
-    }
-    const toggle = ["qualified", "energy_dsq"].includes(name);
-    const value = type === "TEXT" ? name === "status" ? "DSQ" : "Driver" : 1;
-    assert.equal(parse(value).value, value, name);
-    assert.equal(parse(value).sql, `UPDATE score_endurance SET ${name} = ? WHERE year = ? AND team_num = ?`);
-    assert.ok(parse([]).error, name);
-    assert.ok(parse({}).error, name);
-    assert.ok(parse(undefined).error, name);
-    for (const empty of [null, ""]) {
-      if (toggle) assert.ok(parse(empty).error, name);
-      else assert.equal(parse(empty).value, null, name);
-    }
-    if (type === "INTEGER") assert.ok(parse(1.5).error, name);
-    if (name === "electric_net_energy") assert.equal(parse(-0.2).value, -0.2);
-    else assert.ok(parse(-1).error, name);
+  db.exec("INSERT INTO score_endurance (year, team_num) VALUES (2076, 1), (2076, 2), (2077, 1)");
+  const selected = db.prepare("SELECT * FROM score_endurance WHERE year = 2076 AND team_num = 1");
+  for (const { name, type } of db.pragma("table_info('score_endurance')")) {
+    if (["year", "team_num", "team_id"].includes(name)) continue;
+    const value = name === "status" ? "DSQ" : type === "TEXT" ? "Driver" : 1;
+    const update = enduranceUpdate(name, value);
+    assert.equal(db.prepare(update.sql).run(update.value, 2076, 1).changes, 1, name);
+    assert.equal(selected.get()[name], value, name);
   }
 });

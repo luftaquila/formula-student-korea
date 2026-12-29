@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 
 // Calendar UI: the iCal subscribe flow and its auth gating. Event create/edit
 // (schedule-x grid interaction) is covered at the API layer by visibility.spec
@@ -11,7 +11,6 @@ test.describe("Calendar subscribe UI", () => {
       const context = await browser.newContext({ storageState: storageStatePath(profile) });
       const page = await context.newPage();
       await page.goto("/calendar");
-      await waitForPageReady(page);
 
       const btn = page.locator(".subscribe-btn");
       await expect(btn).toBeVisible();
@@ -27,7 +26,6 @@ test.describe("Calendar subscribe UI", () => {
 
   test("unauthenticated visitor sees no subscribe affordance", async ({ page }) => {
     await page.goto("/calendar");
-    await waitForPageReady(page);
     // Authenticated-only button; for an anonymous visitor it never renders.
     await expect(page.locator(".subscribe-btn")).toHaveCount(0);
   });

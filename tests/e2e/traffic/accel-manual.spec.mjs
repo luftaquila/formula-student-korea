@@ -7,7 +7,6 @@ import {
   installTestClock,
   setCustomEventName,
   storageStatePath,
-  waitForPageReady,
 } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
@@ -27,7 +26,6 @@ test.describe("Acceleration manual mode measurement", () => {
   test.beforeEach(async ({ page }) => {
     await installTestClock(page);
     await page.goto("/traffic/accel");
-    await waitForPageReady(page);
   });
 
   test("enables manual mode and measures a record", async ({ page }) => {
@@ -156,7 +154,6 @@ test.describe("Acceleration manual mode measurement", () => {
 
     const scoreboardPage = await page.context().newPage();
     await scoreboardPage.goto("/traffic/scoreboard");
-    await waitForPageReady(scoreboardPage);
     const recordFile = `FSK ${YEAR} E2E-Live`;
     const fileSelect = scoreboardPage.getByLabel("기록 파일");
     await expect(fileSelect.locator(`option[value="${recordFile}"]`)).toHaveCount(1);
@@ -264,7 +261,6 @@ test.describe("Acceleration manual mode measurement", () => {
 
     const scoreboardPage = await page.context().newPage();
     await scoreboardPage.goto("/traffic/scoreboard");
-    await waitForPageReady(scoreboardPage);
     const recordFile = `FSK ${YEAR} E2E-Live-Race`;
     const fileSelect = scoreboardPage.getByLabel("기록 파일");
     await expect(fileSelect.locator(`option[value="${recordFile}"]`)).toHaveCount(1);
@@ -388,7 +384,6 @@ test.describe("Acceleration manual mode measurement", () => {
     await liveAttemptStarted;
     const scoreboardPage = await page.context().newPage();
     await scoreboardPage.goto("/traffic/scoreboard");
-    await waitForPageReady(scoreboardPage);
     const recordFile = `FSK ${YEAR} E2E-DNF`;
     const fileSelect = scoreboardPage.getByLabel("기록 파일");
     await expect(fileSelect.locator(`option[value="${recordFile}"]`)).toHaveCount(1);

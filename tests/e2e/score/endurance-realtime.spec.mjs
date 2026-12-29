@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady, enduranceTable } from "../helpers/utils.mjs";
+import { storageStatePath, enduranceTable } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
 
@@ -52,8 +52,6 @@ test.describe("Score endurance real-time sync via SSE", () => {
     await page1.goto("/score/endurance");
     await page2.goto("/score/endurance");
 
-    await waitForPageReady(page1);
-    await waitForPageReady(page2);
     await sse1;
     await sse2;
 
@@ -102,8 +100,6 @@ test.describe("Score endurance real-time sync via SSE", () => {
     await page1.goto("/score/endurance");
     await page2.goto("/score/endurance");
 
-    await waitForPageReady(page1);
-    await waitForPageReady(page2);
     await sse1;
     await sse2;
 
@@ -167,7 +163,6 @@ test.describe("Score endurance real-time sync via SSE", () => {
 
     const sse = page.waitForResponse((res) => res.url().includes("/competition/api/v1/score/score/events"));
     await page.goto("/score/endurance");
-    await waitForPageReady(page);
     await sse;
 
     const filter = page.locator("label.filter-checkbox").filter({ hasText: "내구 진출팀" }).locator("input");

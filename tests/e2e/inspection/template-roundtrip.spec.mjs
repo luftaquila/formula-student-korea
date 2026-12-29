@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
 
@@ -21,7 +21,6 @@ test.describe("Template JSON import UI", () => {
     });
 
     await page.goto("/inspection/template");
-    await waitForPageReady(page);
     page.on("dialog", (dialog) => dialog.accept());
 
     const fileChooserPromise = page.waitForEvent("filechooser");

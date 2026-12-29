@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { expectCompactTeamIdentity, storageStatePath, waitForPageReady, expectNotification } from "../helpers/utils.mjs";
+import { expectCompactTeamIdentity, storageStatePath, expectNotification } from "../helpers/utils.mjs";
 import { getAuthCookie, BASE_URL } from "../helpers/auth.mjs";
 
 const INSPECTION_TYPE = "battery";
@@ -25,7 +25,6 @@ test.describe("Queue priority management", () => {
 
   test("loads priorities below the settings on /queue/settings", async ({ page }) => {
     await page.goto("/queue/settings");
-    await waitForPageReady(page);
 
     // Should show the priority rules section
     await expect(page.getByText("우선순위 규칙")).toBeVisible();
@@ -39,7 +38,6 @@ test.describe("Queue priority management", () => {
 
   test("shows entries in priority table", async ({ page }) => {
     await page.goto("/queue/settings");
-    await waitForPageReady(page);
 
     // Wait for the table to load
     const table = page.locator(".priority-table:not([data-table-head-copy])");
@@ -54,7 +52,6 @@ test.describe("Queue priority management", () => {
   test("uses the compact mobile identity column and persistent type filter", async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 600 });
     await page.goto("/queue/settings");
-    await waitForPageReady(page);
 
     const table = page.locator(".priority-table:not([data-table-head-copy])");
     const row = table.locator("tbody tr").first();
@@ -72,13 +69,11 @@ test.describe("Queue priority management", () => {
     await cv.uncheck();
     await expect.poll(() => page.evaluate(() => localStorage.getItem("queue-priority-type-filter"))).toContain('"CV":false');
     await page.reload();
-    await waitForPageReady(page);
     await expect(page.getByTestId("queue-priority-type-filter").locator("label", { hasText: "CV" }).locator("input")).not.toBeChecked();
   });
 
   test("set team priority via input", async ({ page }) => {
     await page.goto("/queue/settings");
-    await waitForPageReady(page);
 
     // Wait for table to load
     await expect(page.locator(".priority-table:not([data-table-head-copy])")).toBeVisible({ timeout: 10000 });
@@ -107,7 +102,6 @@ test.describe("Queue priority management", () => {
         });
 
         await page.goto("/queue/settings");
-        await waitForPageReady(page);
 
         await expect(page.locator(".priority-table:not([data-table-head-copy])")).toBeVisible({ timeout: 10000 });
 
@@ -147,7 +141,6 @@ test.describe("Queue priority management", () => {
 
   test("search filters entries in the table", async ({ page }) => {
     await page.goto("/queue/settings");
-    await waitForPageReady(page);
 
     await expect(page.locator(".priority-table:not([data-table-head-copy])")).toBeVisible({ timeout: 10000 });
 
@@ -163,7 +156,6 @@ test.describe("Queue priority management", () => {
 
   test("back button navigates to admin page", async ({ page }) => {
     await page.goto("/queue/settings");
-    await waitForPageReady(page);
 
     await page.getByRole("button", { name: "돌아가기" }).click();
     await expect(page).toHaveURL(/\/queue\/admin/);
@@ -183,7 +175,6 @@ test.describe("Queue priority management", () => {
     });
 
     await page.goto("/queue/settings");
-    await waitForPageReady(page);
     await expect(page.locator(".priority-table:not([data-table-head-copy])")).toBeVisible({ timeout: 10000 });
 
     // Verify priorities are set
@@ -204,7 +195,6 @@ test.describe("Queue priority management", () => {
 
     // Reload and verify priorities are cleared
     await page.reload();
-    await waitForPageReady(page);
     await expect(page.locator(".priority-table:not([data-table-head-copy])")).toBeVisible({ timeout: 10000 });
 
     const row1After = page.locator("tr", { has: page.locator(".entry-num", { hasText: /^1$/ }) });
@@ -216,7 +206,6 @@ test.describe("Queue priority management", () => {
 
   test("reset inspection history via button", async ({ page }) => {
     await page.goto("/queue/settings");
-    await waitForPageReady(page);
 
     // Accept the confirmation dialog
     page.on("dialog", (dialog) => dialog.accept());
@@ -233,7 +222,6 @@ test.describe("Queue priority management", () => {
 
   test("arrow keys move focus between priority inputs", async ({ page }) => {
     await page.goto("/queue/settings");
-    await waitForPageReady(page);
     await expect(page.locator(".priority-table:not([data-table-head-copy])")).toBeVisible({ timeout: 10000 });
 
     const row1 = page.locator("tr", { has: page.locator(".entry-num", { hasText: /^1$/ }) });
@@ -263,7 +251,6 @@ test.describe("Queue priority management", () => {
 
   test("shows inspection config toggles in table header", async ({ page }) => {
     await page.goto("/queue/settings");
-    await waitForPageReady(page);
 
     // Should show toggle controls in the table column headers
     const thControls = page.locator(".priority-table:not([data-table-head-copy]) .th-controls");
@@ -279,7 +266,6 @@ test.describe("Queue priority management", () => {
 
   test("toggle sort rule (ignore priority/reinspection)", async ({ page }) => {
     await page.goto("/queue/settings");
-    await waitForPageReady(page);
 
     // Wait for toggle buttons in table headers to load
     const firstToggle = page.locator(".priority-table:not([data-table-head-copy]) .btn-th-toggle").first();

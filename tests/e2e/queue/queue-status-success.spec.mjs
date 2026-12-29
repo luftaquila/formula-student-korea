@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 import { createInspectionQueue } from "../helpers/inspection-queue.mjs";
 
 const YEAR = currentCompetitionYear();
@@ -33,7 +33,6 @@ test.describe("Unified public queue lookup", () => {
     }));
 
     await page.goto("/queue");
-    await waitForPageReady(page);
 
     await expect(page.getByLabel("전화번호")).toHaveCount(0);
     const entryInput = page.getByLabel("엔트리 번호");
@@ -61,7 +60,6 @@ test.describe("Unified public queue lookup", () => {
     await queue.register(ENTRY_NUM, PHONE);
 
     await page.goto("/queue");
-    await waitForPageReady(page);
 
     const section = page.locator(".booth-type-section").filter({ hasText: "틸팅" });
     const disclosure = section.locator(".public-queue-disclosure");

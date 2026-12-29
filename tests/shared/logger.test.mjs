@@ -7,7 +7,7 @@ const Database = require('../../auth/node_modules/better-sqlite3');
 
 process.env.INTERNAL_SECRET = 'test-secret';
 
-import { buildLogFilter, createLogger } from '../../shared/server/logger.mjs';
+import { createLogger } from '../../shared/server/logger.mjs';
 
 function mockReq(query = {}, user = null, headers = {}) {
   return {
@@ -277,29 +277,30 @@ describe('createLogger', () => {
     assert.equal(res.statusCode, 403);
   });
 
-  it('queryHandler filters by level', () => {
+  it('filters log rows by level, action prefix and actor, including repeated query parameters', () => {
     seedQueryLogs();
-    const req = mockReq({ level: 'warn' }, { role: 'admin' });
-    const res = mockRes();
-    logger.queryHandler(req, res);
-
-    assert.equal(res.body.logs.length, 1);
-    for (const log of res.body.logs) {
-      assert.equal(log.level, 'warn');
+    const actions = query => {
+      const res = mockRes();
+      logger.queryHandler(mockReq(query, { role: 'admin' }), res);
+      return res.body.logs.map(log => log.action).sort();
+    };
+    assert.deepEqual(actions({ level: 'warn' }), ['warn_action']);
+    for (const level of ['info,warn', ['info', 'warn']]) {
+      assert.deepEqual(actions({ level, actor: 'admin' }), ['test_action', 'warn_action']);
     }
+    assert.deepEqual(actions({ action: ['test'], actor: 'admin' }), ['test_action']);
   });
 
-  it('queryHandler filters by action and actor', () => {
-    seedQueryLogs();
-    const req = mockReq({ action: 'test_action', actor: 'admin' }, { role: 'admin' });
+  it('combines inclusive date bounds with text search', () => {
+    db.exec(`INSERT INTO logs (timestamp, module, level, action, target) VALUES
+      ('2025-12-31', 'test-service', 'info', 'before', 'team 1'),
+      ('2026-01-01', 'test-service', 'info', 'start', 'team 1'),
+      ('2026-06-10', 'test-service', 'info', 'other', 'team 2'),
+      ('2026-12-31', 'test-service', 'info', 'end', 'team 1'),
+      ('2027-01-01', 'test-service', 'info', 'after', 'team 1')`);
     const res = mockRes();
-    logger.queryHandler(req, res);
-
-    assert.equal(res.body.logs.length, 1);
-    for (const log of res.body.logs) {
-      assert.equal(log.action, 'test_action');
-      assert.equal(log.actor_email, 'admin@test.com');
-    }
+    logger.queryHandler(mockReq({ from: '2026-01-01', to: '2026-12-31', search: 'team 1' }, { role: 'admin' }), res);
+    assert.deepEqual(res.body.logs.map(log => log.action), ['end', 'start']);
   });
 
   it('queryHandler supports pagination (limit, offset)', () => {
@@ -450,37 +451,6 @@ describe('createLogger', () => {
     ).all().map((row) => row.action), ['traffic_1', 'traffic_2']);
 
     sharedDb.close();
-  });
-});
-
-
-describe('buildLogFilter', () => {
-  it('returns empty WHERE for no filters', () => {
-    assert.deepEqual(buildLogFilter({}), { where: '', params: [] });
-  });
-
-  it('builds level IN clause from comma-separated values', () => {
-    const { where, params } = buildLogFilter({ level: 'info,warn' });
-    assert.match(where, /level IN \(\?,\?\)/);
-    assert.deepEqual(params, ['info', 'warn']);
-  });
-
-  it('coerces repeated query params (arrays) instead of throwing', () => {
-    const { where, params } = buildLogFilter({ level: ['info', 'warn'], action: ['a.b'] });
-    assert.match(where, /level IN/);
-    assert.deepEqual(params.slice(0, 2), ['info', 'warn']);
-    assert.ok(params.includes('a.b%'));
-  });
-
-  it('combines action/actor/from/to/search filters', () => {
-    const { where, params } = buildLogFilter({
-      action: 'entry', actor: 'kim', from: '2026-01-01', to: '2026-12-31', search: 'x',
-    });
-    assert.match(where, /action LIKE \?/);
-    assert.match(where, /actor_email LIKE \? OR actor_name LIKE \?/);
-    assert.match(where, /timestamp >= \?/);
-    assert.match(where, /timestamp <= \?/);
-    assert.equal(params.length, 8);
   });
 });
 

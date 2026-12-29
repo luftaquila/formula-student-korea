@@ -17,42 +17,27 @@ let client, db;
 beforeEach(() => { ({ client, db } = fixture); });
 
 describe('POST /api/admin/cancel/:type', () => {
-  beforeEach(() => registerTeam(client, 1, 'battery', 'report', 'chassis'));
-
-  async function cancelReport() {
-    // Cancel entry 1 from report queue
+  it('cancels only the selected inspection and preserves the original queue time for restoration', async () => {
+    await registerTeam(client, 1, 'battery', 'report', 'chassis');
     const res = await client.post('/api/admin/cancel/report', {
       body: { num: 1 },
       cookie: officialCookie,
     });
     assert.equal(res.status, 200);
-  }
 
-  it('cancels entry from queue', async () => {
-    await cancelReport();
     const queue = await client.get('/api/admin/inspection/report', { cookie: officialCookie });
     const data = await queue.json();
     assert.ok(!data.some(d => d.num === 1));
-  });
 
-  it('applies penalty on cancel', async () => {
-    await cancelReport();
-    // Entry 1 should have cancel penalty on report now
     const penalty = db.prepare("SELECT * FROM cancel_penalty WHERE num = 1 AND inspection = 'report'").get();
     assert.ok(penalty);
     assert.ok(penalty.until > Date.now());
     assert.equal(penalty.phone, '01012345678');
     const originalRegister = db.prepare("SELECT timestamp FROM queue_log WHERE num = 1 AND inspection = 'report' AND event = 'register' ORDER BY id DESC").get();
     assert.equal(penalty.queue_timestamp, originalRegister.timestamp);
-  });
 
-  it('handles current inspection state', async () => {
-    await cancelReport();
-    // Entry 1 currently has battery,chassis (report was cancelled)
     const types = db.prepare("SELECT inspection FROM current_inspection WHERE num = 1").all().map((row) => row.inspection);
-    assert.ok(!types.includes('report'));
-    assert.ok(types.includes('battery'));
-    assert.ok(types.includes('chassis'));
+    assert.deepEqual(types.sort(), ['battery', 'chassis']);
   });
 
   it('rejects non-existent entry in queue', async () => {

@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { expectCompactTeamIdentity, storageStatePath, waitForPageReady, scoreTable, enduranceTable } from "../helpers/utils.mjs";
+import { expectCompactTeamIdentity, storageStatePath, scoreTable, enduranceTable } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
 
@@ -40,7 +40,6 @@ test.describe("Score endurance input", () => {
 
   test.beforeEach(async ({ page }) => {
     await page.goto("/score/endurance");
-    await waitForPageReady(page);
   });
 
   test("endurance page renders with team data", async ({ page }) => {
@@ -219,7 +218,6 @@ test.describe("Score endurance input", () => {
     await cv.uncheck();
     await expect.poll(() => page.evaluate(() => localStorage.getItem("score-endurance-type-filter"))).toContain('"CV":false');
     await page.reload();
-    await waitForPageReady(page);
     await expect(page.getByTestId("endurance-team-type-filter").locator("label", { hasText: "CV" }).locator("input")).not.toBeChecked();
   });
 
@@ -552,7 +550,6 @@ test.describe("Score endurance input", () => {
     await navLink.click();
 
     // Should navigate to the score dashboard
-    await waitForPageReady(page);
     await expect(scoreTable(page)).toBeVisible();
   });
 });

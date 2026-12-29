@@ -776,31 +776,7 @@ describe("Competition backup/restore artifact validation", () => {
     assert.match(result.stderr, /심볼릭 링크/);
   });
 
-  it("rejects invalid submission storage metadata even when there are no file rows", { skip: !sqliteAvailable }, () => {
-    const { dbPath, uploads } = fixture();
-    const db = new Database(dbPath);
-    db.prepare("DELETE FROM submission_file").run();
-    db.prepare("UPDATE submission SET storage_dir = '   '").run();
-    db.close();
-
-    const result = validate(dbPath, uploads);
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /검증할 수 없는 제출 파일 메타데이터/);
-  });
-
-  it("rejects a vertical-tab-only submission storage directory with no file rows", { skip: !sqliteAvailable }, () => {
-    const { dbPath, uploads } = fixture();
-    const db = new Database(dbPath);
-    db.prepare("DELETE FROM submission_file").run();
-    db.prepare("UPDATE submission SET storage_dir = ?").run("\u000b");
-    db.close();
-
-    const result = validate(dbPath, uploads);
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /검증할 수 없는 제출 파일 메타데이터/);
-  });
-
-  it("matches JavaScript trim for whitespace-only submission storage directories", { skip: !sqliteAvailable }, () => {
+  it("rejects whitespace-only submission storage directories even without file rows", { skip: !sqliteAvailable }, () => {
     const { dbPath, uploads } = fixture();
     const ecmaScriptWhitespace = [
       "\u0009", "\u000a", "\u000b", "\u000c", "\u000d", "\u0020", "\u00a0", "\u1680",
@@ -1977,156 +1953,63 @@ describe("Competition backup/restore artifact validation", () => {
     assert.match(result.stderr, /competition_team\.vehicle_type_id=1/);
   });
 
-  it("rejects an incomplete restore before stopping services or touching live data", { skip: !operationalScriptsAvailable }, () => {
-    const { root, zipPath, liveData, fakeBin } = createRestoreFixture({ minimalDatabase: true });
-    const before = treeHash(liveData);
-    const podmanLog = path.join(root, "podman.log");
-    const result = spawnSync("bash", [path.join(root, "scripts", "restore.sh"), zipPath], {
-      cwd: root,
-      encoding: "utf8",
-      env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH}`, PODMAN_LOG: podmanLog },
+  const invalidRestores = [
+    ["an incomplete restore", { minimalDatabase: true }, /runtime schema/],
+    [
+      "a restore missing a runtime column",
+      { missingRuntimeColumn: true },
+      /inspection<table:definition>/,
+    ],
+    [
+      "a restore missing a required constraint",
+      { missingRequiredConstraint: true },
+      /scheduled_notification<table:definition>/,
+    ],
+    [
+      "a restore with an unexpected trigger",
+      { unexpectedExecutableTrigger: true },
+      /destructive_session_insert<trigger:unexpected>/,
+    ],
+    ["a corrupt support-service database", { corruptSupportDatabase: true }, /auth DB/],
+    [
+      "named but structurally unusable support data",
+      { malformedNamedSupportSchema: true },
+      /users<table:columns>/,
+    ],
+    [
+      "a Course database that fails its integrity checks",
+      { invalidCourseState: true },
+      /foreign_key_check/,
+    ],
+    [
+      "a restore missing a required support database",
+      { missingSupportDatabase: "auth" },
+      /필수 DB가 없거나 일반 파일이 아닙니다/,
+    ],
+    [
+      "a symlinked staged Competition database",
+      { symlinkCompetitionDatabase: true },
+      /Competition DB가 일반 파일이 아닙니다|필수 DB가 없거나 일반 파일이 아닙니다/,
+    ],
+    ["an intermediate upload symlink", { intermediateUploadSymlink: true }, /심볼릭 링크/],
+  ];
+  for (const [scenario, options, expectedError] of invalidRestores) {
+    it(`rejects ${scenario} before stopping services or touching live data`, { skip: !operationalScriptsAvailable }, () => {
+      const { root, zipPath, liveData, liveAuth, fakeBin, podmanLog } = createRestoreFixture(options);
+      const beforeCompetition = treeHash(liveData);
+      const beforeAuth = fs.readFileSync(liveAuth, "utf8");
+      const result = spawnSync("bash", [path.join(root, "scripts", "restore.sh"), zipPath], {
+        cwd: root,
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH}`, PODMAN_LOG: podmanLog },
+      });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, expectedError);
+      assert.equal(fs.existsSync(podmanLog), false);
+      assert.equal(treeHash(liveData), beforeCompetition);
+      assert.equal(fs.readFileSync(liveAuth, "utf8"), beforeAuth);
     });
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /runtime schema/);
-    assert.equal(fs.existsSync(podmanLog), false);
-    assert.equal(treeHash(liveData), before);
-  });
-
-  it("rejects a restore missing a runtime column before stopping services or touching live data", { skip: !operationalScriptsAvailable }, () => {
-    const { root, zipPath, liveData, fakeBin } = createRestoreFixture({ missingRuntimeColumn: true });
-    const before = treeHash(liveData);
-    const podmanLog = path.join(root, "podman.log");
-    const result = spawnSync("bash", [path.join(root, "scripts", "restore.sh"), zipPath], {
-      cwd: root,
-      encoding: "utf8",
-      env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH}`, PODMAN_LOG: podmanLog },
-    });
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /inspection<table:definition>/);
-    assert.equal(fs.existsSync(podmanLog), false);
-    assert.equal(treeHash(liveData), before);
-  });
-
-  it("rejects a restore missing a required constraint before stopping services or touching live data", { skip: !operationalScriptsAvailable }, () => {
-    const { root, zipPath, liveData, fakeBin } = createRestoreFixture({ missingRequiredConstraint: true });
-    const before = treeHash(liveData);
-    const podmanLog = path.join(root, "podman.log");
-    const result = spawnSync("bash", [path.join(root, "scripts", "restore.sh"), zipPath], {
-      cwd: root,
-      encoding: "utf8",
-      env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH}`, PODMAN_LOG: podmanLog },
-    });
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /scheduled_notification<table:definition>/);
-    assert.equal(fs.existsSync(podmanLog), false);
-    assert.equal(treeHash(liveData), before);
-  });
-
-  it("rejects a restore with an unexpected trigger before stopping services or touching live data", { skip: !operationalScriptsAvailable }, () => {
-    const { root, zipPath, liveData, fakeBin } = createRestoreFixture({ unexpectedExecutableTrigger: true });
-    const before = treeHash(liveData);
-    const podmanLog = path.join(root, "podman.log");
-    const result = spawnSync("bash", [path.join(root, "scripts", "restore.sh"), zipPath], {
-      cwd: root,
-      encoding: "utf8",
-      env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH}`, PODMAN_LOG: podmanLog },
-    });
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /destructive_session_insert<trigger:unexpected>/);
-    assert.equal(fs.existsSync(podmanLog), false);
-    assert.equal(treeHash(liveData), before);
-  });
-
-  it("rejects a corrupt support-service database before stopping services or touching live data", { skip: !operationalScriptsAvailable }, () => {
-    const { root, zipPath, liveData, liveAuth, fakeBin } = createRestoreFixture({ corruptSupportDatabase: true });
-    const beforeCompetition = treeHash(liveData);
-    const beforeAuth = fs.readFileSync(liveAuth, "utf8");
-    const podmanLog = path.join(root, "podman.log");
-    const result = spawnSync("bash", [path.join(root, "scripts", "restore.sh"), zipPath], {
-      cwd: root,
-      encoding: "utf8",
-      env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH}`, PODMAN_LOG: podmanLog },
-    });
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /auth DB/);
-    assert.equal(fs.existsSync(podmanLog), false);
-    assert.equal(treeHash(liveData), beforeCompetition);
-    assert.equal(fs.readFileSync(liveAuth, "utf8"), beforeAuth);
-  });
-
-  it("rejects named but structurally unusable support data before stopping services", { skip: !operationalScriptsAvailable }, () => {
-    const fixture = createRestoreFixture({ malformedNamedSupportSchema: true });
-    const beforeCompetition = treeHash(fixture.liveData);
-    const beforeAuth = fs.readFileSync(fixture.liveAuth, "utf8");
-    const result = spawnSync("bash", [path.join(fixture.root, "scripts", "restore.sh"), fixture.zipPath], {
-      cwd: fixture.root,
-      encoding: "utf8",
-      env: { ...process.env, PATH: `${fixture.fakeBin}:${process.env.PATH}`, PODMAN_LOG: fixture.podmanLog },
-    });
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /users<table:columns>/);
-    assert.equal(fs.existsSync(fixture.podmanLog), false);
-    assert.equal(treeHash(fixture.liveData), beforeCompetition);
-    assert.equal(fs.readFileSync(fixture.liveAuth, "utf8"), beforeAuth);
-  });
-
-  it("rejects a Course database that fails its integrity checks before stopping services", { skip: !operationalScriptsAvailable }, () => {
-    const fixture = createRestoreFixture({ invalidCourseState: true });
-    const beforeCompetition = treeHash(fixture.liveData);
-    const beforeAuth = fs.readFileSync(fixture.liveAuth, "utf8");
-    const result = spawnSync("bash", [path.join(fixture.root, "scripts", "restore.sh"), fixture.zipPath], {
-      cwd: fixture.root,
-      encoding: "utf8",
-      env: { ...process.env, PATH: `${fixture.fakeBin}:${process.env.PATH}`, PODMAN_LOG: fixture.podmanLog },
-    });
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /foreign_key_check/);
-    assert.equal(fs.existsSync(fixture.podmanLog), false);
-    assert.equal(treeHash(fixture.liveData), beforeCompetition);
-    assert.equal(fs.readFileSync(fixture.liveAuth, "utf8"), beforeAuth);
-  });
-
-  it("rejects a restore missing a required support database before stopping services", { skip: !operationalScriptsAvailable }, () => {
-    const fixture = createRestoreFixture({ missingSupportDatabase: "auth" });
-    const before = treeHash(fixture.liveData);
-    const result = spawnSync("bash", [path.join(fixture.root, "scripts", "restore.sh"), fixture.zipPath], {
-      cwd: fixture.root,
-      encoding: "utf8",
-      env: { ...process.env, PATH: `${fixture.fakeBin}:${process.env.PATH}`, PODMAN_LOG: fixture.podmanLog },
-    });
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /필수 DB가 없거나 일반 파일이 아닙니다/);
-    assert.equal(fs.existsSync(fixture.podmanLog), false);
-    assert.equal(treeHash(fixture.liveData), before);
-  });
-
-  it("rejects a symlinked staged Competition database before stopping services", { skip: !operationalScriptsAvailable }, () => {
-    const fixture = createRestoreFixture({ symlinkCompetitionDatabase: true });
-    const before = treeHash(fixture.liveData);
-    const result = spawnSync("bash", [path.join(fixture.root, "scripts", "restore.sh"), fixture.zipPath], {
-      cwd: fixture.root,
-      encoding: "utf8",
-      env: { ...process.env, PATH: `${fixture.fakeBin}:${process.env.PATH}`, PODMAN_LOG: fixture.podmanLog },
-    });
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /Competition DB가 일반 파일이 아닙니다|필수 DB가 없거나 일반 파일이 아닙니다/);
-    assert.equal(fs.existsSync(fixture.podmanLog), false);
-    assert.equal(treeHash(fixture.liveData), before);
-  });
-
-  it("rejects an intermediate upload symlink before stopping services", { skip: !operationalScriptsAvailable }, () => {
-    const fixture = createRestoreFixture({ intermediateUploadSymlink: true });
-    const before = treeHash(fixture.liveData);
-    const result = spawnSync("bash", [path.join(fixture.root, "scripts", "restore.sh"), fixture.zipPath], {
-      cwd: fixture.root,
-      encoding: "utf8",
-      env: { ...process.env, PATH: `${fixture.fakeBin}:${process.env.PATH}`, PODMAN_LOG: fixture.podmanLog },
-    });
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /심볼릭 링크/);
-    assert.equal(fs.existsSync(fixture.podmanLog), false);
-    assert.equal(treeHash(fixture.liveData), before);
-  });
+  }
 
   it("does not touch live destinations when compose fails to stop writers", { skip: !operationalScriptsAvailable }, () => {
     const { root, zipPath, liveData, fakeBin } = createRestoreFixture();

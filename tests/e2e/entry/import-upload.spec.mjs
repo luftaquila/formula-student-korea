@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady, expectNotification } from "../helpers/utils.mjs";
+import { storageStatePath, expectNotification } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
 const teamsPattern = "**/competition/api/v1/teams?includeInactive=true*";
@@ -26,7 +26,6 @@ test.describe("Entry import request lifecycle", () => {
     });
 
     await page.goto("/entry");
-    await waitForPageReady(page);
     await page.locator(".year-select").selectOption(String(YEAR));
     const input = page.locator('input[type="file"]');
     await input.setInputFiles({

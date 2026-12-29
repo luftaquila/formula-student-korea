@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady, scoreTable } from "../helpers/utils.mjs";
+import { storageStatePath, scoreTable } from "../helpers/utils.mjs";
 
 async function fillAndSave(page, input, value) {
   const savePromise = page.waitForResponse((res) => res.url().includes("/competition/api/v1/score/score/manual") && res.status() === 200);
@@ -16,7 +16,6 @@ test.describe("Score manual score entry", () => {
 
   test.beforeEach(async ({ page }) => {
     await page.goto("/score");
-    await waitForPageReady(page);
   });
 
   test("enter report score for a team and verify total updates", async ({ page }) => {

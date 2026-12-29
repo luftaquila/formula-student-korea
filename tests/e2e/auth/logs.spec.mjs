@@ -1,12 +1,11 @@
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 
 test.use({ storageState: storageStatePath("admin") });
 
 test.describe("System logs page", () => {
   test.beforeEach(async ({ page }) => {
     await page.goto("/auth/logs");
-    await waitForPageReady(page);
   });
 
   test("log page renders with header and table", async ({ page }) => {

@@ -5,7 +5,6 @@ import {
   installTestClock,
   setCustomEventName,
   storageStatePath,
-  waitForPageReady,
 } from "../helpers/utils.mjs";
 
 test.describe("Skidpad manual mode measurement", () => {
@@ -14,7 +13,6 @@ test.describe("Skidpad manual mode measurement", () => {
   test.beforeEach(async ({ page }) => {
     await installTestClock(page);
     await page.goto("/traffic/skidpad");
-    await waitForPageReady(page);
   });
 
   test("completes 4-lap measurement and saves record", async ({ page }) => {

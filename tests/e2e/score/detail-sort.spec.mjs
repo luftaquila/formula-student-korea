@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 import { getAuthCookie, BASE_URL } from "../helpers/auth.mjs";
 import { trafficEntry } from "../helpers/traffic.mjs";
 
@@ -64,7 +64,6 @@ test.describe("Score detail sort mode toggle", () => {
 
   test("detail sort toggle switches between time and score order", async ({ page }) => {
     await page.goto("/score");
-    await waitForPageReady(page);
 
     // Click team 1 row (서울대학교) to expand detail
     const teamRow = page.locator("tr.team-row").filter({ hasText: "서울대학교" });

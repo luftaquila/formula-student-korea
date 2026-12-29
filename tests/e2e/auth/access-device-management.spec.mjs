@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { createJWT } from "../../../shared/server/express-setup.mjs";
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
-import { storageStatePath, waitForPageReady, expectNotification } from "../helpers/utils.mjs";
+import { storageStatePath, expectNotification } from "../helpers/utils.mjs";
 
 const JWT_SECRET = process.env.JWT_SECRET || "e2e-test-secret";
 const YEAR = currentCompetitionYear();
@@ -22,7 +22,6 @@ test.describe("Access and kiosk device management", () => {
       userId = (await created.json()).id;
 
       await page.goto("/auth");
-      await waitForPageReady(page);
       const row = page.locator("table.users-table tbody tr").filter({ hasText: email });
       await expect(row).toBeVisible();
       await expect(row.locator(".col-access")).toHaveText("없음");
@@ -84,7 +83,6 @@ test.describe("Access and kiosk device management", () => {
       expect((await officialContext.request.get("/competition/api/v1/registration/queue")).status()).toBe(403);
 
       await page.reload();
-      await waitForPageReady(page);
       const reloadedRow = page.locator("table.users-table tbody tr").filter({ hasText: email });
       await reloadedRow.getByRole("button", { name: "권한 편집" }).click();
       const reloadedDialog = page.getByRole("dialog", { name: "서비스 권한 편집" });
@@ -119,7 +117,6 @@ test.describe("Access and kiosk device management", () => {
       })).status()).toBe(200);
 
       await page.goto("/auth");
-      await waitForPageReady(page);
       const rows = [...emails, studentEmail].map((email) =>
         page.locator("table.users-table tbody tr").filter({ hasText: email }));
       for (const row of rows) await row.locator('input[type="checkbox"]').check();
@@ -166,7 +163,6 @@ test.describe("Access and kiosk device management", () => {
 
     try {
       await page.goto("/auth");
-      await waitForPageReady(page);
       await page.getByRole("link", { name: "태블릿 장비 관리" }).click();
       await expect(page).toHaveURL(/\/auth\/devices$/);
       await page.locator(".device-create input").fill(name);

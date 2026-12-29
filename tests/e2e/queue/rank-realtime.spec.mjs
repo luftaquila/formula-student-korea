@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { storageStatePath } from "../helpers/utils.mjs";
 import { createInspectionQueue } from "../helpers/inspection-queue.mjs";
-import { openPublicEntry, openQueue } from "../helpers/queue-page.mjs";
+import { openQueue } from "../helpers/queue-page.mjs";
 
 const electric = { type: "electric", name: "전기" };
 
@@ -27,12 +27,5 @@ test.describe("Queue rank real-time updates via SSE", () => {
     } finally {
       await context.close();
     }
-  });
-
-  test("public queue page receives SSE updates when queue changes", async ({ page }) => {
-    const team = await openPublicEntry(page, electric, 2);
-    await expect(team).toHaveCount(0);
-    await queue.register(2);
-    await expect(team).toBeVisible({ timeout: 10000 });
   });
 });

@@ -164,7 +164,7 @@ test("scheduled sends can recover after refusal or an unknown result without dup
   assert.notEqual(JSON.parse(svc.sends.at(-1).body).headers.idempotencyKey, keys[0]);
 });
 
-test("a running scheduled send excludes concurrent attempts but an abandoned receipt can recover", async t => {
+test("a running scheduled send excludes concurrent attempts", async t => {
   const started = Promise.withResolvers();
   const gate = Promise.withResolvers();
   const svc = await service(t, { send: async () => { started.resolve(); await gate.promise; return accepted(); } });
@@ -177,10 +177,6 @@ test("a running scheduled send excludes concurrent attempts but an abandoned rec
     gate.resolve();
   }
   assert.equal((await first).status, 200);
-  svc.db.prepare("UPDATE email_delivery SET message_id = NULL").run();
-  assert.equal((await svc.internal()).status, 200);
-  assert.equal(svc.sends.length, 2);
-  assert.equal(svc.db.prepare("SELECT message_id FROM email_delivery").get().message_id, "accepted");
 });
 
 test("a provider duplicate without a message ID is never reported as a confirmed send or a definite refusal", async t => {

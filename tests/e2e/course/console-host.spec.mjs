@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 
 // The fsk-coursekeeper console tests its own editing tools. This covers what FSK
 // adds as its host: edits made in the console go through the Course server and
@@ -22,7 +22,6 @@ test.describe("Course console host", () => {
 
   test("a course and cone edited in the console are stored on the Course server", async ({ page }) => {
     await page.goto("/course");
-    await waitForPageReady(page);
     const map = page.getByTestId("map");
     await expect(map).toBeVisible();
 

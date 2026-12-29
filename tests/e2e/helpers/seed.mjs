@@ -17,7 +17,7 @@ async function api(method, path, body, role = "admin", expectedStatus = 200) {
   return res;
 }
 
-export async function seedUsers() {
+async function seedUsers() {
   // Admin is auto-created via ADMIN_EMAIL env var.
   // Create every non-bootstrap test user and seed the separately managed real
   // name that Inspection records as editor/inspector identity.
@@ -43,7 +43,7 @@ export async function seedUsers() {
   await api("POST", "/auth/api/users", { email: "e2e-student2@test.com", role: "student" }, "admin", 201);
 }
 
-export async function seedVehicleTypes() {
+async function seedVehicleTypes() {
   const year = currentCompetitionYear();
   await api("POST", `/competition/api/v1/vehicle-types?year=${year}`, { name: "EV" }, "admin", 201);
   await api("POST", `/competition/api/v1/vehicle-types?year=${year}`, { name: "CV" }, "admin", 201);
@@ -59,7 +59,7 @@ async function canonicalEntry(entry, year) {
   };
 }
 
-export async function seedEntries() {
+async function seedEntries() {
   const year = currentCompetitionYear();
   const entries = [
     { num: 1, univ: "서울대학교", team: "SNU Racing", type: "EV" },
@@ -76,7 +76,7 @@ export async function seedEntries() {
   }
 }
 
-export async function seedInspectionEntries() {
+async function seedInspectionEntries() {
   const year = currentCompetitionYear();
   const entries = [
     { num: 7, univ: "검차검증대학교", team: "Validation Team", type: "EV" },
@@ -88,20 +88,18 @@ export async function seedInspectionEntries() {
   }
 }
 
-export async function seedQueueEntries() {
+async function seedQueueEntries() {
   const year = currentCompetitionYear();
   const entries = [
-    { num: 94, univ: "E2E Initial Inspection", team: "First Inspection", type: "EV" },
     { num: 95, univ: "E2E Queue Status", team: "Queue Status", type: "EV" },
     { num: 96, univ: "E2E Queue State", team: "Queue State", type: "EV" },
-    { num: 97, univ: "E2E Queue Booth", team: "Queue Booth", type: "EV" },
   ];
   for (const entry of entries) {
     await api("POST", `/competition/api/v1/teams?year=${year}`, await canonicalEntry(entry, year), "admin", 201);
   }
 }
 
-export async function seedCrossServiceEntries() {
+async function seedCrossServiceEntries() {
   const year = currentCompetitionYear();
   const entry = {
     num: 800,
@@ -112,7 +110,7 @@ export async function seedCrossServiceEntries() {
   await api("POST", `/competition/api/v1/teams?year=${year}`, await canonicalEntry(entry, year), "admin", 201);
 }
 
-export async function seedInspectionTemplate() {
+async function seedInspectionTemplate() {
   const year = currentCompetitionYear();
   const template = [
     {
@@ -164,7 +162,7 @@ export async function seedInspectionTemplate() {
   await api("POST", "/competition/api/v1/inspection/sheet/template/import", { year, template }, "admin", 201);
 }
 
-export async function seedDocuments() {
+async function seedDocuments() {
   const year = currentCompetitionYear();
   // Map student user to team 1
   await api("POST", "/competition/api/v1/documents/admin/student-teams", {
@@ -192,10 +190,6 @@ export async function seedDocuments() {
     year,
     teams: [1, 2, 3],
   }, "operationsManager", 201);
-}
-
-export async function seedAll() {
-  await seedSelected(["users", "vehicle-types", "entries", "inspection", "documents"]);
 }
 
 const seeders = {

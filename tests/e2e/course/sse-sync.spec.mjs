@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 
 // Live cone sync across two browser clients via the course SSE stream
 // (/course/api/events). Both clients pin the same seeded course.
@@ -43,8 +43,6 @@ test.describe("Course SSE sync", () => {
       const sseB = pageB.waitForResponse((r) => r.url().includes("/course/api/events"));
       await pageA.goto("/course");
       await pageB.goto("/course");
-      await waitForPageReady(pageA);
-      await waitForPageReady(pageB);
       await sseA;
       await sseB;
 

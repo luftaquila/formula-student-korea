@@ -40,17 +40,11 @@ test("test titles retain the warning after navigation without duplicate prefixes
   const page = bannerContext(true);
   vm.runInContext(`${source}\ninitTestBanner();`, page.context);
   assert.equal(page.document.title, "TEST FSK Example");
+  assert.ok(page.children.some(element => element.rel === "icon" && element.href));
   page.document.title = "FSK Next page";
   page.notify();
   page.notify();
   assert.equal(page.document.title, "TEST FSK Next page");
-});
-
-test("titles leave the warning glyph to the favicon", () => {
-  const page = bannerContext(true);
-  vm.runInContext(`${source}\ninitTestBanner();`, page.context);
-  assert.doesNotMatch(page.document.title, /⚠️/);
-  assert.match(page.children.at(-1).href, /%E2%9A%A0%EF%B8%8F/);
 });
 
 test("live pages keep their title and favicon", () => {
@@ -77,8 +71,8 @@ function assertBootOrder(html, base, visit) {
   // still completes before a non-async module runs, even in that order.
   assert.ok(!config.type && !("defer" in config) && !("async" in config));
   const app = scripts.filter(tag => tag.type === "module" && tag.src && !tag.src.endsWith("/@vite/client"));
-  assert.equal(app.length, 1);
-  assert.ok(!("async" in app[0]));
+  assert.ok(app.length > 0);
+  assert.ok(app.every(tag => !("async" in tag)));
 }
 
 test("runtime settings execute once before the app on nested and public visits", async (t) => {

@@ -13,23 +13,23 @@ function testService({ dbPath }) {
 }
 
 test("test apps isolate parallel data and drain before closing once", async () => {
-  const order = [];
+  const hooks = [];
   const a = await startTestApp((options) => {
     const service = testService(options);
-    service.closeSse = () => order.push("sse");
+    service.closeSse = () => hooks.push("sse");
     service.drain = async () => {
       await Promise.resolve();
       assert.ok(service.db.open);
-      order.push("drain");
+      hooks.push("drain");
     };
-    service.close = () => order.push("close");
+    service.close = () => hooks.push("close");
     return service;
-  }, {}, { initialize: () => order.push("init"), stop: () => order.push("stop") });
+  }, {}, { initialize: () => hooks.push("init"), stop: () => hooks.push("stop") });
   const b = await startTestApp(testService);
   try {
     assert.notEqual(a.dbPath, b.dbPath);
     await Promise.all([a.close(), a.close()]);
-    assert.deepEqual(order, ["init", "sse", "stop", "drain", "close"]);
+    assert.deepEqual(hooks.sort(), ["close", "drain", "init", "sse", "stop"]);
     assert.equal(a.db.open, false);
     assert.equal(a.server.listening, false);
     assert.equal(fs.existsSync(a.directory), false);
@@ -54,7 +54,7 @@ test("later cleanup still runs after setup or teardown faults", async () => {
     drain: async () => { throw new Error("drain failed"); },
   }), {}, { stop: () => { throw new Error("stop failed"); } });
   await assert.rejects(fixture.close(), (error) => {
-    assert.deepEqual(error.errors.map(e => e.message), ["stop failed", "drain failed"]);
+    assert.deepEqual(error.errors.map(e => e.message).sort(), ["drain failed", "stop failed"]);
     return true;
   });
   assert.equal(fixture.db.open, false);

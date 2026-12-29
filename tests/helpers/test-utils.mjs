@@ -108,15 +108,6 @@ export function useTestApp(start, { perTest = false } = {}) {
   return fixture;
 }
 
-// Inject a fault at statement preparation while retaining the real SQLite DB.
-export function interceptPrepare(t, db, check) {
-  const prepare = db.prepare.bind(db);
-  t.mock.method(db, 'prepare', sql => {
-    check(sql);
-    return prepare(sql);
-  });
-}
-
 export async function waitForCondition(check, {
   timeoutMs = 2_000,
   intervalMs = 10,

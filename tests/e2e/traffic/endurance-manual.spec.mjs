@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { advanceTestClock, installTestClock, storageStatePath, waitForPageReady, setCustomEventName } from "../helpers/utils.mjs";
+import { advanceTestClock, installTestClock, storageStatePath, setCustomEventName } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
 const EVENT = "E2E-Endurance-Quick-Edit";
@@ -18,7 +18,6 @@ test.describe("Endurance manual mode post-processing", () => {
   test("shows the editor after the first saved lap and clears it on reset", async ({ page }) => {
     await installTestClock(page);
     await page.goto("/traffic/endurance");
-    await waitForPageReady(page);
 
     await page.getByTestId("manual-mode-toggle").click();
     await setCustomEventName(page, EVENT);

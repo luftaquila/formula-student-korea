@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 import {
   PDF_CONTENT,
   createDocumentSession,
@@ -84,7 +84,6 @@ test.describe("Documents admin year-level actions", () => {
   test("lists years descending without changing the Documents default year", async ({ page }) => {
     await exposeYears(page, [NEXT_YEAR]);
     await page.goto("/documents/admin");
-    await waitForPageReady(page);
 
     const dashboardYear = page.locator(".filter-bar select.filter-input").first();
     await expectDescendingYearsWithCurrentSelected(dashboardYear);
@@ -99,7 +98,6 @@ test.describe("Documents admin year-level actions", () => {
     await exposeYears(page, [NEXT_YEAR, PREV_YEAR]);
     await reuseCurrentEntriesFor(page, PREV_YEAR);
     await page.goto("/documents/admin");
-    await waitForPageReady(page);
 
     const yearSelect = page.locator(".filter-bar select.filter-input").first();
     const banner = page.locator(".readonly-banner");
@@ -135,7 +133,6 @@ test.describe("Documents admin year-level actions", () => {
   test("shows a past-year session read-only", async ({ page }) => {
     const actions = page.locator(".header-actions");
     await page.goto(`/documents/admin/session/${sessionId}`);
-    await waitForPageReady(page);
     await expect(actions.getByRole("link", { name: "수정" })).toBeVisible();
     await expect(actions.getByRole("button", { name: "삭제" })).toBeVisible();
     await expect(page.locator(".readonly-banner")).toHaveCount(0);
@@ -146,7 +143,6 @@ test.describe("Documents admin year-level actions", () => {
       await route.fulfill({ response, json: { ...json, session: { ...json.session, year: PREV_YEAR } } });
     });
     await page.reload();
-    await waitForPageReady(page);
     await expect(page.locator(".readonly-banner")).toBeVisible();
     await expect(actions.getByRole("button", { name: "다운로드" })).toBeVisible();
     await expect(actions.getByRole("link", { name: "수정" })).toHaveCount(0);
@@ -155,7 +151,6 @@ test.describe("Documents admin year-level actions", () => {
 
   test("downloads current-year files as a zip from the dashboard", async ({ page }) => {
     await page.goto("/documents/admin");
-    await waitForPageReady(page);
 
     const downloadPromise = page.waitForEvent("download");
     await page.getByRole("button", { name: "전체 다운로드" }).click();
@@ -175,7 +170,6 @@ test.describe("Documents admin year-level actions", () => {
 
   test("purge button shows confirm dialog with correct message", async ({ page }) => {
     await page.goto("/documents/admin");
-    await waitForPageReady(page);
 
     const dialogPromise = page.waitForEvent("dialog");
     const clickPromise = page.getByRole("button", { name: "파일 정리" }).click();

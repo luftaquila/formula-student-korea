@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady, expectNotification } from "../helpers/utils.mjs";
+import { storageStatePath, expectNotification } from "../helpers/utils.mjs";
 import { getAuthCookie, BASE_URL } from "../helpers/auth.mjs";
 import { createJWT } from "../../../shared/server/express-setup.mjs";
 
@@ -74,14 +74,12 @@ test.describe("Account applications - admin", () => {
 
   test("enter the applications page from 계정 관리", async ({ page }) => {
     await page.goto("/auth");
-    await waitForPageReady(page);
     await page.getByRole("link", { name: "계정 신청 관리" }).click();
     await expect(page).toHaveURL(/\/auth\/applications/);
   });
 
   test("pending application is listed with its affiliation", async ({ page }) => {
     await page.goto("/auth/applications");
-    await waitForPageReady(page);
     const row = page.locator("tr").filter({ hasText: APPLICANT.email });
     await expect(row).toBeVisible();
     await expect(row.locator("td").filter({ hasText: "테스트대 FSAE" })).toBeVisible();
@@ -91,7 +89,6 @@ test.describe("Account applications - admin", () => {
   test("bulk approve moves the applicant into accounts and clears the list", async ({ page }) => {
     page.on("dialog", (d) => d.accept());
     await page.goto("/auth/applications");
-    await waitForPageReady(page);
 
     const row = page.locator("tr").filter({ hasText: APPLICANT.email });
     await row.locator("input[type='checkbox']").check();
@@ -103,7 +100,6 @@ test.describe("Account applications - admin", () => {
 
     // Now present in the user list as a student, with the affiliation copied over.
     await page.goto("/auth");
-    await waitForPageReady(page);
     const urow = page.locator("tr").filter({ hasText: APPLICANT.email });
     await expect(urow).toBeVisible();
     await expect(urow.locator(".badge").filter({ hasText: "student" })).toBeVisible();
@@ -112,7 +108,6 @@ test.describe("Account applications - admin", () => {
 
   test("toggle intake off and on", async ({ page }) => {
     await page.goto("/auth/applications");
-    await waitForPageReady(page);
     const label = page.locator(".open-toggle");
     const checkbox = page.locator(".open-toggle input[type='checkbox']");
 
@@ -151,7 +146,6 @@ test.describe("Account applications - applicant page", () => {
 
   test("unlinked visitor sees the Google connect button (no auto-redirect)", async ({ page }) => {
     await page.goto("/auth/apply");
-    await waitForPageReady(page);
     await expect(page.getByRole("button", { name: "Google 계정 연동" })).toBeVisible();
     await expect(page).toHaveURL(/\/auth\/apply/);
   });
@@ -159,7 +153,6 @@ test.describe("Account applications - applicant page", () => {
   test("new applicant fills the form, agrees, and submits", async ({ page }) => {
     await asApplicant(page, APPLICANT2);
     await page.goto("/auth/apply");
-    await waitForPageReady(page);
 
     await field(page, "이름").fill("이신청");
     await field(page, "전화번호").fill("01099998888");
@@ -179,7 +172,6 @@ test.describe("Account applications - applicant page", () => {
   test("returning applicant sees pending status and can edit", async ({ page }) => {
     await asApplicant(page, APPLICANT2);
     await page.goto("/auth/apply");
-    await waitForPageReady(page);
 
     await expect(page.locator(".badge").filter({ hasText: "검토 대기" })).toBeVisible();
     await field(page, "학교/팀").fill("E2E대 BAJA");
@@ -196,7 +188,6 @@ test.describe("Account applications - applicant page", () => {
       },
     ]);
     await page.goto("/auth/apply");
-    await waitForPageReady(page);
     await expect(page.getByText("이미 등록된 계정입니다")).toBeVisible();
   });
 
@@ -204,7 +195,6 @@ test.describe("Account applications - applicant page", () => {
     await setIntake(false);
     await asApplicant(page, APPLICANT2);
     await page.goto("/auth/apply");
-    await waitForPageReady(page);
     await expect(page.getByText("지금은 신청을 받지 않습니다")).toBeVisible();
     await setIntake(true);
   });

@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady, expectNotification } from "../helpers/utils.mjs";
+import { storageStatePath, expectNotification } from "../helpers/utils.mjs";
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 
 const YEAR = currentCompetitionYear();
@@ -10,7 +10,6 @@ test.describe("Entry team management", () => {
 
   test.beforeEach(async ({ page }) => {
     await page.goto("/entry");
-    await waitForPageReady(page);
   });
 
   test("renders entry table with seeded data", async ({ page }) => {
@@ -117,7 +116,6 @@ test.describe("Entry team management", () => {
     await expectNotification(page, "success", `${number}번 엔트리를 추가했습니다.`);
 
     // Wait for table to update and verify the new entry
-    await waitForPageReady(page);
     const table = page.locator(".entry-table:not([data-table-head-copy])");
     await expect(table.locator("tbody")).toContainText(university);
     await expect(table.locator("tbody")).toContainText("테스트팀");
@@ -150,7 +148,6 @@ test.describe("Entry team management", () => {
     await expectNotification(page, "success", "10번 엔트리를 수정했습니다.");
 
     // Wait for table to update and verify the edit
-    await waitForPageReady(page);
     await expect(table.locator("tbody")).toContainText("카이스트");
 
     // Revert: edit back to original.
@@ -160,7 +157,7 @@ test.describe("Entry team management", () => {
     await expect(revertInput).toBeVisible();
     await revertInput.fill("KAIST");
     await revertInput.press("Enter");
-    await waitForPageReady(page);
+    await expect(row.locator("td.col-univ .cell-text")).toHaveText("KAIST");
   });
 
   test("deactivates an entry without deleting its stable row", async ({ page }) => {

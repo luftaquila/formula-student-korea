@@ -1,5 +1,6 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { openSse } from '../helpers/sse.mjs';
 import { currentCompetitionYear } from '../../shared/common/competition-year.mjs';
 import {
   startInspection,
@@ -45,59 +46,18 @@ describe('SSE broadcast on data changes', () => {
     sseItemId = Number((await itemRes.json()).id);
   });
 
-  it('SSE endpoint returns event stream with init event', async () => {
-    const controller = new AbortController();
-    try {
-      const res = await fetch(`${baseUrl}/api/sheet/events`, {
-        headers: { Cookie: officialCookie },
-        signal: controller.signal,
-      });
-      assert.equal(res.status, 200);
-      assert.equal(res.headers.get('content-type'), 'text/event-stream');
-      const reader = res.body.getReader();
-      const { value } = await reader.read();
-      const text = new TextDecoder().decode(value);
-      assert.ok(text.includes('event: init'), 'should receive init event');
-      reader.releaseLock();
-    } finally {
-      controller.abort();
-    }
-  });
-
-  it('answer update triggers SSE broadcast', async () => {
-    // Connect SSE client
-    const controller = new AbortController();
-    const sseRes = await fetch(`${baseUrl}/api/sheet/events`, {
-      headers: { Cookie: officialCookie },
-      signal: controller.signal,
-    });
-    const reader = sseRes.body.getReader();
-
-    // Read past init event
-    await reader.read();
-
-    // Trigger answer update
-    await client.put('/api/sheet/answer', {
+  it('sends the initial event and broadcasts answer updates without a version', async t => {
+    const stream = await openSse(baseUrl + '/api/sheet/events', officialCookie);
+    t.after(stream.close);
+    await stream.next('init');
+    const response = await client.put('/api/sheet/answer', {
       body: { year: CURRENT_YEAR, team_num: 50, item_id: sseItemId, value: 'PASS' },
       cookie: officialCookie,
     });
-
-    // Read broadcast event (with timeout)
-    const readWithTimeout = () => Promise.race([
-      reader.read(),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 2000)),
-    ]);
-
-    try {
-      const { value } = await readWithTimeout();
-      const text = new TextDecoder().decode(value);
-      assert.ok(text.includes('event: answer'), 'should receive answer broadcast event');
-      assert.ok(text.includes('"team_num":50'), 'broadcast should include team_num');
-      assert.ok(!text.includes('"version"'), 'broadcast must not include an answer version');
-    } finally {
-      controller.abort();
-      reader.releaseLock();
-    }
+    assert.equal(response.status, 200);
+    const answer = await stream.next('answer');
+    assert.equal(answer.team_num, 50);
+    assert.ok(!Object.hasOwn(answer, 'version'));
   });
 
   it('terminates an established SSE stream after Inspection permission is revoked', async () => {

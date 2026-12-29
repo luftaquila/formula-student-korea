@@ -43,6 +43,14 @@ function seedLegacyCourse(db, { name, reverse, startConeIndex }) {
 
 describe("route marker seeding migration", () => {
   let dbPath, server, client, db;
+  // Synchronous geometry calculations can outlast an idle keep-alive socket.
+  const getRoute = async id => {
+    const response = await client.get(`/api/courses/${id}/route`, {
+      cookie: masterCookie, headers: { Connection: "close" },
+    });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
   let reversedCourse, forwardCourse, emptyCourseId, inProgress, inProgressMarkerId;
 
   before(async () => {
@@ -82,27 +90,21 @@ describe("route marker seeding migration", () => {
 
   it("seeds two markers and a two-step order per legacy course", async () => {
     for (const course of [reversedCourse, forwardCourse]) {
-      const res = await client.get(`/api/courses/${course.courseId}/route`, { cookie: masterCookie });
-      assert.equal(res.status, 200);
-      const route = await res.json();
+      const route = await getRoute(course.courseId);
       assert.equal(route.markers.length, 2, "one start marker plus one direction marker");
       assert.deepEqual(route.steps, route.markers.map((marker) => marker.id));
     }
   });
 
   it("leaves a half-authored route alone rather than adding markers to it", async () => {
-    const res = await client.get(`/api/courses/${inProgress.courseId}/route`, { cookie: masterCookie });
-    assert.equal(res.status, 200);
-    const route = await res.json();
+    const route = await getRoute(inProgress.courseId);
     assert.deepEqual(route.markers.map((marker) => marker.id), [inProgressMarkerId],
       "the operator's own marker must be the only one");
     assert.deepEqual(route.steps, [], "and no visit order may be invented for it");
   });
 
   it("leaves a course with no cones alone", async () => {
-    const res = await client.get(`/api/courses/${emptyCourseId}/route`, { cookie: masterCookie });
-    assert.equal(res.status, 200);
-    const route = await res.json();
+    const route = await getRoute(emptyCourseId);
     assert.deepEqual(route, { markers: [], steps: [] });
   });
 
@@ -111,8 +113,7 @@ describe("route marker seeding migration", () => {
   for (const [label, get] of [["reverse=true", () => reversedCourse], ["reverse=false", () => forwardCourse]]) {
     it(`resolves ${label} to the same centerline the stored row produced`, async () => {
       const course = get();
-      const res = await client.get(`/api/courses/${course.courseId}/route`, { cookie: masterCookie });
-      const route = await res.json();
+      const route = await getRoute(course.courseId);
 
       const stored = {
         step: 1,
@@ -130,13 +131,13 @@ describe("route marker seeding migration", () => {
   }
 
   it("does not re-seed a course that already has an order", async () => {
-    const before = await (await client.get(`/api/courses/${forwardCourse.courseId}/route`, { cookie: masterCookie })).json();
+    const before = await getRoute(forwardCourse.courseId);
     db.prepare("DELETE FROM schema_migrations WHERE name = ?").run(SEED_MIGRATION);
 
     const again = createCourseApp({ dbPath, validateUser: TRUST_JWT });
     again.db.close();
 
-    const after = await (await client.get(`/api/courses/${forwardCourse.courseId}/route`, { cookie: masterCookie })).json();
+    const after = await getRoute(forwardCourse.courseId);
     assert.deepEqual(after, before, "an existing order must not gain extra markers");
   });
 });

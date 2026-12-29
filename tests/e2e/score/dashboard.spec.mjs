@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { expectCompactTeamIdentity, storageStatePath, waitForPageReady, scoreTable } from "../helpers/utils.mjs";
+import { expectCompactTeamIdentity, storageStatePath, scoreTable } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
 
@@ -9,7 +9,6 @@ test.describe("Score dashboard", () => {
 
   test.beforeEach(async ({ page }) => {
     await page.goto("/score");
-    await waitForPageReady(page);
   });
 
   test("renders dashboard table with team data", async ({ page }) => {
@@ -174,7 +173,6 @@ test.describe("Score dashboard", () => {
     await cvCheckbox.uncheck();
     await expect.poll(() => page.evaluate(() => localStorage.getItem("score-board-type-filter"))).toContain('"CV":false');
     await page.reload();
-    await waitForPageReady(page);
     await expect(page.getByTestId("score-team-type-filter").locator("label", { hasText: "CV" }).locator("input")).not.toBeChecked();
   });
 

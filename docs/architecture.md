@@ -99,7 +99,11 @@ Shared dependencies follow these boundaries, verified by `test:shared`:
 - `shared/common`: runtime-independent values and pure functions; imports only other `common` files.
 - `shared/build`: build configuration; may use `common`.
 
-Shared code never imports an application. Tests remain under the root `tests`
+Shared code never imports an application. `competition/index.mjs` assembles
+module entry points. Modules share backend services through `competition/lib` and
+injected queries, without importing another module's internals. Browser imports
+stay within the module's `web` and `lib`, `shared/browser`, and `shared/common`.
+Tests remain under the root `tests`
 folders, with existing domain commands. Traffic firmware and hardware stay with
 its module.
 

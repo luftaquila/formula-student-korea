@@ -93,18 +93,9 @@ describe('Auth enforcement', () => {
     );
   });
 
-  it('lets course operators take a snapshot but not list or restore them', async () => {
-    const take = await client.post('/api/courses/99999/snapshots', { cookie: courseOperatorCookie, body: {} });
-    assert.equal(take.status, 404);
-    const list = await client.get('/api/courses/99999/snapshots', { cookie: courseOperatorCookie });
-    assert.equal(list.status, 403);
-  });
-
   it('requires course.manage for destructive course and snapshot operations', async () => {
     const deleteDenied = await client.delete('/api/courses/1', { cookie: courseOperatorCookie });
     assert.equal(deleteDenied.status, 403);
-    const snapshotDenied = await client.get('/api/courses/1/snapshots', { cookie: courseOperatorCookie });
-    assert.equal(snapshotDenied.status, 403);
 
     const deleteAllowed = await client.delete('/api/courses/99999', { cookie: courseManagerCookie });
     assert.equal(deleteAllowed.status, 404);

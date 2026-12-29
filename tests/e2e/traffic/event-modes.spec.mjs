@@ -1,12 +1,11 @@
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 
 test.describe("Traffic event mode management", () => {
   test.use({ storageState: storageStatePath("admin") });
 
   test("toggles an event mode off and back on", async ({ page }) => {
     await page.goto("/traffic/record");
-    await waitForPageReady(page);
 
     // Verify navigation has the event tabs initially
     const navTabs = page.locator(".nav-tabs");
@@ -41,7 +40,6 @@ test.describe("Traffic event mode management", () => {
 
   test("event mode toggles persist across page navigation", async ({ page }) => {
     await page.goto("/traffic/record");
-    await waitForPageReady(page);
 
     const eventModeSection = page.locator(".event-mode-card");
 
@@ -53,11 +51,10 @@ test.describe("Traffic event mode management", () => {
     // Navigate to accel page and back
     const navTabs = page.locator(".nav-tabs");
     await navTabs.locator("a", { hasText: "가속" }).click();
-    await waitForPageReady(page);
+    await expect(eventModeSection).toBeHidden();
 
     // Navigate back to record page
     await navTabs.locator("a", { hasText: "기록" }).click();
-    await waitForPageReady(page);
 
     // Verify 스키드패드 is still disabled
     const skidpadBtnAfter = page.locator(".event-mode-card .event-mode-btn", { hasText: "스키드패드" });

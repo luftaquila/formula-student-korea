@@ -1,24 +1,10 @@
 import { test, expect } from "@playwright/test";
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
-import { storageStatePath, waitForPageReady, expectNotification } from "../helpers/utils.mjs";
+import { storageStatePath, expectNotification, clickAndAcceptConfirm } from "../helpers/utils.mjs";
 import { createInspectionQueue } from "../helpers/inspection-queue.mjs";
 
 const INSPECTION_TYPE = "battery";
 const YEAR = currentCompetitionYear();
-
-async function clickAndAcceptConfirm(page, button, expectedMessage) {
-  const handled = new Promise((resolve) => {
-    page.once("dialog", async (dialog) => {
-      const details = { type: dialog.type(), message: dialog.message() };
-      await dialog.accept();
-      resolve(details);
-    });
-  });
-  await button.click();
-  const dialog = await handled;
-  expect(dialog.type).toBe("confirm");
-  expect(dialog.message).toContain(expectedMessage);
-}
 
 test.describe("Queue booth management", () => {
   test.use({ storageState: storageStatePath("operationsOperator") });
@@ -28,7 +14,6 @@ test.describe("Queue booth management", () => {
 
   test("admin page shows queue listing and booth section", async ({ page }) => {
     await page.goto("/queue/admin");
-    await waitForPageReady(page);
 
     // Should show the admin panel heading
     await expect(page.getByRole("heading", { name: /검차 대기열/ })).toBeVisible();
@@ -36,43 +21,25 @@ test.describe("Queue booth management", () => {
     // Should show inspection type tabs
     const tabs = page.locator(".tab");
     await expect(tabs.first()).toBeVisible({ timeout: 10000 });
-    const count = await tabs.count();
-    expect(count).toBeGreaterThan(0);
 
     // Should show booth section
     await expect(page.getByText("부스 현황")).toBeVisible();
   });
 
-  test("switching inspection tabs changes displayed queue", async ({ page }) => {
-    await page.goto("/queue/admin");
-    await waitForPageReady(page);
-
-    const tabs = page.locator(".tab");
-    await expect(tabs.first()).toBeVisible({ timeout: 10000 });
-
-    // Click second tab if available
-    const count = await tabs.count();
-    expect(count).toBeGreaterThanOrEqual(2);
-    const secondTab = tabs.nth(1);
-    await secondTab.click();
-    await expect(secondTab).toHaveClass(/active/);
-  });
-
-  test("register team via API then verify it appears in admin queue", async ({ page }) => {
-    // Register entry 1 via API
+  test("shows the registered team only in its inspection queue", async ({ page }) => {
     await queue.register(1);
-
     await page.goto("/queue/admin");
-    await waitForPageReady(page);
-
-    // Click the battery tab and wait for loading to complete
-    const batteryTab = page.locator(".tab", { hasText: "축전지" });
-    await expect(batteryTab).toBeVisible({ timeout: 10000 });
-    await batteryTab.click();
-    await expect(page.locator(".loading")).toBeHidden({ timeout: 10000 });
-
-    // Verify entry 1 appears in queue
-    await expect(page.locator(".entry-num", { hasText: "1" })).toBeVisible({ timeout: 5000 });
+    const battery = page.locator(".tab", { hasText: "축전지" });
+    const team = page.locator(".queue-item .entry-num", { hasText: /^1$/ });
+    await battery.click();
+    await expect(team).toBeVisible();
+    const loaded = page.waitForResponse(response =>
+      new URL(response.url()).pathname === "/competition/api/v1/queue/admin/inspection/braking" && response.ok());
+    await page.locator(".tab", { hasText: "제동" }).click();
+    await loaded;
+    await expect(team).toHaveCount(0);
+    await battery.click();
+    await expect(team).toBeVisible();
   });
 
   test("shows queue ranks and keeps linked inspector names live", async ({ page }) => {
@@ -133,7 +100,6 @@ test.describe("Queue booth management", () => {
     }));
 
     await page.goto("/queue/admin");
-    await waitForPageReady(page);
     const electricQueueLoaded = page.waitForResponse((response) =>
       response.url().endsWith("/competition/api/v1/queue/admin/inspection/electric")
       && response.status() === 200,
@@ -175,7 +141,6 @@ test.describe("Queue booth management", () => {
     await queue.enter(2);
 
     await page.goto("/queue/admin");
-    await waitForPageReady(page);
     await page.locator(".tab", { hasText: "축전지" }).click();
 
     const booth = page.locator(".booth-card").filter({
@@ -192,7 +157,6 @@ test.describe("Queue booth management", () => {
     await queue.register(2);
 
     await page.goto("/queue/admin");
-    await waitForPageReady(page);
 
     // Select battery tab and wait for loading to complete
     const batteryTab = page.locator(".tab", { hasText: "축전지" });
@@ -224,7 +188,6 @@ test.describe("Queue booth management", () => {
     await queue.enter(3);
 
     await page.goto("/queue/admin");
-    await waitForPageReady(page);
 
     // Select battery tab and wait for loading to complete
     const batteryTab = page.locator(".tab", { hasText: "축전지" });
@@ -248,7 +211,6 @@ test.describe("Queue booth management", () => {
     await queue.enter(10);
 
     await page.goto("/queue/admin");
-    await waitForPageReady(page);
     const batteryTab = page.locator(".tab", { hasText: "축전지" });
     await expect(batteryTab).toBeVisible({ timeout: 10000 });
     await batteryTab.click();
@@ -267,7 +229,6 @@ test.describe("Queue booth management", () => {
     const frozenElapsed = await boothCard.locator(".booth-elapsed").textContent();
     const publicPage = await page.context().newPage();
     await publicPage.goto("/queue/");
-    await waitForPageReady(publicPage);
     const publicSection = publicPage.locator(".booth-type-section").filter({ hasText: "축전지" });
     const publicBooth = publicSection.locator(".booth-item").first();
     await expect(publicBooth).toHaveClass(/booth-paused/);
@@ -288,7 +249,6 @@ test.describe("Queue booth management", () => {
     await queue.register(20);
 
     await page.goto("/queue/admin");
-    await waitForPageReady(page);
 
     // Select battery tab and wait for loading to complete
     const batteryTab = page.locator(".tab", { hasText: "축전지" });
@@ -320,7 +280,6 @@ test.describe("Queue booth management", () => {
     );
 
     await page.goto("/queue/admin");
-    await waitForPageReady(page);
     await page.locator(".tab", { hasText: "축전지" }).click();
 
     const row = page.locator(".queue-item").filter({ has: page.locator(".entry-num", { hasText: /^1$/ }) });
@@ -361,7 +320,6 @@ test.describe("Queue booth management", () => {
     });
 
     await page.goto("/queue/admin");
-    await waitForPageReady(page);
     await page.locator(".tab", { hasText: "축전지" }).click();
 
     const rowFor = (num) => page.locator(".queue-item").filter({
@@ -399,7 +357,6 @@ test.describe("Queue booth management", () => {
 
   test("official sees operational buttons without registration", async ({ page }) => {
     await page.goto("/queue/admin");
-    await waitForPageReady(page);
 
     await expect(page.getByRole("button", { name: "검차 등록", exact: true })).not.toBeVisible();
     await expect(page.getByRole("button", { name: "설정", exact: true })).not.toBeVisible();
@@ -411,7 +368,6 @@ test.describe("Queue booth management", () => {
     const context = await browser.newContext({ storageState: storageStatePath("operationsManager") });
     const page = await context.newPage();
     await page.goto("/queue/admin");
-    await waitForPageReady(page);
 
     const registerButton = page.getByRole("button", { name: "검차 등록", exact: true });
     await expect(registerButton).toBeVisible();

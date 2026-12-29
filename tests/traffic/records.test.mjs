@@ -11,9 +11,6 @@ let client, db;
 beforeEach(() => { ({ client, db } = fixture); });
 
 describe('POST /api/records', () => {
-  it('creates a record with a competition year prefix', async () => {
-    await createRecord(client, '가속 1차');
-  });
 
   it('validates record data (missing fields → 400)', async () => {
     const res = await client.post('/api/records', {
@@ -318,10 +315,6 @@ describe('PUT /api/records/:name/visibility', () => {
     assert.equal(data.name, tableName);
     assert.equal(data.visible, 0);
   }
-
-  it('toggles visibility off', async () => {
-    await hideRecord();
-  });
 
   it('reflects in visibility map', async () => {
     await hideRecord();

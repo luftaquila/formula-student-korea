@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 import { trafficEntry } from "../helpers/traffic.mjs";
 
 const YEAR = currentCompetitionYear();
@@ -44,7 +44,6 @@ test.describe("Traffic record export", () => {
 
   test.beforeEach(async ({ page }) => {
     await page.goto("/traffic/record");
-    await waitForPageReady(page);
 
     // Select the seeded file
     const fileSelect = page.locator(".file-toolbar .form-select");

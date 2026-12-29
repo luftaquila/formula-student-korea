@@ -64,12 +64,14 @@ test("selecting an inactive verdict applies it", () => {
 });
 
 test("pressing the active verdict of a timed record restores it to normal", () => {
-  const c = mount({ status: "DSQ", result: 1234, allowCancel: true });
-  try {
-    c.click("DSQ");
-    assert.deepEqual(c.emitted, [["select", null]]);
-    assert.deepEqual(c.prompts, []);
-  } finally { c.unmount(); }
+  for (const [status, result] of [["DSQ", 1234], ["DNS", 0]]) {
+    const c = mount({ status, result, allowCancel: true });
+    try {
+      c.click(status);
+      assert.deepEqual(c.emitted, [["select", null]]);
+      assert.deepEqual(c.prompts, []);
+    } finally { c.unmount(); }
+  }
 });
 
 test("pressing the active verdict of an untimed record deletes it after confirmation", () => {
@@ -107,13 +109,4 @@ test("disabled and busy controls emit nothing", () => {
       assert.deepEqual(c.prompts, []);
     } finally { c.unmount(); }
   }
-});
-
-test("a rounded zero time still clears a verdict without deleting the row", () => {
-  const c = mount({ status: "DNS", result: 0, allowCancel: true });
-  try {
-    c.click("DNS");
-    assert.deepEqual(c.prompts, []);
-    assert.deepEqual(c.emitted, [["select", null]]);
-  } finally { c.unmount(); }
 });

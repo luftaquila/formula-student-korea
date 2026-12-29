@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady, expectNotification } from "../helpers/utils.mjs";
+import { storageStatePath, expectNotification } from "../helpers/utils.mjs";
 import { PDF_CONTENT, createDocumentSession, deleteDocumentSession } from "../helpers/documents.mjs";
 
 const SESSION_NAME = "E2E ZIP 다운로드 격리 세션";
@@ -37,11 +37,9 @@ test.describe("Documents admin zip download", () => {
     const studentPage = await studentCtx.newPage();
 
     await studentPage.goto("/documents");
-    await waitForPageReady(studentPage);
 
     const sessionCard = studentPage.locator(".session-card").filter({ hasText: SESSION_NAME });
     await sessionCard.click();
-    await waitForPageReady(studentPage);
 
     // Accept resubmission confirm dialog
     studentPage.on("dialog", (dialog) => dialog.accept());
@@ -56,7 +54,6 @@ test.describe("Documents admin zip download", () => {
     await expect(studentPage.locator(".selected-file")).toHaveCount(2);
     await studentPage.getByRole("button", { name: "제출" }).click();
     await expectNotification(studentPage, "success", "제출 완료");
-    await waitForPageReady(studentPage);
 
     // Get the submission ID for the isolated session.
     const detailRes = await studentPage.request.get(`/competition/api/v1/documents/sessions/${sessionId}`);
@@ -68,7 +65,7 @@ test.describe("Documents admin zip download", () => {
 
     // Verify admin view shows zip download link immediately after submit
     // (no gap for parallel tests to overwrite the 2-file submission)
-    await page.goto("/documents/admin", { waitUntil: "networkidle" });
+    await page.goto("/documents/admin");
 
     const sessionLink = page.locator(".main-table:not([data-table-head-copy]) .session-link").filter({ hasText: SESSION_NAME });
     const statusResp = page.waitForResponse((res) => res.url().includes("/competition/api/v1/documents/admin/sessions/") && res.url().includes("/status") && res.status() === 200);
@@ -105,11 +102,10 @@ test.describe("Documents admin zip download", () => {
     });
     const studentPage = await studentCtx.newPage();
 
-    await studentPage.goto("/documents", { waitUntil: "networkidle" });
+    await studentPage.goto("/documents");
 
     const sessionCard = studentPage.locator(".session-card").filter({ hasText: SESSION_NAME });
     await sessionCard.click();
-    await waitForPageReady(studentPage);
 
     studentPage.on("dialog", (dialog) => dialog.accept());
 
@@ -131,7 +127,7 @@ test.describe("Documents admin zip download", () => {
       storageState: storageStatePath("operationsManager"),
     });
     const chiefPage = await chiefCtx.newPage();
-    await chiefPage.goto("/documents/admin", { waitUntil: "networkidle" });
+    await chiefPage.goto("/documents/admin");
 
     const sessionLink = chiefPage.locator(".main-table:not([data-table-head-copy]) .session-link").filter({ hasText: SESSION_NAME });
     const statusResp = chiefPage.waitForResponse((res) => res.url().includes("/competition/api/v1/documents/admin/sessions/") && res.url().includes("/status") && res.status() === 200);
@@ -141,6 +137,7 @@ test.describe("Documents admin zip download", () => {
     const table = chiefPage.locator(".detail-table:not([data-table-head-copy])");
     await table.waitFor({ state: "visible" });
     const team1Row = table.locator("tbody tr").filter({ hasText: "서울대학교" }).first();
+    await expect(team1Row).toContainText("zip-test-single.pdf");
     await expect(team1Row.locator(".file-zip")).not.toBeVisible();
 
     await chiefPage.close();

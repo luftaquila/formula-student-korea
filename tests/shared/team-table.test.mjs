@@ -61,7 +61,8 @@ test("compact team cell renders long, escaped text once, with or without a type"
     const html = await renderToString(h(component, { number: 77, entry, color: "green" }));
     assert.equal(html.split(entry.univ).length, 2);
     assert.equal(html.split("A&lt;B").length, 2);
-    assert.equal(html.includes("badge-type-green"), !!type);
-    assert.match(html, />77<\/span>/);
+    const text = html.replace(/<[^>]*>/g, " ");
+    assert.equal(text.includes("EV"), !!type);
+    assert.equal(text.split("77").length, 2);
   }
 });

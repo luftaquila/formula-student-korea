@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
 
@@ -9,7 +9,6 @@ test.describe("Score export", () => {
 
   test("XLSX export downloads a file from score dashboard", async ({ page }) => {
     await page.goto("/score");
-    await waitForPageReady(page);
 
     // Find the XLSX export button
     const xlsxBtn = page.locator(".action-buttons button.action-link").filter({ hasText: "XLSX" });
@@ -28,7 +27,6 @@ test.describe("Score export", () => {
 
   test("XLSX export from endurance page downloads a file", async ({ page }) => {
     await page.goto("/score/endurance");
-    await waitForPageReady(page);
 
     // Find the XLSX export button on the endurance page
     const xlsxBtn = page.locator(".action-buttons button.action-link").filter({ hasText: "XLSX" });

@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady, SCORE_TABLE, scoreTable } from "../helpers/utils.mjs";
+import { storageStatePath, SCORE_TABLE, scoreTable } from "../helpers/utils.mjs";
 import { getAuthCookie, BASE_URL } from "../helpers/auth.mjs";
 
 // Per-vehicle-type category visibility, end to end across inspection + entry + score:
@@ -56,7 +56,6 @@ test.describe("Per-vehicle-type inspection category visibility", () => {
 
   async function openCategoryTab(page) {
     await page.goto("/inspection/template");
-    await waitForPageReady(page);
     await page.locator(".tabs .tab").filter({ hasText: CAT_NAME }).click();
   }
 
@@ -135,19 +134,16 @@ test.describe("Per-vehicle-type inspection category visibility", () => {
 
   test("the team sheet drops the tab for an excluded type and keeps it otherwise", async ({ page }) => {
     await page.goto(`/inspection/${YEAR}/${CV_TEAM.num}`);
-    await waitForPageReady(page);
     // The seeded categories stay put — only the excluded one disappears.
     await expect(page.locator(".tabs .tab").filter({ hasText: "전기 검차" })).toHaveCount(1);
     await expect(page.locator(".tabs .tab").filter({ hasText: CAT_NAME })).toHaveCount(0);
 
     await page.goto(`/inspection/${YEAR}/${EV_TEAM.num}`);
-    await waitForPageReady(page);
     await expect(page.locator(".tabs .tab").filter({ hasText: CAT_NAME })).toHaveCount(1);
   });
 
   test("the team list keeps the column but blanks the excluded team's cell", async ({ page }) => {
     await page.goto("/inspection");
-    await waitForPageReady(page);
     await expect(page.locator(".sheet-table")).toBeVisible({ timeout: 10000 });
 
     // Excluded → nothing at all, not even the "-" placeholder.
@@ -165,7 +161,6 @@ test.describe("Per-vehicle-type inspection category visibility", () => {
 
   test("the score dashboard blanks the excluded team's inspection cell", async ({ page }) => {
     await page.goto("/score");
-    await waitForPageReady(page);
     await expect(scoreTable(page)).toBeVisible({ timeout: 10000 });
 
     // Inspection columns are on by default, but be explicit — they are v-show'd, and a

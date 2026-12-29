@@ -7,7 +7,6 @@ import {
   installSSEEventProbe,
   sseEventCount,
   storageStatePath,
-  waitForPageReady,
 } from "../helpers/utils.mjs";
 import { trafficEntry } from "../helpers/traffic.mjs";
 import { healthyWirelessBatch, wirelessBrowserRequest } from "../../helpers/wireless-fixtures.mjs";
@@ -52,15 +51,12 @@ test.describe("Wireless acceleration measurement (client routing)", () => {
 
     await installSSEEventProbe(page, ["init", "wireless:session"]);
     await page.goto("/traffic/wireless/accel");
-    await waitForPageReady(page);
     const observerContext = await browser.newContext({ storageState: storageStatePath("admin") });
     const observerPage = await observerContext.newPage();
     await observerPage.goto("/traffic/wireless/accel");
-    await waitForPageReady(observerPage);
     const scoreboardContext = await browser.newContext({ storageState: storageStatePath("admin") });
     const scoreboardPage = await scoreboardContext.newPage();
     await scoreboardPage.goto("/traffic/wireless/scoreboard");
-    await waitForPageReady(scoreboardPage);
 
     // 무선 입력칸(이벤트명·팀)은 lease 보유 컨트롤러만 편집 가능(disabled). 이 페이지는 관찰자라
     // UI로 채우지 않고, 귀속(팀·이벤트명)은 세션 select API로 공유한다(브리지/컨트롤러 시뮬레이션).
@@ -130,7 +126,6 @@ test.describe("Wireless acceleration measurement (client routing)", () => {
     const lateContext = await browser.newContext({ storageState: storageStatePath("admin") });
     const latePage = await lateContext.newPage();
     await latePage.goto("/traffic/wireless/accel");
-    await waitForPageReady(latePage);
     const lateQuickEdit = latePage.locator(".saved-section").getByTestId("record-quick-edit");
     await expect(lateQuickEdit).toBeVisible({ timeout: 5000 });
     await expect(latePage.locator(".saved-section")).toContainText("00:10.000");
@@ -207,7 +202,6 @@ test.describe("Wireless acceleration measurement (client routing)", () => {
     await scoreboardContext.close();
     await page.request.delete(`/competition/api/v1/traffic/wireless/lease/${encodeURIComponent("가속")}`);
     await page.reload();
-    await waitForPageReady(page);
     await expect(page.getByTestId("record-quick-edit")).not.toBeVisible();
   });
 });

@@ -497,19 +497,15 @@ describe('createCachedValidator', () => {
     return fn;
   };
 
-  it('caches a positive result for the TTL', async () => {
-    const inner = counting([{ valid: true, role: 'admin' }]);
-    const validate = createCachedValidator(inner, 5000);
-    assert.deepEqual(await validate('a@t.co'), { valid: true, role: 'admin' });
-    assert.deepEqual(await validate('a@t.co'), { valid: true, role: 'admin' });
-    assert.equal(inner.calls(), 1);
-  });
-
-  it('re-validates after the TTL expires', async () => {
+  it('reuses positive results only until the TTL expires', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
     const inner = counting([{ valid: true, role: 'admin' }, { valid: true, role: 'student' }]);
     const validate = createCachedValidator(inner, 20);
     assert.equal((await validate('a@t.co')).role, 'admin');
-    await new Promise((r) => setTimeout(r, 30));
+    t.mock.timers.tick(19);
+    assert.equal((await validate('a@t.co')).role, 'admin');
+    assert.equal(inner.calls(), 1);
+    t.mock.timers.tick(2);
     assert.equal((await validate('a@t.co')).role, 'student');
     assert.equal(inner.calls(), 2);
   });

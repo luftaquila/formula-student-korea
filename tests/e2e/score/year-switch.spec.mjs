@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
 const PREV_YEAR = YEAR - 1;
@@ -34,7 +34,6 @@ test.describe("Score year switch and read-only mode", () => {
   test("dashboard: year switch shows read-only mode", async ({ page }) => {
     await exposePreviousYear(page);
     await page.goto("/score");
-    await waitForPageReady(page);
 
     // Current year should have no read-only banner
     await expect(page.locator(".readonly-banner")).not.toBeVisible();
@@ -45,7 +44,6 @@ test.describe("Score year switch and read-only mode", () => {
 
     // Switch to previous year
     await yearSelect.selectOption(String(PREV_YEAR));
-    await waitForPageReady(page);
 
     // Read-only banner should appear
     await expect(page.locator(".readonly-banner")).toBeVisible();
@@ -60,7 +58,6 @@ test.describe("Score year switch and read-only mode", () => {
 
     // Switch back to current year
     await yearSelect.selectOption(String(YEAR));
-    await waitForPageReady(page);
 
     // Banner should disappear
     await expect(page.locator(".readonly-banner")).not.toBeVisible();
@@ -69,7 +66,6 @@ test.describe("Score year switch and read-only mode", () => {
   test("endurance: year switch shows read-only mode", async ({ page }) => {
     await exposePreviousYear(page);
     await page.goto("/score/endurance");
-    await waitForPageReady(page);
 
     // Current year: no read-only banner
     await expect(page.locator(".readonly-banner")).not.toBeVisible();
@@ -77,7 +73,6 @@ test.describe("Score year switch and read-only mode", () => {
     // Switch to previous year
     const yearSelect = page.locator(".filter-bar select.filter-input").first();
     await yearSelect.selectOption(String(PREV_YEAR));
-    await waitForPageReady(page);
 
     // Read-only banner should appear
     await expect(page.locator(".readonly-banner")).toBeVisible();
@@ -110,7 +105,6 @@ test.describe("Score year switch and read-only mode", () => {
 
     // Switch back
     await yearSelect.selectOption(String(YEAR));
-    await waitForPageReady(page);
     await expect(page.locator(".readonly-banner")).not.toBeVisible();
   });
 });

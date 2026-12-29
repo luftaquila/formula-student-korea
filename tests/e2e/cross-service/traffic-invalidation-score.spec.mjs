@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady, scoreTable } from "../helpers/utils.mjs";
+import { storageStatePath, scoreTable } from "../helpers/utils.mjs";
 import { trafficEntry } from "../helpers/traffic.mjs";
 
 const YEAR = currentCompetitionYear();
@@ -64,7 +64,6 @@ test.describe("Traffic record status -> Score recalculation", () => {
   test("classifying the best record updates score dashboard via SSE", async ({ page }) => {
     // Open score dashboard
     await page.goto("/score");
-    await waitForPageReady(page);
 
     const table = scoreTable(page);
     await expect(table).toBeVisible({ timeout: 10000 });

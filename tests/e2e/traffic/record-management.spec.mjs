@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady, expectNotification } from "../helpers/utils.mjs";
+import { storageStatePath, expectNotification } from "../helpers/utils.mjs";
 import { trafficEntry } from "../helpers/traffic.mjs";
 
 const YEAR = currentCompetitionYear();
@@ -49,7 +49,6 @@ test.describe("Traffic record management", () => {
 
   test.beforeEach(async ({ page }) => {
     await page.goto("/traffic/record");
-    await waitForPageReady(page);
   });
 
   test("selects a record file and renders table", async ({ page }) => {
@@ -96,7 +95,6 @@ test.describe("Traffic record management", () => {
 
     // Reload and verify the value was updated in the UI
     await page.reload();
-    await waitForPageReady(page);
     await page.locator(".file-toolbar .form-select").selectOption(TABLE_NAME);
     const reloadedTable = page.locator(".data-table");
     await expect(reloadedTable).toBeVisible({ timeout: 5000 });
@@ -128,7 +126,6 @@ test.describe("Traffic record management", () => {
 
     // Reload and verify
     await page.reload();
-    await waitForPageReady(page);
     await page.locator(".file-toolbar .form-select").selectOption(TABLE_NAME);
     const reloadedTable = page.locator(".data-table");
     await expect(reloadedTable).toBeVisible({ timeout: 5000 });
@@ -210,7 +207,6 @@ test.describe("Traffic record management", () => {
 
     // Reload to see the new file
     await page.reload();
-    await waitForPageReady(page);
 
     // Select the temporary record file
     const fileSelect = page.locator(".file-toolbar .form-select");
@@ -228,7 +224,6 @@ test.describe("Traffic record management", () => {
 
     // Reload and verify the file is gone
     await page.reload();
-    await waitForPageReady(page);
 
     // The deleted file should not appear in the dropdown
     const options = await fileSelect.locator("option").allTextContents();

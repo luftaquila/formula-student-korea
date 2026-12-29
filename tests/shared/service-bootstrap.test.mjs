@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { readYaml } from '../helpers/workflows.mjs';
 
 const require = createRequire(import.meta.url);
 const express = require('../../auth/node_modules/express');
@@ -130,33 +131,13 @@ describe('runIfDirect', () => {
 
 describe('servicePort', () => {
   it('matches the ports declared in compose.yml (registry drift guard)', () => {
-    const compose = fs.readFileSync('./compose.yml', 'utf8');
-    // 파일 전체 검색은 "포트가 어딘가에 존재"만 증명해 서비스 간 포트 스왑을 못 잡는다.
-    // services: 아래의 해당 서비스 블록(2칸 들여쓰기 키 ~ 다음 2칸 들여쓰기 키)만 잘라
-    // 그 안에서 PORT 빌드 인자 또는 헬스체크 포트를 확인한다.
-    const servicesSection = compose.slice(compose.indexOf('\nservices:\n') + 1);
-    function composeBlock(name) {
-      const m = servicesSection.match(new RegExp(`^  ${name}:\\n((?:(?:    .*)?\\n)*)`, 'm'));
-      assert.ok(m, `compose.yml must define a '${name}' service`);
-      return m[1];
-    }
+    const { services } = readYaml('compose.yml');
     for (const name of RUNTIME_SERVICE_NAMES) {
       const port = servicePort(name);
-      const block = composeBlock(name);
-      if (name === 'competition') {
-        assert.ok(block.includes(`:${port}/health/ready`));
-        continue;
-      }
-      // 빌드 PORT와 헬스체크 포트는 독립적으로 드리프트할 수 있다(예: 헬스체크만 다른
-      // 포트로 바뀌면 컨테이너가 unhealthy) — 둘 다 각각 요구한다.
-      assert.ok(
-        block.includes(`PORT: ${port}`),
-        `compose.yml service '${name}' should declare build arg PORT: ${port}`,
-      );
-      assert.ok(
-        block.includes(`:${port}/api/health`),
-        `compose.yml service '${name}' healthcheck should probe port ${port}`,
-      );
+      const service = services[name];
+      if (name !== 'competition') assert.equal(Number(service.build.args.PORT), port, name);
+      const endpoint = name === 'competition' ? '/health/ready' : '/api/health';
+      assert.ok(service.healthcheck.test.join(' ').includes(':' + port + endpoint), name);
     }
   });
 

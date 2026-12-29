@@ -1,6 +1,6 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { interceptPrepare, startTestApp, TRUST_JWT } from '../helpers/test-utils.mjs';
+import { startTestApp, TRUST_JWT } from '../helpers/test-utils.mjs';
 import { createDocumentsApp } from '../../competition/modules/documents/index.mjs';
 import {
   startDocuments,
@@ -92,27 +92,20 @@ describe('Documents mutation database preflight auditing', () => {
       teamStore, validateUser: TRUST_JWT, enableNotificationScheduler: false,
     });
     t.after(close);
-    let failSql = null;
-    interceptPrepare(t, rawDb, sql => {
-      if (failSql && sql.includes(failSql)) throw new Error(`injected documents ${failSql} failure`);
-    });
-
-    failSql = 'SELECT * FROM session WHERE id = ?';
+    rawDb.exec('DROP TABLE session');
     const submission = await isolated.post('/api/sessions/1/submit', { body: {}, cookie: studentCookie });
     const update = await isolated.put('/api/admin/sessions/1', { body: {}, cookie: chiefCookie });
     const deletion = await isolated.delete('/api/admin/sessions/1', { cookie: chiefCookie });
     assert.deepEqual([submission.status, update.status, deletion.status], [500, 500, 500]);
 
-    failSql = 'SELECT team_num FROM student_team WHERE email = ? AND year = ?';
+    rawDb.exec('DROP TABLE student_team');
     const mapping = await isolated.delete('/api/admin/student-teams/missing@test.invalid/2026', {
       cookie: chiefCookie,
     });
     assert.equal(mapping.status, 500);
 
-    failSql = 'SELECT id FROM session WHERE year = ? ORDER BY id';
     const purge = await isolated.delete('/api/admin/years/2026/files', { cookie: chiefCookie });
     assert.equal(purge.status, 500);
-    failSql = null;
 
     const warnings = rawDb.prepare(`
       SELECT action, detail FROM logs
@@ -130,7 +123,9 @@ describe('Documents mutation database preflight auditing', () => {
       'submission_preflight', 'session_preflight', 'session_preflight',
       'mapping_preflight', 'year_purge_preflight',
     ]);
-    assert.ok(details.every((detail) => detail.error.startsWith('injected documents ')));
+    for (const detail of details) {
+      assert.match(detail.error, detail.phase === 'mapping_preflight' ? /student_team/ : /session/);
+    }
   });
 });
 

@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { storageStatePath, expectNotification, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath, expectNotification } from "../helpers/utils.mjs";
 
 test.use({ storageState: storageStatePath("admin") });
 
@@ -10,7 +10,6 @@ const userRow = (page, email) => usersTable(page).locator("tbody tr").filter({ h
 test.describe("User management", () => {
   test.beforeEach(async ({ page }) => {
     await page.goto("/auth");
-    await waitForPageReady(page);
   });
 
   test("user list table renders with seeded users", async ({ page }) => {

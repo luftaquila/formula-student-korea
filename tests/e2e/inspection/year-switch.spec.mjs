@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
 const PREV_YEAR = YEAR - 1;
@@ -43,7 +43,6 @@ test.describe("Competition year boundary", () => {
 
   test("keeps the current-year Inspection UI writable without finalization", async ({ page }) => {
     await page.goto("/inspection");
-    await waitForPageReady(page);
     await expect(page.locator(".readonly-banner")).not.toBeVisible();
     await expect(page.getByTestId("inspection-team-year-filter")).toHaveValue(String(YEAR));
   });
@@ -83,7 +82,6 @@ test.describe("Competition year boundary", () => {
     expect(item.status()).toBe(200);
 
     await page.goto("/inspection");
-    await waitForPageReady(page);
 
     const yearSelect = page.getByTestId("inspection-team-year-filter");
     await expect(yearSelect).toHaveValue(String(YEAR));
@@ -97,7 +95,6 @@ test.describe("Competition year boundary", () => {
     await expect(page.locator("tr.clickable-row").filter({ hasText: `#${teamNumber}` })).toBeVisible();
 
     await page.goto(`/inspection/${NEXT_YEAR}/${teamNumber}`);
-    await waitForPageReady(page);
     await expect(page.locator(".readonly-banner")).not.toBeVisible();
     const itemRow = page.locator(".item-row").filter({ hasText: "Next Inspection Item" });
     const passButton = itemRow.locator(".pf-toggle button").first();

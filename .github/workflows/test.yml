@@ -325,7 +325,6 @@ jobs:
             projects: >-
               --project=score
               tests/e2e/score/calculation.spec.mjs
-              tests/e2e/score/penalty-recalculation.spec.mjs
               tests/e2e/score/penalty-settings.spec.mjs
               tests/e2e/score/public-board.spec.mjs
               tests/e2e/score/score-realtime-sync.spec.mjs

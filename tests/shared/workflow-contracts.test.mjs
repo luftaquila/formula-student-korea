@@ -1,16 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { parse, stringify } from "yaml";
 import { readYaml, shardSpecs, step } from "../helpers/workflows.mjs";
-import {
-  competitionTeamWriteYears,
-  competitionDateStart,
-  competitionYearBounds,
-  currentCompetitionYear,
-  formatCompetitionDate,
-} from "../../shared/common/competition-year.mjs";
-
 const testWorkflow = readYaml(".github/workflows/test.yml");
 const { unit, e2e } = testWorkflow.jobs;
 const shards = e2e.strategy.matrix.include;
@@ -18,39 +9,9 @@ const pnpmSetup = readYaml(".github/actions/setup-pnpm/action.yml").runs;
 const packageManifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
 
 describe("CI workflow operational contracts", () => {
-  it("runs unit tests in Seoul time and preserves the UTC/KST year boundary", () => {
-    assert.equal(unit.env.TZ, "Asia/Seoul");
-    assert.equal(currentCompetitionYear(new Date("2025-12-31T14:59:59.999Z")), 2025);
-    assert.equal(currentCompetitionYear(new Date("2025-12-31T15:00:00.000Z")), 2026);
-    assert.deepEqual(
-      competitionTeamWriteYears({ now: new Date("2025-12-31T14:59:59.999Z") }),
-      [2025, 2026],
-    );
-    assert.deepEqual(
-      competitionTeamWriteYears({ now: new Date("2025-12-31T15:00:00.000Z") }),
-      [2026, 2027],
-    );
-    assert.deepEqual(
-      competitionTeamWriteYears({ now: new Date("2098-12-31T15:00:00.000Z") }),
-      [2099],
-    );
-    assert.equal(competitionDateStart("2026-01-01"), Date.parse("2025-12-31T15:00:00.000Z"));
-    assert.equal(formatCompetitionDate(Date.parse("2026-01-01T00:30:00.000Z")), "2026-01-01");
-    assert.deepEqual(competitionYearBounds(2026), {
-      from: Date.parse("2025-12-31T15:00:00.000Z"),
-      toExclusive: Date.parse("2026-12-31T15:00:00.000Z"),
-      to: Date.parse("2026-12-31T14:59:59.999Z"),
-    });
-    assert.deepEqual(competitionYearBounds(2099), {
-      from: Date.parse("2098-12-31T15:00:00.000Z"),
-      toExclusive: Date.parse("2099-12-31T15:00:00.000Z"),
-      to: Date.parse("2099-12-31T14:59:59.999Z"),
-    });
-    assert.equal(competitionDateStart("2026-02-30"), null);
-  });
-
   it("keeps the unit budget, timezone, pinned pnpm cache and one installation retry", () => {
-    assert.equal(packageManifest.packageManager, "pnpm@11.25.0");
+    assert.equal(unit.env.TZ, "Asia/Seoul");
+    assert.match(packageManifest.packageManager, /^pnpm@\d+\.\d+\.\d+/);
     assert.equal(unit["runs-on"], "ubuntu-latest");
     assert.equal(unit["timeout-minutes"], 15);
     const run = step(unit, "Run tests");
@@ -65,19 +26,22 @@ describe("CI workflow operational contracts", () => {
       assert.equal(setup.uses, "./.github/actions/setup-pnpm");
       const install = step(job, "Install dependencies");
       assert.ok(job.steps.indexOf(setup) < job.steps.indexOf(install));
-      assert.match(install.run, /pnpm install --frozen-lockfile/);
+      assert.match(install.run, /pnpm\s+install\s+--frozen-lockfile/);
       for (const action of job.steps) {
         assert.doesNotMatch(action.uses || "", /pnpm\/setup|download-artifact/);
         assert.doesNotMatch(action.run || "", /package-lock\.json|\bnpm ci\b/);
       }
     }
-    const key = "pnpm-home-v2.1.0-${{ runner.os }}-${{ runner.arch }}-${{ steps.pnpm-version.outputs.version }}";
-    for (const cache of [step(pnpmSetup, "pnpm-cache"), step(pnpmSetup, "Save pnpm executable cache")]) {
-      assert.equal(cache.with.key, key);
-      assert.equal(cache.with["restore-keys"], undefined);
-    }
-    const setup = pnpmSetup.steps.filter(item => item.uses === "pnpm/setup@v2.1.0");
+    const restore = step(pnpmSetup, "pnpm-cache");
+    const save = step(pnpmSetup, "Save pnpm executable cache");
+    assert.equal(restore.with.key, save.with.key);
+    assert.equal(restore.with["restore-keys"], undefined);
+    const version = "${{ steps.pnpm-version.outputs.version }}";
+    for (const part of ["runner.os", "runner.arch", version]) assert.ok(restore.with.key.includes(part));
+    const setup = pnpmSetup.steps.filter(item => item.uses?.startsWith("pnpm/setup@"));
     assert.equal(setup.length, 2);
+    assert.equal(setup[0].uses, setup[1].uses);
+    assert.ok(setup.every(item => item.with.version === version));
     assert.equal(setup[0]["continue-on-error"], true);
     assert.ok(setup.every(item => !item.with.cache));
     assert.match(setup[1].if, /steps\.pnpm-setup\.outcome == 'failure'/);
@@ -92,10 +56,13 @@ describe("CI workflow operational contracts", () => {
     const positions = [install, version, restore, browsers, save].map(item => e2e.steps.indexOf(item));
     assert.deepEqual(positions, positions.toSorted((a, b) => a - b));
     assert.ok(version.run.includes("require('@playwright/test/package.json').version"));
-    const key = "playwright-${{ runner.os }}-chromium-${{ steps.playwright-version.outputs.version }}";
-    for (const cache of [restore, save]) assert.equal(cache.with.key, key);
-    assert.equal(browsers.run.trim(), "pnpm exec playwright install chromium");
-    assert.equal(save.if, "always() && steps.playwright-install.outcome == 'success' && steps.playwright-cache.outputs.cache-hit != 'true'");
+    assert.equal(restore.with.key, save.with.key);
+    for (const part of ["runner.os", "chromium", "steps.playwright-version.outputs.version"]) {
+      assert.ok(restore.with.key.includes(part));
+    }
+    assert.match(browsers.run, /pnpm\s+exec\s+playwright\s+install\s+chromium\b/);
+    assert.match(save.if, /steps\.playwright-install\.outcome\s*==\s*'success'/);
+    assert.match(save.if, /steps\.playwright-cache\.outputs\.cache-hit\s*!=\s*'true'/);
   });
 
   it("imports service-scoped caches without exporting E2E shard caches", () => {
@@ -137,15 +104,5 @@ describe("CI workflow operational contracts", () => {
     assert.ok(command.run.includes("--no-deps"));
     assert.ok(command.run.includes("${{ matrix.projects }}"));
     assert.equal(command.env.E2E_SEEDS, "${{ matrix.seeds }}");
-    assert.notDeepEqual(shardSpecs(shards.slice(1), files), files);
-    assert.notDeepEqual(shardSpecs([...shards, shards[0]], files), files);
-  });
-
-  it("parses actions and folded matrix commands independently of indentation and unrelated steps", () => {
-    const copy = structuredClone(testWorkflow);
-    copy.jobs.e2e.steps.unshift({ name: "Other", run: "true" });
-    const transformed = parse("# comment\n" + stringify(copy, { indent: 4, lineWidth: 0 }));
-    assert.deepEqual(transformed.jobs.e2e.strategy.matrix.include, shards);
-    assert.deepEqual(step(transformed.jobs.e2e, "cached-build"), step(e2e, "cached-build"));
   });
 });

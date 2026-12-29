@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 import { createDocumentSession, deleteDocumentSession, submitDocument } from "../helpers/documents.mjs";
 
 const SESSION_NAME = "E2E 이전 제출 격리 세션";
@@ -36,11 +36,9 @@ test.describe("Documents admin previous submission display", () => {
 
   test("shows clickable count cell for team with previous submission", async ({ page }) => {
     await page.goto("/documents/admin");
-    await waitForPageReady(page);
 
     const sessionLink = page.locator(".main-table:not([data-table-head-copy]) .session-link").filter({ hasText: SESSION_NAME });
     await sessionLink.click();
-    await waitForPageReady(page);
 
     // Team 1 (서울대학교) now has 2 submissions, so count cell should be clickable
     const table = page.locator(".detail-table:not([data-table-head-copy])");
@@ -50,11 +48,9 @@ test.describe("Documents admin previous submission display", () => {
 
   test("clicking count cell shows previous submission details", async ({ page }) => {
     await page.goto("/documents/admin");
-    await waitForPageReady(page);
 
     const sessionLink = page.locator(".main-table:not([data-table-head-copy]) .session-link").filter({ hasText: SESSION_NAME });
     await sessionLink.click();
-    await waitForPageReady(page);
 
     const table = page.locator(".detail-table:not([data-table-head-copy])");
     const team1Row = table.locator("tbody tr").filter({ hasText: "서울대학교" }).first();
@@ -69,11 +65,9 @@ test.describe("Documents admin previous submission display", () => {
 
   test("clicking count cell again hides previous submission", async ({ page }) => {
     await page.goto("/documents/admin");
-    await waitForPageReady(page);
 
     const sessionLink = page.locator(".main-table:not([data-table-head-copy]) .session-link").filter({ hasText: SESSION_NAME });
     await sessionLink.click();
-    await waitForPageReady(page);
 
     const table = page.locator(".detail-table:not([data-table-head-copy])");
     const team1Row = table.locator("tbody tr").filter({ hasText: "서울대학교" }).first();
@@ -88,11 +82,9 @@ test.describe("Documents admin previous submission display", () => {
 
   test("team without previous submission has no expand toggle", async ({ page }) => {
     await page.goto("/documents/admin");
-    await waitForPageReady(page);
 
     const sessionLink = page.locator(".main-table:not([data-table-head-copy]) .session-link").filter({ hasText: SESSION_NAME });
     await sessionLink.click();
-    await waitForPageReady(page);
 
     // Team 2 (한양대학교) has no submission at all
     const table = page.locator(".detail-table:not([data-table-head-copy])");

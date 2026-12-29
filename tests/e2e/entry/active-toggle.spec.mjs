@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady, expectNotification } from "../helpers/utils.mjs";
+import { storageStatePath, expectNotification } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
 const TEAM_NUM = 1;
@@ -14,9 +14,12 @@ test.describe("Entry active-state toggle", () => {
     expect(team?.id).toBeTruthy();
     await page.request.patch(`/competition/api/v1/teams/${team.id}`, { data: { active: true } });
     await page.goto("/entry");
-    await waitForPageReady(page);
     await page.locator(".year-select").selectOption(String(YEAR));
-    await waitForPageReady(page);
+
+    const row = page.locator(".entry-table tbody tr").filter({ hasText: "서울대학교" });
+    const toggle = row.locator(".status-toggle");
+    await expect(toggle).toHaveText("");
+    await expect(toggle).toHaveAttribute("aria-checked", "true");
 
     let listFetches = 0;
     let deactivationRequests = 0;
@@ -25,11 +28,6 @@ test.describe("Entry active-state toggle", () => {
       if (request.method() === "GET" && url.pathname === "/competition/api/v1/teams") listFetches += 1;
       if (request.method() === "PATCH" && url.pathname === `/competition/api/v1/teams/${team.id}`) deactivationRequests += 1;
     });
-
-    const row = page.locator(".entry-table tbody tr").filter({ hasText: "서울대학교" });
-    const toggle = row.locator(".status-toggle");
-    await expect(toggle).toHaveText("");
-    await expect(toggle).toHaveAttribute("aria-checked", "true");
 
     page.once("dialog", (dialog) => dialog.dismiss());
     await toggle.click();

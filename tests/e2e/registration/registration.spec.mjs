@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { getAuthCookie } from "../helpers/auth.mjs";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
 const ENTRY_NUMBER = 30;
@@ -63,7 +63,6 @@ test.describe("Registration queue", () => {
       const managerStatus = managerPage.waitForResponse((response) =>
         response.url().includes(`${PREFIX}/status`) && response.status() === 200);
       await managerPage.goto("/registration/register");
-      await waitForPageReady(managerPage);
       await managerStatus;
       await expect(managerPage.getByRole("button", { name: "전체화면", exact: true })).toBeVisible();
 
@@ -82,7 +81,6 @@ test.describe("Registration queue", () => {
 
       const publicSse = publicPage.waitForResponse((response) => response.url().includes(`${PREFIX}/events`));
       await publicPage.goto("/registration");
-      await waitForPageReady(publicPage);
       await publicSse;
       await expect(publicPage).toHaveURL(/\/queue\/?$/);
       await expect(publicPage.getByLabel("전화번호")).toHaveCount(0);
@@ -100,7 +98,6 @@ test.describe("Registration queue", () => {
 
       const officialSse = officialPage.waitForResponse((response) => response.url().includes(`${PREFIX}/events`));
       await officialPage.goto("/registration/manage");
-      await waitForPageReady(officialPage);
       await officialSse;
       const waitingRow = officialPage.locator("tbody tr").filter({ hasText: "PNU Racing" });
       await expect(waitingRow).toContainText("010-2468-1357");
@@ -124,7 +121,6 @@ test.describe("Registration queue", () => {
     const page = await context.newPage();
     try {
       await page.goto("/registration/manage");
-      await waitForPageReady(page);
       await expect(page.getByRole("heading", { name: "설정" })).toHaveCount(0);
       await expect(page.getByText(/Chief|Official/)).toHaveCount(0);
 
@@ -161,7 +157,6 @@ test.describe("Registration queue", () => {
         });
       });
       await page.goto("/registration/manage");
-      await waitForPageReady(page);
 
       const receptionToggle = page.locator(".settings-panel input[type=checkbox]").first();
       await expect(receptionToggle).toBeChecked();

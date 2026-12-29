@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 
 test.use({ storageState: storageStatePath("admin") });
 
@@ -55,7 +55,6 @@ test.describe("Ops contacts management", () => {
   test.beforeEach(async ({ page }) => {
     await clearOpsContacts(page);
     await page.goto("/auth");
-    await waitForPageReady(page);
   });
 
   test.afterEach(async ({ page }) => {
@@ -141,7 +140,6 @@ test.describe("Ops contacts management", () => {
       expect(addResponse.status()).toBe(201);
     }
     await page.reload();
-    await waitForPageReady(page);
 
     const section = page.locator(".ops-card");
     const opsTable = section.locator("table.ops-table");
@@ -219,7 +217,6 @@ test.describe("Ops contacts management", () => {
         expect(addResponse.status()).toBe(201);
       }
       await page.reload();
-      await waitForPageReady(page);
 
       const usersTable = page.locator("table.users-table");
       const opsTable = page.locator("table.ops-table");

@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { expectCompactTeamIdentity, storageStatePath, waitForPageReady, scoreTable } from "../helpers/utils.mjs";
+import { expectCompactTeamIdentity, storageStatePath, scoreTable } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
 
@@ -24,7 +24,6 @@ test.describe("Public score board", () => {
   test("uses the compact mobile identity column and persistent type filters", async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 600 });
     await page.goto(`/score/public/${YEAR}`);
-    await waitForPageReady(page);
 
     const table = scoreTable(page);
     const firstRow = table.locator("tbody tr").first();
@@ -40,7 +39,6 @@ test.describe("Public score board", () => {
     await cv.uncheck();
     await expect.poll(() => page.evaluate(() => localStorage.getItem("score-public-type-filter"))).toContain('"CV":false');
     await page.reload();
-    await waitForPageReady(page);
     await expect(page.getByTestId("public-score-type-filter").locator("label", { hasText: "CV" }).locator("input")).not.toBeChecked();
   });
 });

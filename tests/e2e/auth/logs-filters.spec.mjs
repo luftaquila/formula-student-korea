@@ -1,12 +1,11 @@
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 
 test.use({ storageState: storageStatePath("admin") });
 
 test.describe("Log date range and text search filters", () => {
   test.beforeEach(async ({ page }) => {
     await page.goto("/auth/logs");
-    await waitForPageReady(page);
   });
 
   test("date range filter narrows log results", async ({ page }) => {
@@ -26,7 +25,6 @@ test.describe("Log date range and text search filters", () => {
 
     // Click search button to apply
     await page.getByRole("button", { name: "검색" }).click();
-    await waitForPageReady(page);
 
     // Future date range should return no results
     const emptyRow = page.locator("table.data-table tbody td.empty-text");
@@ -34,7 +32,8 @@ test.describe("Log date range and text search filters", () => {
 
     // Reset filters
     await page.getByRole("button", { name: "초기화" }).click();
-    await waitForPageReady(page);
+    await expect(fromInput).toHaveValue("");
+    await expect(toInput).toHaveValue("");
 
     // Set date range to past (should include seeding logs)
     const pastDate = "2020-01-01T00:00";
@@ -44,8 +43,12 @@ test.describe("Log date range and text search filters", () => {
     await fromInput.dispatchEvent("change");
     await toInput.fill(nowStr);
     await toInput.dispatchEvent("change");
+    const loaded = page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.pathname === "/auth/api/admin/logs" && url.searchParams.has("from") && url.searchParams.has("to") && response.ok();
+    });
     await page.getByRole("button", { name: "검색" }).click();
-    await waitForPageReady(page);
+    await loaded;
 
     // Should have rows (seeding creates logs) — use retrying assertion for slow data load
     const filteredRows = page.locator("table.data-table tbody tr.row-clickable");

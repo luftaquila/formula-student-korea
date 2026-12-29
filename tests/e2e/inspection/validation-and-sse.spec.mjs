@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
 
@@ -32,7 +32,6 @@ test.describe("Inspection value-checked save and SSE semantics", () => {
 
       const sse = page.waitForResponse((response) => response.url().includes("/competition/api/v1/inspection/sheet/events"));
       await page.goto(`/inspection/${YEAR}/${team}`);
-      await waitForPageReady(page);
       await sse;
       const row = page.locator(".item-row").filter({ hasText: "절연 저항 측정" });
       const numberInput = row.locator('input[type="number"]');

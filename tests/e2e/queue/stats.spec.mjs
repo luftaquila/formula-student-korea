@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { expectCompactTeamIdentity, storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { expectCompactTeamIdentity, storageStatePath } from "../helpers/utils.mjs";
 
 const TYPE = "rain";
 const ENTRY_NUM = 20;
@@ -36,7 +36,6 @@ test.describe("Queue statistics page", () => {
 
   test.beforeEach(async ({ page }) => {
     await page.goto("/queue/stats");
-    await waitForPageReady(page);
   });
 
   test("renders the full filter and statistics table contract", async ({ page }) => {
@@ -77,7 +76,6 @@ test.describe("Queue statistics page", () => {
       .toContain(newFrom);
 
     await page.reload();
-    await waitForPageReady(page);
     await expect(page.locator('input[type="date"]').first()).toHaveValue(newFrom);
 
     const inspectionSelect = page.locator(".filter-group", { hasText: "검차 종류" }).locator("select");
@@ -135,7 +133,6 @@ test.describe("Queue statistics page", () => {
     await cv.uncheck();
     await expect.poll(() => page.evaluate(() => localStorage.getItem("queue-stats-type-filter"))).toContain('"CV":false');
     await page.reload();
-    await waitForPageReady(page);
     await expect(page.getByTestId("queue-stats-type-filter").locator("label", { hasText: "CV" }).locator("input")).not.toBeChecked();
   });
 });

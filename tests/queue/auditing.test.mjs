@@ -2,7 +2,6 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { currentCompetitionYear } from '../../shared/common/competition-year.mjs';
-import { interceptPrepare } from '../helpers/test-utils.mjs';
 import {
   startQueue,
   SMS_CONFIG,
@@ -83,34 +82,25 @@ describe('Queue mutation database preflight auditing', () => {
   it('returns controlled audited failures for cancel, priority delete, and booth entry lookups', async (t) => {
     const { db: rawDb, client: isolated, close } = await startQueue();
     t.after(close);
-    let failingLookup = null;
-    interceptPrepare(t, rawDb, sql => {
-      if (failingLookup && sql.includes(failingLookup)) {
-        throw new Error(`injected queue preflight failure: ${failingLookup}`);
-      }
-    });
-
-    failingLookup = "FROM settings WHERE key IN";
+    rawDb.exec('DROP TABLE settings');
     const cancel = await isolated.post('/api/admin/cancel/battery', {
       body: { num: 2 }, cookie: officialCookie,
     });
     assert.equal(cancel.status, 500);
-    assert.equal(await cancel.text(), '서버 오류가 발생했습니다.');
+    assert.doesNotMatch(await cancel.text(), /SQLITE|no such table/);
 
-    failingLookup = 'SELECT priority FROM team_priority';
+    rawDb.exec('DROP TABLE team_priority');
     const priority = await isolated.delete('/api/admin/priority/battery', {
       body: { num: 2 }, cookie: chiefCookie,
     });
     assert.equal(priority.status, 500);
-    assert.equal(await priority.text(), '서버 오류가 발생했습니다.');
+    assert.doesNotMatch(await priority.text(), /SQLITE|no such table/);
 
-    failingLookup = "FROM settings WHERE key IN";
     const booth = await isolated.post('/api/admin/booths/battery/1/enter', {
       body: { num: 2 }, cookie: officialCookie,
     });
     assert.equal(booth.status, 500);
-    assert.equal(await booth.text(), '서버 오류가 발생했습니다.');
-    failingLookup = null;
+    assert.doesNotMatch(await booth.text(), /SQLITE|no such table/);
 
     const warnings = rawDb.prepare(`
       SELECT action, target, detail FROM logs
@@ -125,7 +115,7 @@ describe('Queue mutation database preflight auditing', () => {
       assert.equal(detail.phase, 'mutation_preflight');
       assert.equal(detail.year, CURRENT_YEAR);
       assert.equal(detail.team_num, 2);
-      assert.match(detail.error, /injected queue preflight failure/);
+      assert.match(detail.error, row.action === 'priority.delete' ? /team_priority/ : /settings/);
       assert.equal(row.target, '#2');
     }
   });

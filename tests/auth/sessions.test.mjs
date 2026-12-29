@@ -164,25 +164,12 @@ describe('POST /api/logout', () => {
 
 describe('Rate limiting', () => {
   const fixture = useTestApp(startAuth);
-  it('redirects with login_error=rate_limit after 20 requests to /api/login', async () => {
-    // Send 21 requests rapidly from the same IP
-    const results = [];
-    for (let i = 0; i < 21; i++) {
-      const res = await fetch(`${fixture.baseUrl}/api/login`, { redirect: 'manual' });
-      results.push({ status: res.status, location: res.headers.get('location') });
-    }
-
-    // The 21st request (index 20) should be rate limited with a redirect
-    const rateLimited = results.find(r => r.status === 302 && r.location?.includes('login_error=rate_limit'));
-    assert.ok(rateLimited, 'should redirect with rate_limit error after exceeding rate limit');
-  });
-
-  // 무차별 대입 중 위반마다 warn을 남기면 초당 수십 행으로 로그 뷰어가 침수된다.
-  // 윈도우당 첫 위반(count===21)만 기록해야 한다. 전용 IP로 다른 테스트와 격리.
-  it('logs auth.rate_limit only once per window despite repeated violations', async () => {
+  it('redirects after 20 login requests and warns only once per window', async () => {
     const ip = '198.51.100.42';
-    for (let i = 0; i < 26; i++) {
-      await fetch(`${fixture.baseUrl}/api/login`, { redirect: 'manual', headers: { 'X-Real-IP': ip } });
+    for (let attempt = 1; attempt <= 22; attempt++) {
+      const res = await fetch(`${fixture.baseUrl}/api/login`, { redirect: 'manual', headers: { 'X-Real-IP': ip } });
+      assert.equal(res.status, 302);
+      assert.equal(res.headers.get('location').includes('login_error=rate_limit'), attempt > 20);
     }
 
     const rows = fixture.db.prepare(
@@ -361,43 +348,39 @@ describe('Auth middleware integration', () => {
   });
 });
 
-describe('OAuth callback applicant branch', () => {
-  // Drives the real /api/login → /api/callback flow with Google token/userinfo mocked.
-  async function runCallback(email, name, redirect = undefined, picture = undefined) {
-    // Unique source IP so the per-IP OAuth rate limiter (20/min) doesn't trip
-    // late in the suite after the many earlier login/callback calls.
-    const xff = { 'X-Forwarded-For': '203.0.113.50' };
-    const loginUrl = new URL(`${baseUrl}/api/login`);
-    if (redirect) loginUrl.searchParams.set('redirect', redirect);
-    const loginRes = await fetch(loginUrl, { redirect: 'manual', headers: xff });
-    const nonceCookie = loginRes.headers.get('set-cookie').split(';')[0];
-    const state = new URL(loginRes.headers.get('location')).searchParams.get('state');
+// Keep the two suites on separate rate-limit buckets. Only Google requests are mocked.
+async function runCallback(ip, profile, redirect) {
+  const xff = { 'X-Forwarded-For': ip };
+  const loginUrl = new URL(`${baseUrl}/api/login`);
+  if (redirect) loginUrl.searchParams.set('redirect', redirect);
+  const loginRes = await fetch(loginUrl, { redirect: 'manual', headers: xff });
+  const nonceCookie = loginRes.headers.get('set-cookie').split(';')[0];
+  const state = new URL(loginRes.headers.get('location')).searchParams.get('state');
 
-    const origFetch = globalThis.fetch;
-    globalThis.fetch = async (url, opts) => {
-      const u = String(url);
-      if (u.includes('oauth2.googleapis.com/token')) {
-        return new Response(JSON.stringify({ access_token: 'tok' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-      }
-      if (u.includes('/oauth2/v2/userinfo')) {
-        return new Response(JSON.stringify({ email, name, picture }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-      }
-      return origFetch(url, opts);
-    };
-    try {
-      return await origFetch(`${baseUrl}/api/callback?code=testcode&state=${encodeURIComponent(state)}`, {
-        redirect: 'manual',
-        headers: { Cookie: nonceCookie, ...xff },
-      });
-    } finally {
-      globalThis.fetch = origFetch;
-    }
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    const u = String(url);
+    if (u.includes('oauth2.googleapis.com/token')) return Response.json({ access_token: 'tok' });
+    if (u.includes('/oauth2/v2/userinfo')) return Response.json(profile);
+    return origFetch(url, opts);
+  };
+  try {
+    return await origFetch(`${baseUrl}/api/callback?code=testcode&state=${encodeURIComponent(state)}`, {
+      redirect: 'manual',
+      headers: { Cookie: nonceCookie, ...xff },
+    });
+  } finally {
+    globalThis.fetch = origFetch;
   }
+}
+
+describe('OAuth callback applicant branch', () => {
+  const ip = '203.0.113.50';
 
   it('registered login carries the Google profile picture into the session and readable cookie', async () => {
     db.prepare("INSERT OR IGNORE INTO users (email, name, role, active) VALUES ('cb-picture@example.com', 'CB Picture', 'official', 1)").run();
     const picture = 'https://lh3.googleusercontent.com/a/ACg8ocK-example=s96-c';
-    const res = await runCallback('cb-picture@example.com', 'CB Picture', undefined, picture);
+    const res = await runCallback(ip, { email: 'cb-picture@example.com', name: 'CB Picture', picture });
     assert.equal(res.status, 302);
     const cookies = res.headers.getSetCookie();
     const readable = cookies.find((c) => c.startsWith('fsk_user='));
@@ -410,14 +393,14 @@ describe('OAuth callback applicant branch', () => {
     assert.equal((await session.json()).picture, picture);
 
     // Only Google's image CDN is accepted; anything else degrades to the emoji fallback.
-    const spoofed = await runCallback('cb-picture@example.com', 'CB Picture', undefined, 'https://evil.example/avatar.png');
+    const spoofed = await runCallback(ip, { email: 'cb-picture@example.com', name: 'CB Picture', picture: 'https://evil.example/avatar.png' });
     const spoofedReadable = spoofed.headers.getSetCookie().find((c) => c.startsWith('fsk_user='));
     assert.equal(JSON.parse(decodeURIComponent(spoofedReadable.slice('fsk_user='.length).split(';')[0])).picture, '');
   });
 
   it('unregistered login while OPEN issues an applicant cookie and redirects to /auth/apply', async () => {
     await client.patch('/api/applications/config', { body: { open: true }, cookie: adminCookie });
-    const res = await runCallback('cb-applicant@example.com', 'CB Applicant', '/auth/apply');
+    const res = await runCallback(ip, { email: 'cb-applicant@example.com', name: 'CB Applicant' }, '/auth/apply');
     assert.equal(res.status, 302);
     assert.equal(res.headers.get('location'), '/auth/apply');
     const cookies = res.headers.getSetCookie();
@@ -428,7 +411,7 @@ describe('OAuth callback applicant branch', () => {
 
   it('unregistered sidebar login while OPEN is rejected and does not issue an applicant cookie', async () => {
     await client.patch('/api/applications/config', { body: { open: true }, cookie: adminCookie });
-    const res = await runCallback('cb-sidebar@example.com', 'CB Sidebar', '/');
+    const res = await runCallback(ip, { email: 'cb-sidebar@example.com', name: 'CB Sidebar' }, '/');
     assert.equal(res.status, 302);
     assert.equal(res.headers.get('location'), '/?login_error=unregistered');
     const cookies = res.headers.getSetCookie();
@@ -438,7 +421,7 @@ describe('OAuth callback applicant branch', () => {
 
   it('unregistered login while CLOSED is rejected as before', async () => {
     await client.patch('/api/applications/config', { body: { open: false }, cookie: adminCookie });
-    const res = await runCallback('cb-rejected@example.com', 'CB Rejected');
+    const res = await runCallback(ip, { email: 'cb-rejected@example.com', name: 'CB Rejected' });
     assert.equal(res.status, 302);
     assert.equal(res.headers.get('location'), '/?login_error=unregistered');
     const cookies = res.headers.getSetCookie();
@@ -447,37 +430,7 @@ describe('OAuth callback applicant branch', () => {
 });
 
 describe('OAuth callback TEST_SERVER flag', () => {
-  // Same mocked login→callback flow, but with a distinct source IP so the
-  // per-IP OAuth rate limiter doesn't collide with the applicant-branch suite.
-  async function runCallback(email, name, redirect = undefined) {
-    const xff = { 'X-Forwarded-For': '203.0.113.77' };
-    const loginUrl = new URL(`${baseUrl}/api/login`);
-    if (redirect) loginUrl.searchParams.set('redirect', redirect);
-    const loginRes = await fetch(loginUrl, { redirect: 'manual', headers: xff });
-    const nonceCookie = loginRes.headers.get('set-cookie').split(';')[0];
-    const state = new URL(loginRes.headers.get('location')).searchParams.get('state');
-
-    const origFetch = globalThis.fetch;
-    globalThis.fetch = async (url, opts) => {
-      const u = String(url);
-      if (u.includes('oauth2.googleapis.com/token')) {
-        return new Response(JSON.stringify({ access_token: 'tok' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-      }
-      if (u.includes('/oauth2/v2/userinfo')) {
-        return new Response(JSON.stringify({ email, name }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-      }
-      return origFetch(url, opts);
-    };
-    try {
-      return await origFetch(`${baseUrl}/api/callback?code=testcode&state=${encodeURIComponent(state)}`, {
-        redirect: 'manual',
-        headers: { Cookie: nonceCookie, ...xff },
-      });
-    } finally {
-      globalThis.fetch = origFetch;
-    }
-  }
-
+  const ip = '203.0.113.77';
   let savedTestServer;
   before(() => { savedTestServer = process.env.TEST_SERVER; });
   after(() => {
@@ -489,7 +442,7 @@ describe('OAuth callback TEST_SERVER flag', () => {
     process.env.TEST_SERVER = 'false';
     await client.patch('/api/applications/config', { body: { open: false }, cookie: adminCookie });
     const email = 'ts-false@example.com';
-    const res = await runCallback(email, 'TS False', '/');
+    const res = await runCallback(ip, { email, name: 'TS False' }, '/');
     assert.equal(res.status, 302);
     assert.equal(res.headers.get('location'), '/?login_error=unregistered', 'must be rejected, not auto-registered');
     assert.equal(db.prepare('SELECT 1 FROM users WHERE email = ?').get(email), undefined, 'no user row created');
@@ -500,7 +453,7 @@ describe('OAuth callback TEST_SERVER flag', () => {
   it('TEST_SERVER="true" auto-registers an unregistered user as admin', async () => {
     process.env.TEST_SERVER = 'true';
     const email = 'ts-true@example.com';
-    const res = await runCallback(email, 'TS True', '/');
+    const res = await runCallback(ip, { email, name: 'TS True' }, '/');
     assert.equal(res.status, 302);
     assert.equal(res.headers.get('location'), '/', 'logged in and redirected');
     const row = db.prepare('SELECT role, active FROM users WHERE email = ?').get(email);

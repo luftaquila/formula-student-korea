@@ -12,13 +12,6 @@ beforeEach(async () => {
 afterEach(() => fixture?.close());
 
 describe('PUT /api/score/endurance', () => {
-  it('upserts a driver1_time field', async () => {
-    const res = await client.put('/api/score/endurance', {
-      body: { year: 2026, team_num: 1, field: 'driver1_time', value: 120000 },
-      cookie: adminCookie,
-    });
-    assert.equal(res.status, 200);
-  });
 
   it('persists trimmed driver names, clears blank names, and enforces the length limit', async () => {
     for (const [field, value] of [

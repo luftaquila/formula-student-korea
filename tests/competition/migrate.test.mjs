@@ -211,12 +211,14 @@ describe("legacy database migration", () => {
     db.close();
     assert.equal(report.uploads.referencedFiles, 1);
 
+    // The report is an audit artifact, not an input to normal startup.
+    fs.renameSync(report.reportPath, report.reportPath + ".archived");
     const runtime = createCompetitionApp({
       dbPath: target,
       uploadRoot: targetUploads,
       skipStaticValidation: true,
     });
-    runtime.close();
+    await runtime.close();
   });
 
   it("clears live Queue and Traffic state for teams already inactive at cutover", async () => {
@@ -278,13 +280,6 @@ describe("legacy database migration", () => {
     });
     assert.equal(report.tables["competition.inactive_team_live_state_normalized"], 1);
     db.close();
-  });
-
-  it("does not bind runtime startup to an audit report", () => {
-    const { target } = fixtures();
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    const runtime = createCompetitionApp({ dbPath: target, skipStaticValidation: true });
-    runtime.close();
   });
 
   it("does not copy legacy lifecycle outboxes", async () => {

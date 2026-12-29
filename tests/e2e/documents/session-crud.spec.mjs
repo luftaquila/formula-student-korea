@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady, expectNotification } from "../helpers/utils.mjs";
+import { storageStatePath, expectNotification } from "../helpers/utils.mjs";
 
 test.describe("Documents session CRUD", () => {
   test.use({ storageState: storageStatePath("operationsManager") });
@@ -7,7 +7,6 @@ test.describe("Documents session CRUD", () => {
   test("creates, edits, and deletes a session", async ({ page }) => {
     // Navigate to admin dashboard
     await page.goto("/documents/admin");
-    await waitForPageReady(page);
 
     // Verify the dashboard loads with the "세션 생성" button
     const createBtn = page.locator("a").filter({ hasText: "세션 생성" });
@@ -15,7 +14,6 @@ test.describe("Documents session CRUD", () => {
 
     // --- CREATE ---
     await createBtn.click();
-    await waitForPageReady(page);
 
     // Verify the session form page loaded
     await expect(page.locator("h3")).toContainText("세션 생성");
@@ -49,7 +47,6 @@ test.describe("Documents session CRUD", () => {
 
     // Verify success notification
     await expectNotification(page, "success", "세션을 생성했습니다.");
-    await waitForPageReady(page);
 
     // Should redirect to session detail page
     await expect(page.locator("h3").first()).toContainText("E2E CRUD 테스트 세션");
@@ -59,7 +56,6 @@ test.describe("Documents session CRUD", () => {
     const editBtn = page.locator("a").filter({ hasText: "수정" });
     await expect(editBtn).toBeVisible();
     await editBtn.click();
-    await waitForPageReady(page);
 
     // Verify edit form page loaded
     await expect(page.locator("h3")).toContainText("세션 수정");
@@ -73,7 +69,6 @@ test.describe("Documents session CRUD", () => {
 
     // Verify success notification
     await expectNotification(page, "success", "세션을 수정했습니다.");
-    await waitForPageReady(page);
 
     // Should redirect back to detail page with updated name
     await expect(page.locator("h3").first()).toContainText("E2E CRUD 수정된 세션");
@@ -87,7 +82,6 @@ test.describe("Documents session CRUD", () => {
 
     // Verify success notification
     await expectNotification(page, "success", "세션을 삭제했습니다.");
-    await waitForPageReady(page);
 
     // Should redirect back to admin dashboard
     await expect(page).toHaveURL(/\/documents\/admin/);

@@ -5,7 +5,6 @@ import {
   installSSEEventProbe,
   sseEventCount,
   storageStatePath,
-  waitForPageReady,
 } from "../helpers/utils.mjs";
 import { trafficEntry } from "../helpers/traffic.mjs";
 
@@ -45,7 +44,6 @@ test.describe("Traffic scoreboard live updates", () => {
 
   test("new record appears on scoreboard via SSE", async ({ page }) => {
     await page.goto("/traffic/scoreboard");
-    await waitForPageReady(page);
 
     // Select the record file
     const fileSelect = page.locator(".form-select").first();
@@ -88,7 +86,6 @@ test.describe("Traffic scoreboard live updates", () => {
 
   test("scoreboard toggle hides record from scoreboard", async ({ page }) => {
     await page.goto("/traffic/scoreboard");
-    await waitForPageReady(page);
 
     // Select the record file
     const fileSelect = page.locator(".form-select").first();
@@ -129,7 +126,6 @@ test.describe("Traffic scoreboard live updates", () => {
 
   test("classifying a visible record keeps it on scoreboard and shows the status", async ({ page }) => {
     await page.goto("/traffic/scoreboard");
-    await waitForPageReady(page);
 
     const fileSelect = page.locator(".form-select").first();
     await fileSelect.selectOption(TABLE_NAME);
@@ -184,7 +180,6 @@ test.describe("Traffic scoreboard live updates", () => {
     try {
       await installSSEEventProbe(page, ["init"]);
       await page.goto("/traffic/scoreboard");
-      await waitForPageReady(page);
       await page.locator(".form-select").first().selectOption(tableName);
 
       const current = page.getByTestId("current-record-가속");

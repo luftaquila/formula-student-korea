@@ -266,6 +266,16 @@ describe('Calendar API', () => {
 });
 
 describe('iCal feed', () => {
+  it('requires a signed subscription for the requested audience', async () => {
+    assert.equal((await client.get('/api/events/subscribe')).status, 401);
+    assert.equal((await client.get('/api/events/ical')).status, 400);
+    const subscription = await client.get('/api/events/subscribe', { cookie: studentCookie });
+    const { path } = await subscription.json();
+    const feed = path.replace(/^\/calendar/, '');
+    assert.equal((await client.get(feed.replace('role=student', 'role=official'))).status, 403);
+    assert.equal((await client.get(feed.replace(/sig=./, 'sig=x'))).status, 403);
+  });
+
   it('names the calendar after the configured site (docs/api.md)', async (t) => {
     const started = await startTestApp(createCalendarApp, {
       validateUser: TRUST_JWT,

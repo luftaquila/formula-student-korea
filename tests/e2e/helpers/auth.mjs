@@ -63,11 +63,7 @@ export const TEST_USERS = Object.freeze({
   student: account({ email: "e2e-student@test.com", name: "E2E Student", realname: "Student Real Name", role: "student" }),
 });
 
-export function getAdminJwt() {
-  return createJWT(TEST_USERS.admin, JWT_SECRET);
-}
-
-export function createStorageState(profile) {
+function createStorageState(profile) {
   const user = TEST_USERS[profile];
   const jwt = createJWT({
     email: user.email,

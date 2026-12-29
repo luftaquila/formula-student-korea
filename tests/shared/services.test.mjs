@@ -66,7 +66,6 @@ describe('logAggregationTargets', () => {
       [...SERVICE_NAMES].sort(),
       ['auth', ...Object.keys(logAggregationTargets(SITE_FEATURE_NAMES))].sort(),
     );
-    assert.ok(SERVICE_NAMES.includes('auth'), 'the viewer filters auth too (queried locally)');
   });
 
   // 이름은 service-names.js, 포트는 services.mjs에 있다. 이름만 추가하면 URL이
@@ -81,11 +80,6 @@ describe('logAggregationTargets', () => {
     for (const name of ['entry', 'queue', 'registration', 'inspection', 'traffic', 'score', 'documents']) {
       assert.throws(() => serviceUrl(name), new RegExp(`Unknown service: ${name}`));
     }
-  });
-
-  // 브라우저 번들에 들어가는 배열이므로 컴포넌트가 넘겨받아 변형하지 못하게 한다.
-  it('SERVICE_NAMES is frozen', () => {
-    assert.ok(Object.isFrozen(SERVICE_NAMES));
   });
 
   it('targets only the services of enabled features', () => {

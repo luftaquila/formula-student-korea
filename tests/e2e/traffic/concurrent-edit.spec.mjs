@@ -4,7 +4,6 @@ import {
   expectSSEEventAfter,
   installSSEEventProbe,
   storageStatePath,
-  waitForPageReady,
 } from "../helpers/utils.mjs";
 import { trafficEntry } from "../helpers/traffic.mjs";
 
@@ -66,7 +65,6 @@ test.describe("Traffic record concurrent edit guard", () => {
   test("SSE update deferred while inline editing same record", async ({ page }) => {
     await installSSEEventProbe(page, ["records"]);
     await page.goto("/traffic/record");
-    await waitForPageReady(page);
 
     // Select the test record table
     const fileSelect = page.locator(".file-toolbar .form-select");
@@ -120,7 +118,6 @@ test.describe("Traffic record concurrent edit guard", () => {
 
   test("SSE update applies immediately for different record", async ({ page }) => {
     await page.goto("/traffic/record");
-    await waitForPageReady(page);
 
     // Select the test record table
     const fileSelect = page.locator(".file-toolbar .form-select");

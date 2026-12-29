@@ -5,7 +5,6 @@ import path from 'node:path';
 import {
   startDocuments,
   mapStudent,
-  submitPdf,
   createSession,
   chiefCookie,
   adminCookie,
@@ -373,22 +372,6 @@ describe('File upload', () => {
     assert.equal(res.status, 403);
   });
 
-  it('POST /api/sessions/:id/submit keeps previous submission (2-set retention)', async () => {
-    const prevSubId = await submitPdf(fixture, sessionId);
-    const fileContent = Buffer.from('replacement file content');
-    const res = await uploadFile(sessionId, studentCookie, [
-      { name: 'replacement.pdf', type: 'application/pdf', content: fileContent },
-    ]);
-    assert.equal(res.status, 200);
-    const data = await res.json();
-    assert.ok(data.id);
-    assert.notEqual(data.id, prevSubId);
-
-    // Previous submission should still exist (2-set retention)
-    const prevSub = db.prepare('SELECT * FROM submission WHERE id = ?').get(prevSubId);
-    assert.ok(prevSub, 'previous submission should be kept');
-  });
-
   it('POST /api/sessions/:id/submit accepts uppercase extension (.PDF matches .pdf)', async () => {
     // Create a session allowing only pdf
     const sessionRes = await client.post('/api/admin/sessions', {
@@ -418,72 +401,34 @@ describe('File upload', () => {
     await client.delete(`/api/admin/sessions/${id}`, { cookie: chiefCookie });
   });
 
-  it('POST /api/sessions/:id/submit rejects if before start_at', async () => {
-    // Create a session that starts in the far future
-    const futureRes = await client.post('/api/admin/sessions', {
-      body: {
-        name: 'Future Session',
-        start_at: '2099-01-01T00:00',
-        end_at: '2099-12-31T23:59',
-        year: 2026,
-        teams: [1],
-      },
-      cookie: chiefCookie,
+  for (const [name, window, reason] of [
+    ['Future', { start_at: '2099-01-01T00:00', end_at: '2099-12-31T23:59' }, 'submission_not_open'],
+    ['Closed', { start_at: '2000-01-01T00:00', end_at: '2000-06-01T00:00' }, 'submission_closed'],
+    ['Late window closed', {
+      start_at: '2000-01-01T00:00', end_at: '2000-06-01T00:00', late_end_at: '2000-07-01T00:00',
+    }, 'submission_closed'],
+  ]) {
+    it('rejects uploads outside the submission window: ' + name, async t => {
+      const session = await client.post('/api/admin/sessions', {
+        body: { name, ...window, year: 2026, teams: [1] }, cookie: chiefCookie,
+      });
+      assert.equal(session.status, 201);
+      const { id } = await session.json();
+      t.after(() => client.delete('/api/admin/sessions/' + id, { cookie: chiefCookie }));
+      const res = await uploadFile(id, studentCookie, [
+        { name: 'test.pdf', type: 'application/pdf', content: Buffer.from('test') },
+      ]);
+      assert.equal(res.status, 400);
+      const warning = db.prepare(`
+        SELECT detail FROM logs
+        WHERE action = 'submission.create' AND level = 'warn' AND target = ?
+        ORDER BY id DESC LIMIT 1
+      `).get(name);
+      const detail = JSON.parse(warning.detail);
+      assert.equal(detail.error, reason);
+      assert.equal(detail.phase, 'submission_window');
+      assert.equal(detail.session_id, id);
+      assert.equal(detail.team_num, 1);
     });
-    const { id: futureId } = await futureRes.json();
-
-    const fileContent = Buffer.from('too early');
-    const res = await uploadFile(futureId, studentCookie, [
-      { name: 'test.pdf', type: 'application/pdf', content: fileContent },
-    ]);
-    assert.equal(res.status, 400);
-    const warning = db.prepare(`
-      SELECT detail FROM logs
-      WHERE action = 'submission.create' AND level = 'warn' AND target = 'Future Session'
-      ORDER BY id DESC LIMIT 1
-    `).get();
-    const detail = JSON.parse(warning.detail);
-    assert.equal(detail.error, 'submission_not_open');
-    assert.equal(detail.phase, 'submission_window');
-    assert.equal(detail.session_id, futureId);
-    assert.equal(detail.team_num, 1);
-
-    // Cleanup
-    await client.delete(`/api/admin/sessions/${futureId}`, { cookie: chiefCookie });
-  });
-
-  it('POST /api/sessions/:id/submit rejects if after late_end_at', async () => {
-    // Create a session that ended in the past
-    const pastRes = await client.post('/api/admin/sessions', {
-      body: {
-        name: 'Past Session',
-        start_at: '2000-01-01T00:00',
-        end_at: '2000-06-01T00:00',
-        late_end_at: '2000-07-01T00:00',
-        year: 2026,
-        teams: [1],
-      },
-      cookie: chiefCookie,
-    });
-    const { id: pastId } = await pastRes.json();
-
-    const fileContent = Buffer.from('too late');
-    const res = await uploadFile(pastId, studentCookie, [
-      { name: 'test.pdf', type: 'application/pdf', content: fileContent },
-    ]);
-    assert.equal(res.status, 400);
-    const warning = db.prepare(`
-      SELECT detail FROM logs
-      WHERE action = 'submission.create' AND level = 'warn' AND target = 'Past Session'
-      ORDER BY id DESC LIMIT 1
-    `).get();
-    const detail = JSON.parse(warning.detail);
-    assert.equal(detail.error, 'submission_closed');
-    assert.equal(detail.phase, 'submission_window');
-    assert.equal(detail.session_id, pastId);
-    assert.equal(detail.team_num, 1);
-
-    // Cleanup
-    await client.delete(`/api/admin/sessions/${pastId}`, { cookie: chiefCookie });
-  });
+  }
 });

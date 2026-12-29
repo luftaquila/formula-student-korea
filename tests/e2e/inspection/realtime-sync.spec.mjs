@@ -1,19 +1,8 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady, expectNotification } from "../helpers/utils.mjs";
+import { storageStatePath, expectNotification, clickAndAcceptConfirm } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
-
-async function clickAndAcceptConfirm(page, button) {
-  const handled = new Promise((resolve) => {
-    page.once("dialog", async (dialog) => {
-      await dialog.accept();
-      resolve(dialog.type());
-    });
-  });
-  await button.click();
-  expect(await handled).toBe("confirm");
-}
 
 test.describe("Inspection real-time sync via SSE", () => {
   // Dual-context SSE tests may need extra time on 2-core CI
@@ -35,8 +24,6 @@ test.describe("Inspection real-time sync via SSE", () => {
     await page1.goto(`/inspection/${YEAR}/2`);
     await page2.goto(`/inspection/${YEAR}/2`);
 
-    await waitForPageReady(page1);
-    await waitForPageReady(page2);
     await sse1;
     await sse2;
 
@@ -81,8 +68,6 @@ test.describe("Inspection real-time sync via SSE", () => {
     await page1.goto(`/inspection/${YEAR}/3`);
     await page2.goto(`/inspection/${YEAR}/3`);
 
-    await waitForPageReady(page1);
-    await waitForPageReady(page2);
     await sse1;
     await sse2;
 
@@ -114,7 +99,6 @@ test.describe("Inspection real-time sync via SSE", () => {
 
     const sse = page.waitForResponse((res) => res.url().includes("/competition/api/v1/inspection/sheet/events"));
     await page.goto(`/inspection/${YEAR}/10`);
-    await waitForPageReady(page);
     await sse;
 
     const templateRes = await page.request.get(`/competition/api/v1/inspection/sheet/template?year=${YEAR}`);
@@ -151,7 +135,6 @@ test.describe("Inspection real-time sync via SSE", () => {
 
     const sse = page.waitForResponse((res) => res.url().includes("/competition/api/v1/inspection/sheet/events"));
     await page.goto(`/inspection/${YEAR}/20`);
-    await waitForPageReady(page);
     await sse;
 
     // Get template to find the item ID by name
@@ -193,7 +176,6 @@ test.describe("Inspection real-time sync via SSE", () => {
 
     const sse = page.waitForResponse((res) => res.url().includes("/competition/api/v1/inspection/sheet/events"));
     await page.goto(`/inspection/${YEAR}/2`);
-    await waitForPageReady(page);
     await sse;
 
     // Get template to find the item ID by name
@@ -242,8 +224,6 @@ test.describe("Inspection real-time sync via SSE", () => {
     await page1.goto(`/inspection/${YEAR}/2`);
     await page2.goto(`/inspection/${YEAR}/2`);
 
-    await waitForPageReady(page1);
-    await waitForPageReady(page2);
     await sse1;
     await sse2;
 

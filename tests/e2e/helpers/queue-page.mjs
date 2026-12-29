@@ -1,12 +1,10 @@
 import { expect } from "@playwright/test";
-import { waitForPageReady } from "./utils.mjs";
 
 export async function openQueue(page, inspection) {
   const events = page.waitForResponse(response =>
     new URL(response.url()).pathname === "/competition/api/v1/queue/events" && response.status() === 200,
   );
   await page.goto(inspection ? "/queue/admin" : "/queue");
-  await waitForPageReady(page);
   await events;
   if (!inspection) return;
 

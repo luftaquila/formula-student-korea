@@ -83,25 +83,14 @@ describe('GET /api/event-modes', () => {
 });
 
 describe('PUT /api/event-modes/:type', () => {
-  async function disableMode() {
-    const res = await client.put(`/api/event-modes/${encodeURIComponent('가속')}`, { cookie: adminCookie });
-    assert.equal(res.status, 200);
-    const data = await res.json();
-    assert.equal(data.event_type, '가속');
-    assert.equal(data.enabled, 0);
-  }
-
-  it('toggles mode (enabled → disabled)', async () => {
-    await disableMode();
-  });
-
-  it('toggles mode back (disabled → enabled)', async () => {
-    await disableMode();
-    const res = await client.put(`/api/event-modes/${encodeURIComponent('가속')}`, { cookie: adminCookie });
-    assert.equal(res.status, 200);
-    const data = await res.json();
-    assert.equal(data.event_type, '가속');
-    assert.equal(data.enabled, 1);
+  it('disables and re-enables an event mode', async () => {
+    for (const enabled of [0, 1]) {
+      const res = await client.put(`/api/event-modes/${encodeURIComponent('가속')}`, { cookie: adminCookie });
+      assert.equal(res.status, 200);
+      const data = await res.json();
+      assert.equal(data.event_type, '가속');
+      assert.equal(data.enabled, enabled);
+    }
   });
 
   it('returns 404 for non-existent mode', async () => {

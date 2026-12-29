@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath, clickAndAcceptConfirm } from "../helpers/utils.mjs";
 import { completeInspectionCategory, restoreInspectionAnswers } from "../helpers/inspection.mjs";
 
 const YEAR = currentCompetitionYear();
@@ -35,27 +35,12 @@ async function replaceMemo(page, itemId, memo) {
   expect(response.status()).toBe(200);
 }
 
-async function clickAndAcceptConfirm(page, button, expectedMessage) {
-  const handled = new Promise((resolve) => {
-    page.once("dialog", async (dialog) => {
-      const details = { type: dialog.type(), message: dialog.message() };
-      await dialog.accept();
-      resolve(details);
-    });
-  });
-  await button.click();
-  const dialog = await handled;
-  expect(dialog.type).toBe("confirm");
-  expect(dialog.message).toContain(expectedMessage);
-}
-
 test.describe("Inspection sheet filling", () => {
   test.use({ storageState: storageStatePath("operationsOperator") });
 
   test.beforeEach(async ({ page }) => {
     // Navigate to inspection sheet for team 1
     await page.goto(`/inspection/${YEAR}/1`);
-    await waitForPageReady(page);
   });
 
   test("renders team header and template categories", async ({ page }) => {
@@ -110,40 +95,17 @@ test.describe("Inspection sheet filling", () => {
     await expect(page.locator(".team-header .team-meta")).toHaveText(/^EV\s*\d{4}년$/);
   });
 
-  test("clicks PASS on a passfail item", async ({ page }) => {
-    // Find the "전압 확인" item row (passfail type)
-    const itemRow = page.locator(".item-row").filter({ hasText: "전압 확인" });
-    await expect(itemRow).toBeVisible();
-
-    // Click the PASS button (labeled "P")
-    const passBtn = itemRow.locator(".pf-toggle button").first();
-    await expect(passBtn).toContainText("P");
-    await passBtn.click();
-
-    // Verify the PASS button becomes active (btn-success class)
-    await expect(passBtn).toHaveClass(/btn-success/);
-
-    // Click again to toggle off
-    await passBtn.click();
-    await expect(passBtn).not.toHaveClass(/btn-success/);
-  });
-
-  test("clicks FAIL on a passfail item", async ({ page }) => {
-    // Find the "고정 상태" item row (passfail type)
-    const itemRow = page.locator(".item-row").filter({ hasText: "고정 상태" });
-    await expect(itemRow).toBeVisible();
-
-    // Click the FAIL button (labeled "F")
-    const failBtn = itemRow.locator(".pf-toggle button").nth(1);
-    await expect(failBtn).toContainText("F");
-    await failBtn.click();
-
-    // Verify the FAIL button becomes active (btn-danger class)
-    await expect(failBtn).toHaveClass(/btn-danger/);
-
-    // Clean up: toggle off
-    await failBtn.click();
-    await expect(failBtn).not.toHaveClass(/btn-danger/);
+  test("changes a response from PASS to FAIL and clears it", async ({ page }) => {
+    const buttons = page.locator(".item-row").filter({ hasText: "전압 확인" }).locator(".pf-toggle button");
+    const pass = buttons.filter({ hasText: /^P$/ });
+    const fail = buttons.filter({ hasText: /^F$/ });
+    await pass.click();
+    await expect(pass).toHaveClass(/btn-success/);
+    await fail.click();
+    await expect(fail).toHaveClass(/btn-danger/);
+    await expect(pass).not.toHaveClass(/btn-success/);
+    await fail.click();
+    await expect(fail).not.toHaveClass(/btn-danger/);
   });
 
   test("clicks N/A on a passfail item and counts it as complete", async ({ page }) => {
@@ -156,7 +118,6 @@ test.describe("Inspection sheet filling", () => {
       .find(candidate => candidate.name === "전압 확인");
     await replaceAnswer(page, item.id, "");
     await page.reload();
-    await waitForPageReady(page);
 
     const progress = page.locator(".inspection-progress");
     const progressValue = progress.locator(".inspection-progress-label");
@@ -242,7 +203,6 @@ test.describe("Inspection sheet filling", () => {
   test("enables category PASS only when progress reaches 100%", async ({ page }) => {
     const teamNum = 98;
     await page.goto(`/inspection/${YEAR}/${teamNum}`);
-    await waitForPageReady(page);
     await page.locator(".tab").filter({ hasText: "전기 검차" }).click();
     const templateRes = await page.request.get(`/competition/api/v1/inspection/sheet/template?year=${YEAR}`);
     const category = (await templateRes.json()).find(candidate => candidate.name === "전기 검차");
@@ -355,7 +315,6 @@ test.describe("Inspection sheet filling", () => {
 
     await replaceMemo(page, firstItemId, " \n\t ");
     await page.reload();
-    await waitForPageReady(page);
 
     const itemRow = page.locator(".item-row").first();
     const memoText = itemRow.locator(".memo-text");
@@ -439,7 +398,6 @@ test.describe("Inspection sheet filling", () => {
       (res) => res.url().includes("/competition/api/v1/inspection/sheet/data/") && res.status() === 200
     );
     await page.reload();
-    await waitForPageReady(page);
     await sheetDataPromise;
 
     // Switch to second tab again

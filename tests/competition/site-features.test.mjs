@@ -154,8 +154,8 @@ describe("Competition modules follow the enabled site features", () => {
 
 it("maps all packaged UIs to their gated entries, cache policy and log endpoints", async () => {
   const names = ["entry", "queue", "registration", "inspection", "traffic", "score", "documents"];
-  assert.deepEqual(Object.keys(uiModules), names);
-  assert.deepEqual(COMPETITION_SERVICES, names);
+  assert.deepEqual(Object.keys(uiModules).sort(), names.toSorted());
+  assert.deepEqual(COMPETITION_SERVICES.toSorted(), names.toSorted());
   const targets = logAggregationTargets(names);
   const { client, baseUrl, stop } = await startCompetition([...names, "email"].join(","));
   try {
