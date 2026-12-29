@@ -244,14 +244,10 @@ export function createBridgeService({
           "bridge",
           SYS_ACTOR,
         );
-        // try 본문이 DB 작업이라 위 logger INSERT도 같이 실패했을 수 있다 — 콘솔 폴백 유지(정책 예외).
-        console.error("[wireless] bridge watch:", e.message || e);
       }
     }
     return { skipped: false };
   }
-
-  const bridgeWatch = setInterval(runBridgeWatch, 5000);
 
   return {
     liveTelemetry,
@@ -269,6 +265,5 @@ export function createBridgeService({
     markBridgeOffline,
     commitBridgeSeen,
     runBridgeWatch,
-    bridgeWatch,
   };
 }

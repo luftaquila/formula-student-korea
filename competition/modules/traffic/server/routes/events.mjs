@@ -1,5 +1,8 @@
+import { protectedStream } from "../../../../../shared/server/sse.mjs";
+
 export function registerEventsRoutes({
   app,
+  logger,
   sseHandler,
   getRecordFiles,
   getEventModes,
@@ -36,6 +39,6 @@ export function registerEventsRoutes({
         qualityFaults: getLiveQualityFaults(),
         lastEventId: getLastEventId(),
       },
-    })),
+    }), protectedStream(app, logger, "traffic.operate")),
   );
 }

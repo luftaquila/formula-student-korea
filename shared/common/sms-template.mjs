@@ -3,6 +3,7 @@
 // SENS rejects an SMS above 90 bytes (ASCII 1 byte, Korean 2 bytes). The longest
 // queue message with a three-digit entry and a two-digit rank leaves this much
 // room for the short name, so a deployment that sends queue SMS must fit in it.
+export const SMS_MAX_BYTES = 90;
 export const SMS_SHORT_NAME_MAX_BYTES = 8;
 
 export function smsByteLength(text) {

@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 
 import { createSmsClient, createThrottledSkipWarning } from "../../shared/server/sms-client.mjs";
+import { inspectionLastCallSms } from "../../shared/common/sms-template.mjs";
 
 process.env.INTERNAL_SECRET = "test-internal-secret";
 
@@ -23,7 +24,7 @@ function client(options) {
 }
 
 afterEach(() => {
-  while (clients.length) clearTimeout(clients.pop().timer);
+  while (clients.length) clients.pop().close();
 });
 
 describe("shared SMS client", () => {
@@ -31,7 +32,7 @@ describe("shared SMS client", () => {
     const warnings = [];
     const responses = [
       () => Promise.reject(new Error("email unavailable")),
-      () => Promise.resolve({ ok: true, json: async () => ({ ...CONFIG, naver_cloud_secret_key: "" }) }),
+      () => Response.json({ ...CONFIG, naver_cloud_secret_key: "" }),
     ];
     const sms = client({
       smsConfig: CONFIG,
@@ -46,6 +47,21 @@ describe("shared SMS client", () => {
     assert.equal(sms.isAvailable(), false, "an incomplete authoritative response clears stale credentials");
     assert.equal(warnings.length, 1);
     assert.equal(warnings[0][1], "sms.config_fetch");
+  });
+
+  it("accepts SMS credentials only from a direct 200 response", async () => {
+    const requests = [];
+    const sms = client({
+      fetchImpl: async (_url, init) => {
+        requests.push(init);
+        return Response.json(CONFIG, { status: requests.length === 1 ? 202 : 200 });
+      },
+    });
+    assert.equal(await sms.loadConfig(), false);
+    assert.equal(sms.isAvailable(), false);
+    assert.equal(await sms.loadConfig(), true);
+    assert.equal(sms.isAvailable(), true);
+    assert.ok(requests.every(request => request.redirect === "error"));
   });
 
   it("signs and sends the Naver SENS request through the injected transport", async () => {
@@ -129,4 +145,10 @@ describe("createThrottledSkipWarning", () => {
     const warn = createThrottledSkipWarning(undefined, "sms.skip", 0);
     assert.equal(warn({ reason: "no logger" }), true);
   });
+});
+
+it("rejects an oversized message before touching SENS", async () => {
+  const sms = client({ smsConfig: CONFIG, smsRequest: () => assert.fail("must not send") });
+  const content = inspectionLastCallSms({ shortName: "FSK", year: 2026, num: 123456789, inspection: "축전지" });
+  await assert.rejects(sms.send("01012345678", content), { code: "SMS_TOO_LONG" });
 });

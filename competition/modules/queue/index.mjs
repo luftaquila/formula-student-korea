@@ -36,9 +36,7 @@ export function createQueueApp(options = {}) {
     normalizeInspectionSetting,
   } = createInspectionSettings();
 
-  const { rateLimitTimer, rateLimit, kioskRegisterRateLimit } = createQueueRateLimits();
-
-  rateLimitTimer.unref();
+  const { close: closeRateLimits, rateLimit, kioskRegisterRateLimit } = createQueueRateLimits();
 
   const { app, db, logger, dbRun, site } = createServiceSkeleton({
     name: "queue",
@@ -310,6 +308,7 @@ export function createQueueApp(options = {}) {
     smsClient,
     closeSse,
     sourceEvent,
-    timers: [rateLimitTimer, smsClient.timer],
+    closeRateLimits,
+    closeSms: smsClient.close,
   };
 }

@@ -1385,7 +1385,7 @@ describe("Competition modular monolith", () => {
       fetchImpl: async (url) => {
         configRequests.push(String(url));
         return {
-          ok: true,
+          status: 200,
           json: async () => ({
             naver_cloud_access_key: "key",
             naver_cloud_secret_key: "secret",

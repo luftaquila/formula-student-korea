@@ -1,8 +1,8 @@
+import { competitionYearOrNull } from "../../../../../shared/common/competition-year.mjs";
 import { createSSEManager } from "../../../../../shared/server/sse.mjs";
 
 export function createScoreEvents({
   logger,
-  parseScoreYear,
   invalidatePublicScoreCache,
   invalidateInflightScore,
   isScorePublished,
@@ -26,7 +26,7 @@ export function createScoreEvents({
   // 공개 클라이언트가 관리자용 SSE 페이로드를 통해 숨긴 열의 값을 받지 않도록 스트림을 분리한다.
   function broadcastEvent(event, data) {
     broadcastAdminEvent(event, data);
-    const eventYear = parseScoreYear(data?.year);
+    const eventYear = competitionYearOrNull(data?.year);
     invalidatePublicScoreCache(eventYear);
     // 변경 전 스냅샷으로 시작한 집계를 이벤트 직후의 관리자 재조회가
     // 재사용하지 않게 한다. 기존 요청은 완료하되, 다음 요청은 새 집계를 시작한다.

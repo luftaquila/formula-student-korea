@@ -56,11 +56,9 @@ export function createRegistrationApp(options = {}) {
 
   initializeSchema({ db, QUEUE_TABLE_SQL });
 
-  const { rateLimitTimer, lookupRateLimit, kioskRegisterRateLimit } = createRegistrationRateLimits({
+  const { close: closeRateLimits, lookupRateLimit, kioskRegisterRateLimit } = createRegistrationRateLimits({
     logger,
   });
-
-  rateLimitTimer.unref();
 
   // Competition 은 Queue 가 만든 클라이언트를 주입한다 — 자격 증명 사본과 Email
   // 서비스 폴링이 모듈 수만큼 늘어나지 않게 한다. 독립 실행·테스트에서만 직접 만든다.
@@ -157,6 +155,7 @@ export function createRegistrationApp(options = {}) {
     sourceEvent,
     drain: () => Promise.allSettled([...pendingTasks]),
     hasPendingTasks: () => pendingTasks.size > 0,
-    timers: [rateLimitTimer, ...(ownsSmsClient && smsClient.timer ? [smsClient.timer] : [])],
+    closeRateLimits,
+    closeSms: ownsSmsClient ? smsClient.close : undefined,
   };
 }

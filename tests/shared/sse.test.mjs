@@ -99,7 +99,7 @@ describe('SSE Manager', () => {
   });
 
   it('connection close removes client from set', async () => {
-    const { baseUrl, broadcast } = await createSSEApp(1);
+    const { baseUrl } = await createSSEApp(1);
 
     // Connect and disconnect
     const res1 = await getSSE(`${baseUrl}/events`);
@@ -253,7 +253,7 @@ describe('SSE Manager logging', () => {
     res2.destroy();
   });
 
-  it('throwing initDataFn logs sse.init_failed once and still serves an empty init', async () => {
+  it('failed snapshot is refused before opening the stream and logged once', async () => {
     const logger = makeLogger();
     const { baseUrl } = await createLoggedSSEApp({
       logger,
@@ -261,23 +261,16 @@ describe('SSE Manager logging', () => {
     });
 
     const res1 = await getSSE(`${baseUrl}/events`);
-    assert.equal(res1.statusCode, 200);
-    const data = await readSSEData(res1, 1);
-    assert.ok(data.includes('event: init'));
-    assert.ok(data.includes('data: {}'), 'broken initDataFn degrades to an empty snapshot');
-
-    // 60초 창 안의 두 번째 실패도 스로틀 대상이다.
     const res2 = await getSSE(`${baseUrl}/events`);
-    assert.equal(res2.statusCode, 200);
-    await readSSEData(res2, 1);
+    const statuses = [res1.statusCode, res2.statusCode];
+    res1.destroy();
+    res2.destroy();
+    assert.deepEqual(statuses, [503, 503]);
 
     const failed = logger.warns.filter((w) => w.action === 'sse.init_failed');
     assert.equal(failed.length, 1, 'repeated init failures within 60s must be throttled');
     assert.equal(failed[0].detail.reason, 'init_data');
     assert.equal(failed[0].detail.error, 'snapshot query failed');
-
-    res1.destroy();
-    res2.destroy();
   });
 
   it('without a logger, rejection paths do not crash', async () => {

@@ -1,3 +1,34 @@
+import { clientIp } from "./request-window.mjs";
+import { access, authorizePrincipal } from "../common/access-control.js";
+
+// Protected streams must close on either loss of access or unavailable Auth.
+// The browser can reconnect through the normal HTTP access check.
+export function protectedStream(app, logger, permission) {
+  const requirement = access.permission(permission);
+  return {
+    meta: ({ user }) => ({ email: user?.email, role: user?.role, permissions: user?.permissions || [] }),
+    async revalidate(meta) {
+      const reject = (reason, error) => {
+        logger.warn(null, "sse.revalidate", { reason, permission, error }, meta.email, meta);
+        return null;
+      };
+      if (!meta.email) return reject("invalid_user");
+      let result;
+      try {
+        result = await app.validateUser(meta.email, meta);
+      } catch (error) {
+        return reject("auth_error", error?.message || String(error));
+      }
+      if (!result?.valid) return reject(result?.transient ? "auth_unavailable" : "invalid_user", result?.error);
+      const { role, permissions } = result;
+      if (!authorizePrincipal({ kind: "human", role, permissions }, requirement)) {
+        return reject("permission_revoked");
+      }
+      return { ...meta, role, permissions };
+    },
+  };
+}
+
 export function createSSEManager(maxClients = 200, { logger = null } = {}) {
   // 각 클라이언트는 { res, meta }. meta에는 연결 시점의 { ip, ...(metaFn 결과) }가 담긴다.
   // role 같은 값을 metaFn으로 넣으면 broadcast의 filterFn으로 대상을 좁힐 수 있다.
@@ -24,6 +55,10 @@ export function createSSEManager(maxClients = 200, { logger = null } = {}) {
 
   function removeClient(client) {
     if (!clients.delete(client)) return;
+    if (!clients.size) {
+      clearInterval(streamTimer);
+      streamTimer = null;
+    }
     const ip = client.meta?.ip;
     if (ip && ipCounts.has(ip)) {
       const n = ipCounts.get(ip) - 1;
@@ -58,35 +93,37 @@ export function createSSEManager(maxClients = 200, { logger = null } = {}) {
     }
   }
 
-  // Heartbeat to keep connections alive through proxies
-  const heartbeatTimer = setInterval(() => {
-    for (const client of clients) writeTo(client, ": keepalive\n\n");
-  }, 30000);
-  heartbeatTimer.unref();
+  let streamTimer;
+  function startTimer() {
+    if (streamTimer) return;
+    streamTimer = setInterval(() => {
+      for (const client of clients) writeTo(client, ": keepalive\n\n");
+      void revalidateClients();
+    }, 30_000);
+    streamTimer.unref?.();
+  }
 
-  // 선택적 주기 재검증: revalidate가 등록된 연결만 대상(예: course SSE의 권한 재확인).
-  // 연결 시점 meta는 스냅샷이라 강등이 재연결 전까지 반영 안 되는데(즉시-권한-반영 원칙 위배),
-  // 여기서 주기적으로 최신 상태를 meta에 반영하거나(→ filterFn이 재평가) 자격 상실 시 연결을
-  // 종료한다. revalidate가 throw하면(auth 일시 오류) 연결을 유지한다(fail-open, validateUser의
-  // transient 처리와 동일). null 반환 = 이 SSE 자격 없음 → 종료. meta 객체 반환 = 갱신.
-  //
-  // 루프는 의도적으로 직렬이다. app.validateUser의 5초 캐시 + in-flight 병합 덕에 같은
-  // 이메일은 왕복 한 번으로 합쳐지고, 직렬 순회는 auth로의 동시 요청을 1개로 묶는다 —
-  // 병렬화하면 auth가 느려진 바로 그 순간(재검증이 오래 걸리는 순간)에 herd를 되살린다.
+  // At most 200 protected streams per manager. With 32 workers and a 3 s
+  // Auth timeout even a full sweep fits in one 30 s interval. The shared
+  // validator coalesces simultaneous checks for the same user.
+  const MAX_CONCURRENT_CHECKS = 32;
   let revalidationPromise = null;
   async function revalidateClients() {
     if (revalidationPromise) return revalidationPromise;
-    revalidationPromise = (async () => {
-      for (const client of clients) {
-        if (closed) break;
-        if (!client.revalidate) continue;
+    const pending = [...clients].filter(client => client.revalidate);
+    if (!pending.length) return;
+    const iterator = pending.values();
+    async function checkClients() {
+      for (const client of iterator) {
+        if (!clients.has(client)) continue;
         let next;
         try {
           next = await client.revalidate(client.meta);
-        } catch {
-          continue; // 일시 오류 → 연결 유지
+        } catch (error) {
+          warnThrottled(null, "sse.revalidate", "error", { error: error.message });
+          next = null;
         }
-        if (closed) break;
+        if (!clients.has(client)) continue;
         if (next == null) {
           try { client.res.end(); } catch {}
           removeClient(client);
@@ -94,18 +131,15 @@ export function createSSEManager(maxClients = 200, { logger = null } = {}) {
           client.meta = next;
         }
       }
-    })();
+    }
+    const length = Math.min(MAX_CONCURRENT_CHECKS, pending.length);
+    revalidationPromise = Promise.all(Array.from({ length }, checkClients));
     try {
       await revalidationPromise;
     } finally {
       revalidationPromise = null;
     }
   }
-
-  const revalidationTimer = setInterval(() => {
-    void revalidateClients();
-  }, 30000);
-  revalidationTimer.unref();
 
   // handler(initDataFn)
   // handler(initDataFn, { meta: (req) => ({...}), maxPerIp })
@@ -132,30 +166,29 @@ export function createSSEManager(maxClients = 200, { logger = null } = {}) {
         return res.status(429).send("동시 연결이 너무 많습니다.");
       }
 
+      // Finish the initial read and serialization before committing a 200.
+      let snapshot;
+      try {
+        snapshot = JSON.stringify(initDataFn ? initDataFn(req) : {});
+        if (snapshot == null) throw new Error("Missing SSE snapshot");
+      } catch (error) {
+        warnThrottled(req, "sse.init_failed", "init_data", { error: error.message || String(error) });
+        return res.status(503).send("초기 상태를 불러올 수 없습니다.");
+      }
       res.setHeader("Content-Type", "text/event-stream");
       res.setHeader("Cache-Control", "no-cache");
       res.setHeader("Connection", "keep-alive");
       res.setHeader("X-Accel-Buffering", "no");
-      res.flushHeaders();
-
-      // initDataFn 예외가 flushHeaders 이후 응답을 파손하지 않도록 방어.
-      let initData = {};
       try {
-        initData = initDataFn ? initDataFn(req) : {};
-      } catch (e) {
-        // 깨진 initDataFn은 모든 새 연결을 빈 스냅샷으로 조용히 강등시킨다 — 반드시 보여야 한다.
-        warnThrottled(req, "sse.init_failed", "init_data", { error: e.message || String(e) });
-        initData = {};
-      }
-      try {
-        res.write(`event: init\ndata: ${JSON.stringify(initData)}\n\n`);
+        res.write(`event: init\ndata: ${snapshot}\n\n`);
       } catch {
-        return; // 클라이언트가 이미 끊김
+        return;
       }
 
       const meta = { ip, ...(metaFn ? metaFn(req) : {}) };
       const client = { res, meta, revalidate };
       clients.add(client);
+      startTimer();
       if (maxPerIp > 0) ipCounts.set(ip, (ipCounts.get(ip) || 0) + 1);
 
       req.on("close", () => removeClient(client));
@@ -165,19 +198,15 @@ export function createSSEManager(maxClients = 200, { logger = null } = {}) {
   function close() {
     if (closed) return;
     closed = true;
-    clearInterval(heartbeatTimer);
-    clearInterval(revalidationTimer);
+    disconnectClients();
+  }
+
+  function disconnectClients() {
     for (const client of [...clients]) {
       try { client.res.end(); } catch {}
       removeClient(client);
     }
   }
 
-  return { broadcast, handler, close, revalidate: revalidateClients };
-}
-
-function clientIp(req) {
-  // Caddy가 신뢰경계로 해석해 세팅한 X-Real-IP를 우선(위조 불가). 없으면(비-caddy/테스트)
-  // 기존 X-Forwarded-For 최좌측 → req.ip 로 폴백.
-  return req.headers?.["x-real-ip"]?.trim() || req.headers?.["x-forwarded-for"]?.split(",")[0]?.trim() || req.ip || "";
+  return { broadcast, handler, close, disconnectClients, revalidate: revalidateClients };
 }

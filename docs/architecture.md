@@ -27,7 +27,8 @@ Feature dependencies: `registration`, `queue`, and `documents` need `entry` and
 `email`; `inspection` and `traffic` need `entry`; `score` needs `entry`,
 `inspection`, and `traffic`. `course`, `calendar`, `files`, `energymeter`, and
 `email` stand alone. When `registration` or `queue` is enabled, the short name must
-fit in 8 SMS bytes (ASCII 1, Korean 2) so every queue SMS stays within 90 bytes.
+fit in 8 SMS bytes (ASCII 1, Korean 2). The SMS client rejects any rendered
+message over 90 bytes before sending it to SENS.
 
 A disabled feature has no route, page, menu item, grant, kiosk scope, log target, or
 background work:
@@ -162,6 +163,11 @@ The participant queue hub is `/queue`, which combines Registration and Inspectio
 Modules share one SQLite connection and one authentication validator. Successful Team and vehicle-type mutations emit only a year-scoped `entries` invalidation signal, without roster payloads, copied rosters, or direct live-state propagation. Score invalidates its derived caches; Queue, Registration, Inspection, and Traffic forward the signal over module-local SSE, and their SPAs re-query canonical team data for that year.
 
 Traffic submits the stable `competition_team.id`; the server resolves that ID against the current active team at save time and persists only the canonical number and labels, rejecting stale, historical, inactive, or missing identities.
+
+A failed initial SSE snapshot returns 503 before opening the stream. A public
+stream uses only its own visibility rules. Inspection, Score, Traffic and Course
+operator streams recheck their operate grant every 30 seconds and close if
+access is lost or Auth cannot confirm it. Reconnect through the HTTP guard.
 
 ## Inspection concurrent edits
 

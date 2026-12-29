@@ -1,6 +1,8 @@
+import { SMS_MAX_BYTES, smsByteLength } from "../common/sms-template.mjs";
+import { setTimeout as delay } from "node:timers/promises";
 import crypto from "node:crypto";
 import https from "node:https";
-import { serviceUrl } from "./services.mjs";
+import { fetchInternal, serviceUrl } from "./services.mjs";
 
 const CONFIG_KEYS = Object.freeze([
   "naver_cloud_access_key",
@@ -54,26 +56,32 @@ export function createSmsClient({
 } = {}) {
   let config = completeConfig(smsConfig) ? { ...smsConfig } : null;
 
+  const lifetime = new AbortController();
+  let refreshTimer;
   async function loadConfig({ retries = 0, delayMs = 3000 } = {}) {
-    if (!process.env.INTERNAL_SECRET) return false;
+    if (!process.env.INTERNAL_SECRET || lifetime.signal.aborted) return false;
     const url = `${serviceUrl("email")}/api/internal/sms-config`;
 
     for (let attempt = 0; ; attempt++) {
       try {
-        const response = await fetchImpl(url, {
-          headers: { "X-Internal-Service": process.env.INTERNAL_SECRET },
-          signal: AbortSignal.timeout(requestTimeoutMs),
-        });
-        if (!response.ok) {
+        const response = await fetchInternal(url, {
+          signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(requestTimeoutMs)]),
+        }, fetchImpl);
+        if (lifetime.signal.aborted) return false;
+        if (response.status !== 200) {
+          await response.body?.cancel();
           logger?.warn(null, "sms.config_fetch", { status: response.status });
           return false;
         }
         const next = await response.json();
+        if (lifetime.signal.aborted) return false;
         config = completeConfig(next) ? { ...next } : null;
         return !!config;
       } catch (error) {
+        if (lifetime.signal.aborted) return false;
         if (attempt < retries) {
-          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          await delay(delayMs, undefined, { signal: lifetime.signal }).catch(() => {});
+          if (lifetime.signal.aborted) return false;
           continue;
         }
         logger?.warn(null, "sms.config_fetch", { error: error?.message || String(error) });
@@ -93,6 +101,9 @@ export function createSmsClient({
       }));
     }
 
+    if (smsByteLength(content) > SMS_MAX_BYTES) {
+      return Promise.reject(smsError("SMS 최대 길이를 초과했습니다.", { code: "SMS_TOO_LONG" }));
+    }
     const path = `/sms/v2/services/${config.naver_cloud_sms_service_id}/messages`;
     const timestamp = String(Date.now());
     const signature = crypto
@@ -154,8 +165,15 @@ export function createSmsClient({
     });
   }
 
-  const refreshTimer = setInterval(loadConfig, refreshMs);
-  refreshTimer.unref();
+  function start() {
+    if (refreshTimer || lifetime.signal.aborted) return;
+    refreshTimer = setInterval(loadConfig, refreshMs);
+    refreshTimer.unref?.();
+  }
+  function close() {
+    lifetime.abort();
+    clearInterval(refreshTimer);
+  }
 
-  return { loadConfig, isAvailable, send, timer: refreshTimer };
+  return { loadConfig, isAvailable, send, start, close };
 }

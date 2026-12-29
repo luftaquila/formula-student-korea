@@ -168,7 +168,6 @@ export function createTrafficApp(options = {}) {
     markBridgeOffline,
     commitBridgeSeen,
     runBridgeWatch,
-    bridgeWatch,
   } = createBridgeService({
     getSessions,
     getRun: (...args) => getRun(...args),
@@ -227,12 +226,9 @@ export function createTrafficApp(options = {}) {
     liveAttemptPayload,
     getLiveAttempts,
     runLiveAttemptWatch,
-    liveAttemptWatch,
   } = createLiveAttemptService({ logger, SYS_ACTOR, broadcastEvent });
 
-  bridgeWatch.unref?.();
-
-  const { runLeaseWatch, leaseWatch, runEventRetention, eventRetention, telemetryRetention } =
+  const { runLeaseWatch, runEventRetention, runTelemetryRetention } =
     createRetentionService({
       db,
       logger,
@@ -244,16 +240,22 @@ export function createTrafficApp(options = {}) {
       liveTelemetry,
     });
 
-  leaseWatch.unref?.();
-
-  eventRetention.unref?.();
-
-  telemetryRetention.unref?.();
-
-  liveAttemptWatch.unref?.();
+  const timers = [];
+  function start() {
+    if (timers.length) return;
+    timers.push(
+      setInterval(runBridgeWatch, 5000),
+      setInterval(runLeaseWatch, 5000),
+      setInterval(runEventRetention, 60_000),
+      setInterval(runTelemetryRetention, 60_000),
+      setInterval(runLiveAttemptWatch, 1000),
+    );
+    for (const timer of timers) timer.unref?.();
+  }
 
   registerEventsRoutes({
     app,
+    logger,
     sseHandler,
     getRecordFiles,
     getEventModes,
@@ -412,7 +414,8 @@ export function createTrafficApp(options = {}) {
     db,
     closeSse,
     sourceEvent: broadcastSSEEvent,
-    timers: [bridgeWatch, leaseWatch, eventRetention, telemetryRetention, liveAttemptWatch],
+    start,
+    timers,
     queries: { yearRecordGroups: getYearRecordGroups, eventModes: getEventModes },
     runBridgeWatch,
     runLeaseWatch,

@@ -43,18 +43,17 @@ export function createLiveAttemptService({ logger, SYS_ACTOR, broadcastEvent }) 
           reason: "timeout",
         });
       } catch (error) {
-        console.error("[traffic] live attempt expiry:", error?.message || error);
+        logger.warn(null, "live_attempt.expire", {
+          error: error?.message || String(error), attempt_id: attempt.attempt_id,
+        }, eventType, SYS_ACTOR);
       }
     }
   }
-
-  const liveAttemptWatch = setInterval(runLiveAttemptWatch, 1000);
 
   return {
     liveAttempts,
     liveAttemptPayload,
     getLiveAttempts,
     runLiveAttemptWatch,
-    liveAttemptWatch,
   };
 }

@@ -73,7 +73,6 @@ export function createScoreApp(options = {}) {
     sourceEvent,
   } = createScoreEvents({
     logger,
-    parseScoreYear,
     invalidatePublicScoreCache,
     invalidateInflightScore,
     isScorePublished,
@@ -84,7 +83,7 @@ export function createScoreApp(options = {}) {
    ============================================ */
   const publicScoreHtml = htmlPage("index.html", app.locals.staticRoot, { site: app.locals.site });
 
-  registerEventsRoutes({ app, sseHandler, parseScoreYear, isScorePublished, handlePublicSSE });
+  registerEventsRoutes({ app, logger, sseHandler, isScorePublished, handlePublicSSE });
 
   registerScoresRoutes({ app, getComputedScore, logger });
 

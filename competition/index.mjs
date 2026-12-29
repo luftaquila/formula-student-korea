@@ -240,42 +240,36 @@ export function createCompetitionApp(options = {}) {
 
   app.use((req, res) => res.status(404).json({ code: "NOT_FOUND" }));
 
-  const timers = [
-    ...(queue.timers || []),
-    ...(registration.timers || []),
-    ...(traffic.timers || []),
-    ...(documents.timers || []),
-  ];
-  // Stop background work of disabled modules. Queue owns the SMS client that
-  // Registration borrows, so its refresh continues while either one is enabled.
-  const smsInUse = enabled.queue || enabled.registration;
-  for (const [name, module] of Object.entries(modules)) {
-    if (enabled[name]) continue;
-    for (const timer of module.timers || []) {
-      if (smsInUse && timer === queue.smsClient.timer) continue;
-      clearTimeout(timer);
-    }
-  }
   let drained = false;
-  let closed = false;
-  let closePromise = null;
-  // The shared client loads its configuration through its owner, Queue.
-  const start = async () => {
-    if (smsInUse) await queue.loadSmsConfig({ retries: 10, delayMs: 3000 });
+  let startPromise;
+  let closePromise;
+  const start = () => {
+    if (drained) return Promise.resolve();
+    if (startPromise) return startPromise;
+    if (enabled.traffic) traffic.start();
+    if (enabled.queue || enabled.registration) {
+      queue.smsClient.start();
+      startPromise = queue.loadSmsConfig({ retries: 10, delayMs: 3000 });
+    } else {
+      startPromise = Promise.resolve();
+    }
+    return startPromise;
   };
   const drain = () => {
     if (!drained) {
       drained = true;
-      for (const module of Object.values(modules)) module.closeSse?.();
+      for (const module of Object.values(modules)) {
+        module.closeSse?.();
+        module.closeSms?.();
+        for (const timer of module.timers || []) clearTimeout(timer);
+      }
     }
     return Promise.all(Object.values(modules).map((module) => module.drain?.()).filter(Boolean));
   };
   const close = () => {
     if (closePromise) return closePromise;
-    if (closed) return Promise.resolve();
-    closed = true;
     const drainPromise = drain();
-    for (const timer of timers) clearTimeout(timer);
+    for (const module of Object.values(modules)) module.closeRateLimits?.();
     const closeDatabase = () => {
       if (!options.db && db.open) db.close();
     };

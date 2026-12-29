@@ -177,7 +177,8 @@ afterEach(async () => {
   while (activeFixtures.length) {
     const f = activeFixtures.pop();
     f.registration.closeSse();
-    for (const timer of f.registration.timers) clearTimeout(timer);
+    f.registration.closeRateLimits();
+    f.registration.closeSms?.();
     await f.registration.drain();
     await stopServer(f.server);
     f.db.close();

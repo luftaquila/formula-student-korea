@@ -83,8 +83,7 @@ export function createInspectionApp(options = {}) {
     closeSse,
     revalidateSse,
     broadcastEvent,
-    revalidateSsePermission,
-  } = createInspectionEvents({ logger, options, app });
+  } = createInspectionEvents({ logger, options });
 
   const {
     parseExcludedTypes,
@@ -95,7 +94,7 @@ export function createInspectionApp(options = {}) {
     normalizeStoredCounterAnswer,
   } = createTemplateService({ db, logger });
 
-  registerEventsRoutes({ app, sseHandler, revalidateSsePermission });
+  registerEventsRoutes({ app, logger, sseHandler });
 
   registerRuleReferencesRoutes({
     app,

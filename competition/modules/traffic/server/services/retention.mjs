@@ -45,13 +45,9 @@ export function createRetentionService({
         "lease",
         SYS_ACTOR,
       );
-      // try 본문이 DB 작업이라 위 logger INSERT도 같이 실패했을 수 있다 — 콘솔 폴백 유지(정책 예외).
-      console.error("[wireless] lease watch:", e.message || e);
     }
     return { skipped: false, expired: 0 };
   }
-
-  const leaseWatch = setInterval(runLeaseWatch, 5000);
 
   // 무선 이벤트 보존 한도(약 50만 행). 백그라운드 트림.
   function runEventRetention() {
@@ -79,25 +75,21 @@ export function createRetentionService({
         "wireless_event",
         SYS_ACTOR,
       );
-      // try 본문이 DB 작업이라 위 logger INSERT도 같이 실패했을 수 있다 — 콘솔 폴백 유지(정책 예외).
-      console.error("[wireless] event retention:", e.message || e);
     }
     return { skipped: false, removed: 0, cutoff: null };
   }
-
-  const eventRetention = setInterval(runEventRetention, 60000);
 
   // liveTelemetry TTL 정리: 오래 안 보인 node 항목을 제거해 무한 성장(임의 node_id 유입)과
   // SSE init 페이로드 비대를 막는다. wireless_event와 달리 실시간 상태라 짧게 유지.
   const LIVE_TELEMETRY_TTL_MS = 10 * 60 * 1000;
 
-  const telemetryRetention = setInterval(() => {
+  function runTelemetryRetention() {
     const cutoff = Date.now() - LIVE_TELEMETRY_TTL_MS;
     for (const [node, t] of liveTelemetry) {
       const seen = Date.parse(t.last_seen || "");
       if (!Number.isFinite(seen) || seen < cutoff) liveTelemetry.delete(node);
     }
-  }, 60000);
+  }
 
-  return { runLeaseWatch, leaseWatch, runEventRetention, eventRetention, telemetryRetention };
+  return { runLeaseWatch, runEventRetention, runTelemetryRetention };
 }

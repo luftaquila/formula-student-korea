@@ -1,9 +1,9 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  startTestApp,
   tmpDbPath,
   makeAuthCookie,
-  createClient,
   startServer,
   stopServer,
   cleanup,
@@ -17,23 +17,14 @@ import { createCourseApp } from '../../course/index.mjs';
 
 const adminCookie = makeAuthCookie({ email: 'admin@test.com', name: 'Admin', role: 'admin' });
 
-let server, baseUrl, client, db, dbPath;
+let fixture, client, db;
 
 before(async () => {
-  dbPath = tmpDbPath();
-  const result = createCourseApp({ dbPath, validateUser: TRUST_JWT });
-  db = result.db;
-  const started = await startServer(result.app);
-  server = started.server;
-  baseUrl = started.baseUrl;
-  client = createClient(baseUrl);
+  fixture = await startTestApp(createCourseApp, { validateUser: TRUST_JWT });
+  ({ client, db } = fixture);
 });
 
-after(async () => {
-  await stopServer(server);
-  db.close();
-  cleanup(dbPath);
-});
+after(() => fixture?.close());
 
 // ─── Health ─────────────────────────────────────────────────────────────
 describe('GET /api/health', () => {
@@ -145,14 +136,15 @@ describe('Auth enforcement', () => {
 // ─── Audit logs ─────────────────────────────────────────────────────────
 describe('Course audit logs', () => {
   const courseName = '로그 코스';
-  let courseId;
-
-  before(async () => {
-    const res = await client.post('/api/courses', { body: { name: courseName }, cookie: adminCookie });
-    courseId = (await res.json()).id;
-  });
+  async function createAuditCourse(name) {
+    const res = await client.post('/api/courses', { body: { name }, cookie: adminCookie });
+    assert.equal(res.status, 201);
+    return (await res.json()).id;
+  }
 
   it('keeps the original SQLite cause in route failure logs', async () => {
+    const name = '실패 로그 코스';
+    const courseId = await createAuditCourse(name);
     db.exec(`CREATE TEMP TRIGGER fail_route_marker_insert
       BEFORE INSERT ON route_marker
       BEGIN SELECT RAISE(ABORT, 'injected route storage failure'); END`);
@@ -164,7 +156,7 @@ describe('Course audit logs', () => {
       assert.equal(await res.text(), 'Server error.');
       const warning = db.prepare(`SELECT detail FROM logs
         WHERE action = 'route_marker.create' AND target = ?
-        ORDER BY id DESC LIMIT 1`).get(courseName);
+        ORDER BY id DESC LIMIT 1`).get(name);
       assert.equal(JSON.parse(warning.detail).error, 'injected route storage failure');
     } finally {
       db.exec('DROP TRIGGER IF EXISTS fail_route_marker_insert');
@@ -192,6 +184,7 @@ describe('Course audit logs', () => {
   });
 
   it('audits the delete cascade and detaches retired missions', async () => {
+    const courseId = await createAuditCourse(courseName);
     const coneRes = await client.post(`/api/courses/${courseId}/cones`, {
       body: { lat: 35, lng: 126, side: 'left' }, cookie: adminCookie,
     });

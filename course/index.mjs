@@ -1,4 +1,3 @@
-import { createCourseEvents } from "./server/services/events.mjs";
 import { createCourseAccess } from "./server/services/access.mjs";
 import { initializeSchema } from "./server/schema.mjs";
 import { createServiceResponder } from "./server/respond.mjs";
@@ -14,7 +13,7 @@ import {
   addSpaFallback,
   runIfDirect,
 } from "../shared/server/service-bootstrap.mjs";
-import { createSSEManager } from "../shared/server/sse.mjs";
+import { createSSEManager, protectedStream } from "../shared/server/sse.mjs";
 
 export function createCourseApp(options = {}) {
   const { roleFn } = createCourseAccess();
@@ -42,20 +41,12 @@ export function createCourseApp(options = {}) {
   const publication = createCoursePublication(db);
   const respond = createServiceResponder({ logger, broadcast: broadcastEvent, decorate: publication.decorateEvent });
 
-  const { revalidateSseRole } = createCourseEvents({ app });
-
   registerPublicationRoutes(app, { db, logger, service, publication, broadcast: broadcastEvent });
 
   app.get(
     "/api/events",
-    sseHandler(() => ({ courses: publication.decorateCourses(service.reads.listCourses()) }), {
-      meta: (req) => ({
-        role: req.user?.role,
-        permissions: req.user?.permissions || [],
-        email: req.user?.email,
-      }),
-      revalidate: revalidateSseRole,
-    }),
+    sseHandler(() => ({ courses: publication.decorateCourses(service.reads.listCourses()) }),
+      protectedStream(app, logger, "course.operate")),
   );
 
   registerCourseDataRoutes({ app, service, respond, publication });
