@@ -1,4 +1,6 @@
-import { BREVO_API_BASE, CONFIG_KEYS, MASKED_KEYS } from "./server/constants.mjs";
+import { createBrevo } from "./server/services/brevo.mjs";
+import { createQuota } from "./server/services/quota.mjs";
+import { CONFIG_KEYS, MASKED_KEYS } from "./server/constants.mjs";
 import { createEmailService } from "./server/services/send.mjs";
 import { createConfigService } from "./server/services/config.mjs";
 import { createEmailStore } from "./server/store.mjs";
@@ -10,7 +12,6 @@ import { registerHistoryRoutes } from "./server/routes/history.mjs";
 import { registerConfigRoutes } from "./server/routes/config.mjs";
 import express from "express";
 import Database from "better-sqlite3";
-import { createSecretChecker } from "../shared/server/express-setup.mjs";
 import {
   createServiceSkeleton,
   addSpaFallback,
@@ -41,22 +42,12 @@ export function createEmailApp(options = {}) {
 
   initializeSchema({ db, CONFIG_KEYS });
 
-  const isInternalSecret = createSecretChecker(process.env.INTERNAL_SECRET);
-
-  const { getConfig, getAllConfig } = createEmailStore({ db });
-
+  const store = createEmailStore({ db });
+  const { getConfig, getAllConfig } = store;
   const { maskValue, CONFIG_GROUPS } = createConfigService({ MASKED_KEYS });
-
-  const { sendEmail } = createEmailService({
-    fetchFn,
-    BREVO_API_BASE,
-    logger,
-    getConfig,
-    dbRun,
-    db,
-    isInternalSecret,
-    site,
-  });
+  const brevo = createBrevo({ fetchFn, site });
+  const quota = createQuota({ readCredits: brevo.readCredits });
+  const { sendEmail, reserve } = createEmailService({ brevo, quota, logger, store, dbRun });
 
   registerConfigRoutes({
     app,
@@ -71,13 +62,13 @@ export function createEmailApp(options = {}) {
     CONFIG_GROUPS,
   });
 
-  registerHistoryRoutes({ app, dbRun, db, logger, getConfig, fetchFn, BREVO_API_BASE });
+  registerHistoryRoutes({ app, dbRun, db, logger, getConfig, quota });
 
   registerSendRoutes({ app, logger, sendEmail });
 
   registerRecipientsRoutes({ app, fetchFn, logger });
 
-  registerTestRoutes({ app, logger, getConfig, fetchFn, BREVO_API_BASE, site });
+  registerTestRoutes({ app, logger, getConfig, brevo, reserve, site, smsRequest: options.smsRequest });
 
   addSpaFallback(app);
 

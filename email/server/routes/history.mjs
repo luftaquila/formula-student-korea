@@ -4,8 +4,7 @@ export function registerHistoryRoutes({
   db,
   logger,
   getConfig,
-  fetchFn,
-  BREVO_API_BASE,
+  quota,
 }) {
   /* ============================================
    Stats
@@ -55,24 +54,10 @@ export function registerHistoryRoutes({
     if (!apiKey) return res.json({ remaining: null, error: "API 키가 설정되지 않았습니다." });
 
     try {
-      const resp = await fetchFn(`${BREVO_API_BASE}/account`, {
-        headers: { "api-key": apiKey, Accept: "application/json" },
-        signal: AbortSignal.timeout(5000),
-      });
-
-      if (!resp.ok) {
-        const text = await resp.text();
-        logger.warn(req, "email.quota_check", { error: text, status: resp.status });
-        return res.json({ remaining: null, error: `Brevo API 오류 (${resp.status})` });
-      }
-
-      const data = await resp.json();
-      const freePlan = data.plan?.find((p) => p.type === "free" && p.creditsType === "sendLimit");
-      const remaining = freePlan?.credits ?? 0;
-      res.json({ remaining });
-    } catch (e) {
-      logger.warn(req, "email.quota_check", { error: e.message });
-      res.json({ remaining: null, error: "Brevo API 연결 실패" });
+      res.json({ remaining: await quota.remaining(apiKey) });
+    } catch (cause) {
+      logger.warn(req, "email.quota_check", { error: cause.message });
+      res.json({ remaining: null, error: "발송 잔여량을 확인할 수 없습니다." });
     }
   });
 
@@ -98,7 +83,7 @@ export function registerHistoryRoutes({
         params.push(status);
       }
 
-      query += " ORDER BY sent_at DESC LIMIT ? OFFSET ?";
+      query += " ORDER BY sent_at DESC, id DESC LIMIT ? OFFSET ?";
       const total = db.prepare(countQuery).get(...params).total;
       const rows = db.prepare(query).all(...params, limit, offset);
       return { rows, total };

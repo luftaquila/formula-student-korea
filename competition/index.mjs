@@ -247,6 +247,7 @@ export function createCompetitionApp(options = {}) {
     if (drained) return Promise.resolve();
     if (startPromise) return startPromise;
     if (enabled.traffic) traffic.start();
+    if (enabled.documents) documents.start();
     if (enabled.queue || enabled.registration) {
       queue.smsClient.start();
       startPromise = queue.loadSmsConfig({ retries: 10, delayMs: 3000 });
@@ -273,8 +274,7 @@ export function createCompetitionApp(options = {}) {
     const closeDatabase = () => {
       if (!options.db && db.open) db.close();
     };
-    const hasPendingTasks = Object.values(modules).some((module) =>
-      module.hasPendingTasks?.() || module.hasPendingNotificationTasks?.());
+    const hasPendingTasks = Object.values(modules).some(module => module.hasPendingTasks?.());
     if (!hasPendingTasks) {
       closeDatabase();
       closePromise = Promise.resolve();

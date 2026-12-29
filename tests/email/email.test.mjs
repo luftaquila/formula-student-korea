@@ -1,4 +1,4 @@
-import { describe, it, before, after } from 'node:test';
+import { describe, it, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
@@ -7,7 +7,7 @@ const Database = require('../../email/node_modules/better-sqlite3');
 import {
   tmpDbPath,
   makeAuthCookie,
-  createClient,
+  startTestApp,
   startServer,
   stopServer,
   cleanup,
@@ -43,7 +43,7 @@ function createMockAuthServer() {
     });
   });
   app.get('/api/internal/users', (req, res) => {
-    res.json(MOCK_USERS.map(u => ({ ...u, protected: false })));
+    res.json(MOCK_USERS.map((u, index) => ({ ...u, id: index + 1, protected: false })));
   });
   return app;
 }
@@ -102,8 +102,8 @@ function createMockFetch(authBaseUrl) {
    ============================================ */
 setupTestEnv();
 
-let server, baseUrl, client, db, dbPath;
-let mockAuthServer;
+let mockAuth;
+const previousAuth = process.env.AUTH_SERVER;
 
 const adminCookie = makeAuthCookie({ email: 'admin@test.com', name: 'Admin', role: 'admin' });
 const officialCookie = makeAuthCookie({ email: 'official@test.com', name: 'Official', role: 'official' });
@@ -111,31 +111,14 @@ const messagingCookie = makeAuthCookie({ email: 'messaging@test.com', name: 'Mes
 const studentCookie = makeAuthCookie({ email: 'student@test.com', name: 'Student', role: 'student' });
 
 before(async () => {
-  const mockApp = createMockAuthServer();
-  const mockStarted = await startServer(mockApp);
-  mockAuthServer = mockStarted.server;
-  process.env.AUTH_SERVER = mockStarted.baseUrl;
-
-  dbPath = tmpDbPath();
-  const result = createEmailApp({
-    dbPath,
-    fetchFn: createMockFetch(mockStarted.baseUrl),
-  });
-  db = result.db;
-  const started = await startServer(result.app);
-  server = started.server;
-  baseUrl = started.baseUrl;
-  client = createClient(baseUrl);
-
-  // Reset brevo state
-  brevoCallLog = [];
+  mockAuth = await startServer(createMockAuthServer());
+  process.env.AUTH_SERVER = mockAuth.baseUrl;
 });
 
 after(async () => {
-  await stopServer(server);
-  await stopServer(mockAuthServer);
-  db.close();
-  cleanup(dbPath);
+  if (previousAuth === undefined) delete process.env.AUTH_SERVER;
+  else process.env.AUTH_SERVER = previousAuth;
+  await stopServer(mockAuth.server);
 });
 
 /* ============================================
@@ -184,6 +167,60 @@ describe('email_log migration', () => {
 });
 
 describe('Email API', () => {
+  let fixture, baseUrl, client;
+
+  beforeEach(async () => {
+    brevoCallLog = [];
+    brevoAccountResponse = { plan: [{ type: "free", creditsType: "sendLimit", credits: 300 }] };
+    brevoSendStatus = 201;
+    brevoSendResponse = { messageId: '<test-123>' };
+    brevoFailRecipients = new Set();
+    fixture = await startTestApp(createEmailApp, { fetchFn: createMockFetch(mockAuth.baseUrl) });
+    ({ baseUrl, client } = fixture);
+  });
+
+  afterEach(() => fixture?.close());
+
+  async function configureEmail() {
+    const res = await client.put('/api/config', {
+      cookie: adminCookie,
+      body: { configs: [
+        { key: 'brevo_api_key', value: 'xkeysib-test-api-key-1234' },
+        { key: 'brevo_sender_name', value: 'FSK Test' },
+        { key: 'brevo_sender_email', value: 'test@fsk.kr' },
+      ]},
+    });
+    assert.equal(res.status, 200);
+    return res.json();
+  }
+
+  async function sendManual() {
+    const res = await client.post('/api/send', {
+      cookie: adminCookie,
+      body: {
+        subject: 'Test Email',
+        htmlContent: '<p>Hello</p>',
+        recipients: ['user1@test.com', 'user2@test.com'],
+      },
+    });
+    assert.equal(res.status, 200);
+    return res.json();
+  }
+
+  async function sendInternal() {
+    const res = await client.post('/api/internal/send', {
+      headers: { 'X-Internal-Service': TEST_INTERNAL_SECRET },
+      body: {
+        subject: 'Internal Notification',
+        htmlContent: '<p>Internal</p>',
+        recipients: ['admin@test.com'],
+        source: 'auth',
+      },
+    });
+    assert.equal(res.status, 200);
+    return res.json();
+  }
+
 
   describe('GET /api/health', () => {
     it('returns ok', async () => {
@@ -252,21 +289,13 @@ describe('Email API', () => {
 
   describe('PUT /api/config', () => {
     it('updates config values', async () => {
-      const res = await client.put('/api/config', {
-        cookie: adminCookie,
-        body: { configs: [
-          { key: 'brevo_api_key', value: 'xkeysib-test-api-key-1234' },
-          { key: 'brevo_sender_name', value: 'FSK Test' },
-          { key: 'brevo_sender_email', value: 'test@fsk.kr' },
-        ]},
-      });
-      assert.equal(res.status, 200);
-      const data = await res.json();
+      const data = await configureEmail();
       assert.ok(data.updated.includes('brevo_api_key'));
       assert.ok(data.updated.includes('brevo_sender_name'));
     });
 
     it('masks secrets in GET after update', async () => {
+      await configureEmail();
       const res = await client.get('/api/config', { cookie: adminCookie });
       const data = await res.json();
       assert.ok(data.brevo_api_key.startsWith('****'));
@@ -275,6 +304,7 @@ describe('Email API', () => {
     });
 
     it('skips empty values (no change)', async () => {
+      await configureEmail();
       const res = await client.put('/api/config', {
         cookie: adminCookie,
         body: { configs: [{ key: 'brevo_api_key', value: '' }] },
@@ -284,6 +314,7 @@ describe('Email API', () => {
     });
 
     it('skips masked placeholder values', async () => {
+      await configureEmail();
       // GET returns masked value like "****1234"
       const getRes = await client.get('/api/config', { cookie: adminCookie });
       const data = await getRes.json();
@@ -316,7 +347,7 @@ describe('Email API', () => {
   });
 
   describe('POST /api/config/reset', () => {
-    before(async () => {
+    beforeEach(async () => {
       // Ensure SMS config is set
       await client.put('/api/config', {
         cookie: adminCookie,
@@ -353,34 +384,19 @@ describe('Email API', () => {
   });
 
   describe('email_enabled toggle', () => {
+    beforeEach(configureEmail);
+
     it('blocks send when email is disabled', async () => {
       await client.put('/api/config', {
         cookie: adminCookie,
         body: { configs: [{ key: 'email_enabled', value: 'FALSE' }] },
       });
 
-      // Re-set brevo config since SMS reset may have cleared it
-      await client.put('/api/config', {
-        cookie: adminCookie,
-        body: { configs: [
-          { key: 'brevo_api_key', value: 'xkeysib-test-api-key-1234' },
-          { key: 'brevo_sender_email', value: 'test@fsk.kr' },
-        ]},
-      });
-
-      brevoSendStatus = 201;
-      brevoSendResponse = { messageId: '<disabled-test>' };
       const res = await client.post('/api/send', {
         cookie: adminCookie,
         body: { subject: 'Disabled', htmlContent: '<p>Test</p>', recipients: ['a@test.com'] },
       });
       assert.equal(res.status, 503);
-
-      // Re-enable
-      await client.put('/api/config', {
-        cookie: adminCookie,
-        body: { configs: [{ key: 'email_enabled', value: 'TRUE' }] },
-      });
     });
   });
 
@@ -397,6 +413,8 @@ describe('Email API', () => {
   });
 
   describe('GET /api/quota', () => {
+    beforeEach(configureEmail);
+
     it('returns remaining quota from Brevo', async () => {
       const res = await client.get('/api/quota', { cookie: adminCookie });
       assert.equal(res.status, 200);
@@ -406,23 +424,10 @@ describe('Email API', () => {
   });
 
   describe('POST /api/send', () => {
-    before(() => {
-      brevoCallLog = [];
-      brevoSendStatus = 201;
-      brevoSendResponse = { messageId: '<test-123>' };
-    });
+    beforeEach(configureEmail);
 
     it('sends email successfully', async () => {
-      const res = await client.post('/api/send', {
-        cookie: adminCookie,
-        body: {
-          subject: 'Test Email',
-          htmlContent: '<p>Hello</p>',
-          recipients: ['user1@test.com', 'user2@test.com'],
-        },
-      });
-      assert.equal(res.status, 200);
-      const data = await res.json();
+      const data = await sendManual();
       assert.ok(data.success);
       assert.equal(data.messageId, '<test-123>');
 
@@ -432,6 +437,7 @@ describe('Email API', () => {
     });
 
     it('records per-recipient email log rows', async () => {
+      await sendManual();
       const res = await client.get('/api/emails', { cookie: adminCookie });
       const data = await res.json();
       const logs = data.rows.filter(r => r.subject === 'Test Email');
@@ -444,6 +450,7 @@ describe('Email API', () => {
     });
 
     it('returns html content only from email detail endpoint', async () => {
+      await sendManual();
       const listRes = await client.get('/api/emails', { cookie: adminCookie });
       const list = await listRes.json();
       const log = list.rows.find(r => r.subject === 'Test Email');
@@ -516,12 +523,6 @@ describe('Email API', () => {
       assert.equal(res.status, 400);
       const text = await res.text();
       assert.ok(text.includes('전송 가능한 메일 수'));
-      // Restore
-      await client.put('/api/config', {
-        cookie: adminCookie,
-        body: { configs: [{ key: 'brevo_api_key', value: 'xkeysib-test-api-key-1234' }] },
-      });
-      brevoAccountResponse = { plan: [{ type: "free", creditsType: "sendLimit", credits: 300 }] };
     });
 
     it('caches quota lookups per api key for consecutive sends', async () => {
@@ -540,11 +541,6 @@ describe('Email API', () => {
       }
       const accountCalls = brevoCallLog.filter(c => c.type === 'account');
       assert.equal(accountCalls.length, 1);
-      // Restore
-      await client.put('/api/config', {
-        cookie: adminCookie,
-        body: { configs: [{ key: 'brevo_api_key', value: 'xkeysib-test-api-key-1234' }] },
-      });
     });
 
     it('processes every recipient when the count exceeds the concurrency pool', async () => {
@@ -585,7 +581,6 @@ describe('Email API', () => {
       for (const ok of ['mix0@test.com', 'mix1@test.com', 'mix3@test.com']) {
         assert.equal(byRecipient[ok], 'sent', `${ok} must be logged as sent`);
       }
-      brevoFailRecipients = new Set();
     });
 
     it('records error when Brevo returns failure', async () => {
@@ -606,30 +601,20 @@ describe('Email API', () => {
       const logData = await logRes.json();
       assert.ok(logData.rows.some(r => r.subject === 'Fail Email' && r.status === 'error'));
 
-      // Restore
-      brevoSendStatus = 201;
-      brevoSendResponse = { messageId: '<test-restore>' };
     });
   });
 
   describe('POST /api/internal/send', () => {
+    beforeEach(configureEmail);
+
     it('sends via internal API with service header', async () => {
       brevoCallLog = [];
-      const res = await client.post('/api/internal/send', {
-        headers: { 'X-Internal-Service': TEST_INTERNAL_SECRET },
-        body: {
-          subject: 'Internal Notification',
-          htmlContent: '<p>Internal</p>',
-          recipients: ['admin@test.com'],
-          source: 'auth',
-        },
-      });
-      assert.equal(res.status, 200);
-      const data = await res.json();
+      const data = await sendInternal();
       assert.ok(data.success);
     });
 
     it('records source in email log', async () => {
+      await sendInternal();
       const res = await client.get('/api/emails', { cookie: adminCookie });
       const data = await res.json();
       const internal = data.rows.find(r => r.source === 'auth');
@@ -691,9 +676,6 @@ describe('Email API', () => {
       );
       assert.ok(matches.length >= 1, 'full-failure must still produce email.send warn log');
 
-      // Restore
-      brevoSendStatus = 201;
-      brevoSendResponse = { messageId: '<test-restore>' };
     });
   });
 
@@ -711,7 +693,7 @@ describe('Email API', () => {
   });
 
   describe('GET /api/internal/sms-config', () => {
-    before(async () => {
+    beforeEach(async () => {
       // Set SMS config values
       await client.put('/api/config', {
         cookie: adminCookie,
@@ -743,12 +725,19 @@ describe('Email API', () => {
   });
 
   describe('GET /api/emails (pagination)', () => {
+    beforeEach(async () => {
+      await configureEmail();
+      await sendManual();
+      await sendInternal();
+    });
+
     it('supports limit and offset', async () => {
-      const res = await client.get('/api/emails?limit=2&offset=0', { cookie: adminCookie });
+      const res = await client.get('/api/emails?limit=2&offset=1', { cookie: adminCookie });
       assert.equal(res.status, 200);
       const data = await res.json();
       assert.equal(data.rows.length, 2);
-      assert.ok(data.total >= 1);
+      assert.equal(data.total, 3);
+      assert.ok(data.rows.every(row => row.source === 'manual'));
     });
 
     it('supports status filter', async () => {
@@ -761,6 +750,8 @@ describe('Email API', () => {
   });
 
   describe('POST /api/test-email', () => {
+    beforeEach(configureEmail);
+
     it('sends test email successfully', async () => {
       brevoCallLog = [];
       brevoSendStatus = 201;

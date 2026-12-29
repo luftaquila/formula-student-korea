@@ -1,3 +1,5 @@
+import { createDocumentEntries } from "./server/services/entries.mjs";
+import { createNotificationSchedule } from "./server/services/notification-schedule.mjs";
 import { createDocumentNotifications } from "./server/services/notifications.mjs";
 import { createDocumentPreflight } from "./server/services/preflight.mjs";
 import { createDownloadService } from "./server/services/downloads.mjs";
@@ -66,16 +68,15 @@ export function createDocumentsApp(options = {}) {
   const { now, normalizeTimestamp, toKST, subtractHours } = createDocumentDates();
 
   normalizeDocumentTimestamps({ db, normalizeTimestamp });
+  const fetchEntries = createDocumentEntries({ teamStore: options.teamStore, logger });
+  const scheduleSessionNotifications = createNotificationSchedule({ db, now, subtractHours });
   const {
-    scheduleSessionNotifications,
-    fetchEntries,
     processScheduledNotifications,
-    _schedulerInterval,
-    _schedulerStartupTimer,
+    start,
     launchOpenSessionNotification,
     drainNotificationTasks,
     hasPendingNotificationTasks,
-  } = createDocumentNotifications({ options, site, db, now, subtractHours, logger, toKST });
+  } = createDocumentNotifications({ options, site, db, now, fetchEntries, logger, toKST });
 
   const { auditedLookup } = createDocumentPreflight({ dbRun, logger });
 
@@ -85,10 +86,6 @@ export function createDocumentsApp(options = {}) {
     setFileResponseHeaders,
     isInitialDownload,
   } = createDownloadService({ db, logger });
-
-  _schedulerInterval?.unref?.();
-
-  _schedulerStartupTimer?.unref?.();
 
   registerEntriesRoutes({ app, db, fetchEntries });
 
@@ -173,8 +170,7 @@ export function createDocumentsApp(options = {}) {
     drainNotificationTasks,
     drain: drainNotificationTasks,
     hasPendingNotificationTasks,
-    _schedulerInterval,
-    _schedulerStartupTimer,
-    timers: [_schedulerInterval, _schedulerStartupTimer].filter(Boolean),
+    start,
+    hasPendingTasks: hasPendingNotificationTasks,
   };
 }

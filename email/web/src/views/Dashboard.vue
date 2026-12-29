@@ -20,57 +20,9 @@
       </div>
     </div>
 
-    <!-- Email Log Card -->
-    <div class="card">
-      <div class="card-header">
-        <h3>전송 기록</h3>
-        <div class="card-header-actions">
-          <button class="btn btn-primary btn-sm" @click="showCompose = true">메일 전송</button>
-          <select v-model="logFilter" class="form-select" @change="fetchEmailLog(true)">
-            <option value="">전체 상태</option>
-            <option value="sent">성공</option>
-            <option value="error">오류</option>
-          </select>
-        </div>
-      </div>
-      <div class="card-body">
-        <div v-if="logLoading" class="loading-text">로딩 중...</div>
-        <div v-else class="table-wrapper">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th class="col-time">시간</th>
-                <th class="col-subject">제목</th>
-                <th class="col-shrink">수신자</th>
-                <th class="col-shrink">출처</th>
-                <th class="col-shrink">상태</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-if="emailLogs.length === 0">
-                <td colspan="5" class="empty-text">전송 기록이 없습니다.</td>
-              </tr>
-              <tr v-for="log in emailLogs" :key="log.id" class="row-clickable" @click="openLogDetail(log)">
-                <td class="col-time">{{ formatTime(log.sent_at) }}</td>
-                <td class="col-subject">{{ log.subject }}</td>
-                <td class="col-shrink">{{ recipientDisplay(log.recipient) }}</td>
-                <td class="col-shrink"><span class="badge badge-primary">{{ log.source }}</span></td>
-                <td class="col-shrink">
-                  <span class="badge" :class="log.status === 'sent' ? 'badge-success' : 'badge-danger'">
-                    {{ log.status === 'sent' ? '성공' : '오류' }}
-                  </span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <div v-if="!logLoading && logTotal > 0" class="pagination">
-          <button type="button" class="btn btn-ghost btn-sm" :disabled="logPage <= 1" @click="goLogPage(logPage - 1)">이전</button>
-          <span class="page-info">{{ logPage }} / {{ logTotalPages }} ({{ logTotal }}건)</span>
-          <button type="button" class="btn btn-ghost btn-sm" :disabled="logPage >= logTotalPages" @click="goLogPage(logPage + 1)">다음</button>
-        </div>
-      </div>
-    </div>
+    <EmailHistory ref="history" :recipient-display="recipientDisplay">
+      <button v-if="isAdmin" class="btn btn-primary btn-sm" @click="showCompose = true">메일 전송</button>
+    </EmailHistory>
 
     <!-- Config Cards -->
     <div v-if="isAdmin" class="config-row">
@@ -145,68 +97,17 @@
       </div>
     </div>
 
-    <!-- Log Detail Modal -->
-    <Teleport to="body">
-      <Transition name="modal">
-        <div v-if="selectedLog" class="modal-overlay" @click.self="selectedLog = null" @keydown.escape.window="selectedLog = null">
-          <div class="modal-box">
-            <div class="modal-header">
-              <span class="modal-title">전송 상세</span>
-              <button class="modal-close" @click="selectedLog = null">✕</button>
-            </div>
-            <div class="modal-body">
-              <div class="modal-row">
-                <span class="modal-label">시간</span>
-                <span class="modal-value">{{ formatTime(selectedLog.sent_at) }}</span>
-              </div>
-              <div class="modal-row">
-                <span class="modal-label">제목</span>
-                <span class="modal-value">{{ selectedLog.subject }}</span>
-              </div>
-              <div class="modal-row">
-                <span class="modal-label">수신자</span>
-                <span class="modal-value">{{ recipientDisplay(selectedLog.recipient) }}</span>
-              </div>
-              <div class="modal-row">
-                <span class="modal-label">출처</span>
-                <span class="modal-value"><span class="badge badge-primary">{{ selectedLog.source }}</span></span>
-              </div>
-              <div class="modal-row">
-                <span class="modal-label">상태</span>
-                <span class="modal-value">
-                  <span class="badge" :class="selectedLog.status === 'sent' ? 'badge-success' : 'badge-danger'">
-                    {{ selectedLog.status === 'sent' ? '성공' : '오류' }}
-                  </span>
-                </span>
-              </div>
-              <div v-if="selectedLog.message_id" class="modal-row">
-                <span class="modal-label">Message ID</span>
-                <span class="modal-value mono">{{ selectedLog.message_id }}</span>
-              </div>
-              <div v-if="selectedLog.error" class="modal-row">
-                <span class="modal-label">오류</span>
-                <span class="modal-value text-danger">{{ selectedLog.error }}</span>
-              </div>
-              <div v-if="selectedLog.html_content" class="modal-row modal-row-content">
-                <span class="modal-label">내용</span>
-                <iframe class="modal-value email-content-frame" :srcdoc="selectedLogSrcdoc" sandbox="" title="메일 내용"></iframe>
-              </div>
-            </div>
-          </div>
-        </div>
-      </Transition>
-    </Teleport>
-
     <!-- Compose Modal -->
     <Teleport to="body">
       <Transition name="modal">
-        <div v-if="showCompose" class="modal-overlay" @click.self="showCompose = false" @keydown.escape.window="showCompose = false">
+        <div v-if="showCompose && isAdmin" class="modal-overlay" @click.self="!sending && (showCompose = false)" @keydown.esc="!sending && (showCompose = false)">
           <div class="modal-box compose-modal">
             <div class="modal-header">
               <span class="modal-title">메일 전송</span>
-              <button class="modal-close" @click="showCompose = false">✕</button>
+              <button class="modal-close" :disabled="sending" @click="showCompose = false">✕</button>
             </div>
-            <div class="modal-body">
+            <fieldset class="modal-body compose-fields" :disabled="sending">
+              <p v-if="feedback" class="send-feedback" role="alert">{{ feedback }}</p>
               <div class="form-group">
                 <label class="form-label">제목</label>
                 <input type="text" class="form-input" v-model="compose.subject" placeholder="메일 제목" />
@@ -249,9 +150,9 @@
                 <label class="form-label">내용 (HTML)</label>
                 <textarea class="form-input compose-body" v-model="compose.htmlContent" placeholder="메일 내용을 입력하세요" rows="10"></textarea>
               </div>
-            </div>
+            </fieldset>
             <div class="modal-actions">
-              <button class="btn btn-ghost" @click="showCompose = false">취소</button>
+              <button class="btn btn-ghost" :disabled="sending" @click="showCompose = false">취소</button>
               <button class="btn btn-primary" @click="handleSend" :disabled="sending || !canSend">
                 {{ sending ? '전송 중...' : '전송' }}
               </button>
@@ -264,9 +165,12 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, watch } from "vue";
+import EmailHistory from "../components/EmailHistory.vue";
+import { ref, reactive, computed, onMounted, onScopeDispose, watch } from "vue";
+import { createLatestRequest } from "@shared/browser/latest-request.js";
+import { useEmailSend } from "../composables/useEmailSend.js";
 import { useNotification } from "@shared/browser/useNotification.js";
-import { fetchStats as apiFetchStats, fetchQuota as apiFetchQuota, fetchEmails, fetchEmail, sendEmail, fetchRecipients, fetchConfig as apiFetchConfig, updateConfig, testEmail as apiTestEmail, testSms as apiTestSms, resetConfig as apiResetConfig } from "../api.js";
+import { fetchStats as apiFetchStats, fetchQuota as apiFetchQuota, sendEmail, fetchRecipients, fetchConfig as apiFetchConfig, updateConfig, testEmail as apiTestEmail, testSms as apiTestSms, resetConfig as apiResetConfig } from "../api.js";
 import { isAdmin } from "@shared/browser/officialsStore.js";
 
 const { success, error: showError } = useNotification();
@@ -275,60 +179,24 @@ const { success, error: showError } = useNotification();
 const stats = ref({ sent: null, errors: null });
 const quota = ref({ remaining: null });
 
+const statsRequests = createLatestRequest();
+const configRequests = createLatestRequest();
+onScopeDispose(() => {
+  statsRequests.invalidate();
+  configRequests.invalidate();
+});
+
 async function loadStats() {
+  const current = statsRequests.begin();
   try {
     const [s, q] = await Promise.all([apiFetchStats(), apiFetchQuota()]);
+    if (!current()) return;
     stats.value = s;
     quota.value = q;
   } catch { /* stats are non-critical */ }
 }
 
-// ── Email Log ──
-const emailLogs = ref([]);
-const logLoading = ref(true);
-const logFilter = ref("");
-const logPage = ref(1);
-const logTotal = ref(0);
-const PAGE_SIZE = 10;
-const logTotalPages = computed(() => Math.max(1, Math.ceil(logTotal.value / PAGE_SIZE)));
-const selectedLog = ref(null);
-const EMAIL_PREVIEW_CSP = "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'";
-const selectedLogSrcdoc = computed(() => {
-  const html = selectedLog.value?.html_content;
-  if (!html) return "";
-  return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${EMAIL_PREVIEW_CSP}"><style>body{margin:12px;font:14px system-ui,sans-serif;color:#111;word-break:break-word;}</style>${html}`;
-});
-
-async function fetchEmailLog(reset) {
-  if (reset) logPage.value = 1;
-  logLoading.value = true;
-  try {
-    const params = { limit: PAGE_SIZE, offset: (logPage.value - 1) * PAGE_SIZE };
-    if (logFilter.value) params.status = logFilter.value;
-    const data = await fetchEmails(params);
-    emailLogs.value = data.rows;
-    logTotal.value = data.total;
-  } catch (e) {
-    showError(e.message);
-  } finally {
-    logLoading.value = false;
-  }
-}
-
-function goLogPage(p) {
-  logPage.value = p;
-  fetchEmailLog(false);
-}
-
-async function openLogDetail(log) {
-  selectedLog.value = log;
-  try {
-    selectedLog.value = await fetchEmail(log.id);
-  } catch (e) {
-    showError(e.message);
-  }
-}
-
+const history = ref(null);
 
 // ── Config ──
 const config = ref({});
@@ -346,7 +214,9 @@ const smsSaving = ref(false);
 
 async function loadConfig() {
   try {
-    config.value = await apiFetchConfig();
+    const current = configRequests.begin();
+    const result = await apiFetchConfig();
+    if (current()) config.value = result;
   } catch { /* non-critical */ }
 }
 
@@ -405,6 +275,7 @@ async function handleTestEmail() {
     showError(e.message);
   } finally {
     emailTesting.value = false;
+    loadStats();
   }
 }
 
@@ -442,26 +313,24 @@ async function handleResetConfig(group) {
   try {
     await apiResetConfig(group);
     success(`${label} 설정이 초기화되었습니다.`);
-    for (const k of Object.keys(configEdit)) configEdit[k] = "";
-    await loadConfig();
+    for (const k of Object.keys(configEdit)) {
+      if (k.startsWith("brevo_") === (group === "brevo")) configEdit[k] = "";
+    }
+    await Promise.all([loadConfig(), loadStats()]);
   } catch (e) {
     showError(e.message);
   }
 }
 
 // ── Compose ──
-const showCompose = ref(false);
-const sending = ref(false);
+const { showCompose, sending, feedback, compose, canSend, handleSend } = useEmailSend({
+  isAdmin, sendEmail, success, showError,
+  refresh: () => Promise.all([history.value?.reload(), loadStats()]),
+});
 const recipientLoading = ref(false);
 const recipients = ref([]);
 const roleFilter = ref("");
 const activeFilter = ref("active");
-
-const compose = reactive({
-  subject: "",
-  htmlContent: "",
-  recipients: new Set(),
-});
 
 const filteredRecipients = computed(() => {
   let list = recipients.value;
@@ -473,10 +342,6 @@ const filteredRecipients = computed(() => {
 
 const allFilteredSelected = computed(() => {
   return filteredRecipients.value.length > 0 && filteredRecipients.value.every((u) => compose.recipients.has(u.email));
-});
-
-const canSend = computed(() => {
-  return compose.subject.trim() && compose.htmlContent.trim() && compose.recipients.size > 0;
 });
 
 function toggleRecipient(email) {
@@ -496,58 +361,25 @@ function toggleAllRecipients() {
   compose.recipients = s;
 }
 
-async function handleSend() {
-  if (!confirm(`${compose.recipients.size}명에게 메일을 전송하시겠습니까?`)) return;
-  sending.value = true;
+async function loadRecipients() {
+  if (recipientLoading.value || recipients.value.length) return;
+  recipientLoading.value = true;
   try {
-    // Pre-send quota check
-    const q = await apiFetchQuota();
-    if (q.remaining !== null && q.remaining < compose.recipients.size) {
-      showError(`전송 가능한 메일 수(${q.remaining}건)가 수신자 수(${compose.recipients.size}명)보다 적습니다.`);
-      return;
-    }
-
-    await sendEmail({
-      subject: compose.subject,
-      htmlContent: compose.htmlContent,
-      recipients: [...compose.recipients],
-    });
-    success("메일이 전송되었습니다.");
-    showCompose.value = false;
-    compose.subject = "";
-    compose.htmlContent = "";
-    compose.recipients = new Set();
-    await Promise.all([fetchEmailLog(true), loadStats()]);
-  } catch (e) {
-    showError(e.message);
+    recipients.value = await fetchRecipients();
+  } catch {
+    if (showCompose.value) showError("수신자 목록을 불러올 수 없습니다.");
   } finally {
-    sending.value = false;
+    recipientLoading.value = false;
   }
 }
 
-watch(showCompose, async (open) => {
-  if (open && recipients.value.length === 0) {
-    recipientLoading.value = true;
-    try {
-      recipients.value = await fetchRecipients();
-    } catch (e) {
-      showError("수신자 목록을 불러올 수 없습니다.");
-    } finally {
-      recipientLoading.value = false;
-    }
-  }
+watch(showCompose, open => {
+  if (open) loadRecipients();
 });
 
 // ── Util ──
 const ROLE_BADGE = { admin: "badge-danger", official: "badge-primary", student: "badge-success" };
 function roleBadgeClass(role) { return ROLE_BADGE[role] || "badge-primary"; }
-
-function formatTime(ts) {
-  if (!ts) return "-";
-  const d = new Date(ts);
-  if (isNaN(d)) return ts;
-  return d.toLocaleString("ko-KR", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
-}
 
 function recipientDisplay(email) {
   const user = recipients.value.find((u) => u.email === email);
@@ -555,14 +387,14 @@ function recipientDisplay(email) {
 }
 
 // ── Init ──
-onMounted(async () => {
+onMounted(() => {
   loadStats();
-  fetchEmailLog(false);
-  try { recipients.value = await fetchRecipients(); } catch { /* non-critical */ }
+  loadRecipients();
   if (isAdmin.value) loadConfig();
 });
 </script>
 
+<style scoped src="../styles/modal.css"></style>
 <style scoped>
 /* Stats */
 .stats-row {
@@ -602,86 +434,6 @@ onMounted(async () => {
 
 .stat-danger {
   color: var(--accent-danger);
-}
-
-/* Card header */
-.card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-}
-
-.card-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-/* Table */
-.table-wrapper {
-  overflow-x: auto;
-}
-
-.data-table {
-  min-width: 640px;
-}
-
-.col-time {
-  width: 1%;
-  white-space: nowrap;
-}
-
-.col-subject {
-  white-space: nowrap;
-}
-
-.col-shrink {
-  width: 1%;
-  white-space: nowrap;
-}
-
-.text-center {
-  text-align: center;
-}
-
-.text-danger {
-  color: var(--accent-danger);
-}
-
-.row-clickable {
-  cursor: pointer;
-}
-
-.row-clickable:hover {
-  background: var(--bg-hover);
-}
-
-.empty-text {
-  text-align: center;
-  color: var(--text-tertiary);
-  padding: 2rem;
-}
-
-.loading-text {
-  text-align: center;
-  color: var(--text-secondary);
-  padding: 2rem;
-}
-
-/* Pagination */
-.pagination {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.75rem;
-  padding: 1rem 0 0;
-}
-
-.page-info {
-  font-size: 0.8125rem;
-  color: var(--text-secondary);
 }
 
 /* Toggle Switch */
@@ -803,11 +555,6 @@ onMounted(async () => {
   font-size: 0.8125rem;
 }
 
-.card-header-actions .form-select {
-  padding: 0.375rem 0.625rem;
-  font-size: 0.8125rem;
-}
-
 .recipient-count {
   font-size: 0.8125rem;
   color: var(--text-secondary);
@@ -862,6 +609,16 @@ onMounted(async () => {
   text-overflow: ellipsis;
 }
 
+.compose-fields {
+  border: 0;
+  min-width: 0;
+  margin: 0;
+}
+.send-feedback {
+  color: var(--accent-warning);
+  margin: 0 0 1rem;
+}
+
 .compose-body {
   min-height: 200px;
   resize: vertical;
@@ -877,137 +634,10 @@ onMounted(async () => {
   border-top: 1px solid var(--border-color);
 }
 
-/* Modal */
-.modal-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.5);
-  backdrop-filter: blur(2px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 1000;
-  padding: 1rem;
-}
-
-.modal-box {
-  background: var(--bg-card);
-  border-radius: 12px;
-  box-shadow: var(--shadow-card);
-  width: 100%;
-  max-width: 520px;
-  max-height: 90vh;
-  overflow-y: auto;
-}
-
-.modal-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 1rem 1.25rem;
-  border-bottom: 1px solid var(--border-color);
-}
-
-.modal-title {
-  font-weight: 600;
-}
-
-.modal-close {
-  background: none;
-  border: none;
-  font-size: 1.25rem;
-  cursor: pointer;
-  color: var(--text-secondary);
-  padding: 0.25rem;
-  line-height: 1;
-}
-
-.modal-close:hover {
-  color: var(--text-primary);
-}
-
-.modal-body {
-  padding: 1.25rem;
-}
-
-.modal-row {
-  display: flex;
-  gap: 0.75rem;
-  padding: 0.375rem 0;
-  font-size: 0.875rem;
-}
-
-.modal-label {
-  flex-shrink: 0;
-  width: 80px;
-  color: var(--text-secondary);
-  font-weight: 500;
-}
-
-.modal-value {
-  word-break: break-all;
-}
-
-.modal-row-content {
-  flex-direction: column;
-  gap: 0.5rem;
-}
-
-.modal-row-content .modal-label {
-  width: auto;
-}
-
-.email-content-frame {
-  width: 100%;
-  min-height: 300px;
-  max-height: 300px;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  background: var(--bg-primary);
-}
-
-.mono {
-  font-family: "JetBrains Mono", monospace;
-  font-size: 0.8125rem;
-}
-
-.modal-enter-active,
-.modal-leave-active {
-  transition: opacity 0.15s ease;
-}
-
-.modal-enter-active .modal-box,
-.modal-leave-active .modal-box {
-  transition: transform 0.15s ease;
-}
-
-.modal-enter-from,
-.modal-leave-to {
-  opacity: 0;
-}
-
-.modal-enter-from .modal-box,
-.modal-leave-to .modal-box {
-  transform: translateY(10px);
-}
-
 /* Responsive */
 @media (max-width: 768px) {
   .config-row {
     grid-template-columns: 1fr;
-  }
-
-  .card-header {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-
-  .card-header-actions {
-    width: 100%;
-  }
-
-  .card-header-actions .btn {
-    flex: 1;
   }
 
   .compose-modal {

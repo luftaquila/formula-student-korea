@@ -144,6 +144,8 @@ Competition years use `Asia/Seoul`. Reads accept any valid year; Team, vehicle-t
 Inspection, and Documents writes accept the current or next year. Other Competition
 writes accept only the current year; violations return `409 YEAR_READ_ONLY`.
 Documents sends scheduled notifications only for sessions of those two years.
+It rechecks the schedule before completing an empty recipient list and reads
+the current session and deadline before sending to each recipient.
 There is no draft/finalize state, roster version, snapshot, or soft-delete inference.
 
 Teams are created individually or imported once into an empty current or next year. A full import is not a replacement operation. Teams are never deleted through the service; setting `active: false` preserves history and clears only transient Queue/Registration/Traffic state. A team can be edited later without changing its stable ID. Vehicle types are year-scoped and may be created, edited, or deleted in the current or next year.

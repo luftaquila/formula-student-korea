@@ -556,12 +556,27 @@ Config keys: `email_enabled`, `brevo_api_key`, `brevo_sender_name`, `brevo_sende
 
 | Method | Path | Role | Request | Response | Description |
 |--------|------|------|---------|----------|-------------|
-| POST | `/api/send` | admin | `{ subject, htmlContent, recipients: ["email@..."] }` | `{ success: true, messageId }` | 이메일 전송 (Brevo POST /v3/smtp/email). 전송 전 quota 확인 — 부족 시 400 |
+| POST | `/api/send` | admin | `{ subject, htmlContent, recipients: ["email@..."] }` | `{ success, messageId, successCount, failedCount, failedRecipients, uncertainRecipients }` | Send through Brevo. At least one accepted recipient returns 200, including partial failures |
 | GET | `/api/recipients` | admin | — | `[{ email, name, role, realname, active }]` | 수신자 목록 (auth 서비스에서 사용자 프록시) |
 
-- `email_enabled`가 `FALSE`이면 전송 거부 (503)
-- Quota 부족 시 응답: `400 "전송 가능한 메일 수(N건)가 수신자 수(M명)보다 적습니다."`
-- 전송 성공/실패 모두 email_log 테이블과 시스템 로그에 동시 기록
+- `email_enabled=FALSE` or an unverifiable send limit returns 503 before delivery.
+  Insufficient credits return 400. A process shares one lookup per active key
+  and reserves credits before sending. The 60-second cache cannot account for
+  external senders. Test messages use the same transport and budget.
+- `successCount` counts provider acknowledgements with a message ID.
+  `failedCount` includes both explicit rejections (`failedRecipients`) and
+  unconfirmed outcomes (`uncertainRecipients`). The manual composer reselects
+  only explicit rejections.
+  Total failure keeps its 400 or 500 status. History retains one row per
+  attempted recipient except for test sends.
+- Internal sends use the same report. The caller allows 5 seconds for quota,
+  10 seconds per wave of up to five recipients, and 5 seconds for overhead.
+- Documents reuses one `deliveryId` per scheduled notice and sends one recipient
+  per request. Email stores confirmed message IDs by source, delivery ID and
+  address. A replay returns the stored success. A concurrent request in the
+  same process returns `409 EMAIL_DELIVERY_UNKNOWN`. Unconfirmed outcomes remain
+  eligible for the scheduler's five-attempt limit with the same Brevo
+  `idempotencyKey`. A duplicate response without a message ID remains unconfirmed.
 
 ### Test
 
@@ -574,7 +589,7 @@ Config keys: `email_enabled`, `brevo_api_key`, `brevo_sender_name`, `brevo_sende
 
 | Method | Path | Role | Request | Response | Description |
 |--------|------|------|---------|----------|-------------|
-| POST | `/api/internal/send` | internal | `{ subject, htmlContent, recipients: [...], source }` | `{ success: true, messageId }` | 다른 서비스용 이메일 전송 API. `source`로 호출 서비스 식별 (e.g., "auth"). 내부 호출은 성공 시 `email.send` info 로그를 남기지 않음 (호출자가 집계 로그를 남기는 전제, email_log 테이블에는 수신자별 행이 그대로 기록). 부분 실패(`email.send_partial`)·전부 실패(`email.send` warn)는 그대로 기록. |
+| POST | `/api/internal/send` | internal | `{ subject, htmlContent, recipients, source, deliveryId? }` | Same as `/api/send` | The caller logs aggregate success. Email records per-recipient history and logs partial and total failures |
 | GET | `/api/internal/sms-config` | internal | — | `{ naver_cloud_access_key, naver_cloud_secret_key, naver_cloud_sms_service_id, phone_number_sms_sender }` | SMS configuration for the Competition Queue and Registration modules (unmasked) |
 
 ---

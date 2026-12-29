@@ -413,6 +413,10 @@ export const SUPPORT_DATABASE_CONTRACTS = Object.freeze({
         column("key", "TEXT", 0, 1),
         column("value", "TEXT", 1, 0, "''"),
       ]),
+      email_delivery: Object.freeze([
+        column("delivery_key", "TEXT", 1, 1),
+        column("message_id", "TEXT"),
+      ]),
       email_log: Object.freeze([
         column("id", "INTEGER", 0, 1),
         column("subject", "TEXT", 1),
@@ -523,6 +527,12 @@ export function assertSupportDatabaseSchema(db, service) {
   for (const [table, columns] of Object.entries(contract.tables)) {
     if (table === "course_publication" && publicationForm !== "table") continue;
     const object = db.prepare("SELECT type, sql FROM sqlite_master WHERE name = ?").get(table);
+    if (table === "email_delivery") {
+      // The immediately preceding Email schema has neither marker nor receipts.
+      const migrated = db.prepare("SELECT 1 FROM schema_migrations WHERE name = 'email.delivery_receipts.v1'").get();
+      if (!migrated && !object) continue;
+      if (!migrated) incompatible.push("email_delivery<migration:missing>");
+    }
     if (object?.type !== "table") {
       incompatible.push(`${table}<table:missing>`);
       continue;

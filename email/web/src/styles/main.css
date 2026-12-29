@@ -1,2 +1,30 @@
 @import "@shared/browser/styles/base.css";
 @import "@shared/browser/styles/layout.css";
+
+/* Card header */
+.dashboard .card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.empty-text {
+  text-align: center;
+  color: var(--text-tertiary);
+  padding: 2rem;
+}
+
+.loading-text {
+  text-align: center;
+  color: var(--text-secondary);
+  padding: 2rem;
+}
+
+@media (max-width: 768px) {
+  .dashboard .card-header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

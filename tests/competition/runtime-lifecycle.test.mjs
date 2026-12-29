@@ -5,11 +5,15 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createCompetitionApp } from "../../competition/index.mjs";
 import { currentCompetitionYear } from "../../shared/common/competition-year.mjs";
-import { createClient, makeAuthCookie, setupTestEnv, startServer, stopServer, TRUST_JWT } from "../helpers/test-utils.mjs";
+import { createClient, makeAuthCookie, setupTestEnv, startServer, stopServer, testSite, TRUST_JWT } from "../helpers/test-utils.mjs";
 
 setupTestEnv();
 const year = currentCompetitionYear();
 const cookie = makeAuthCookie({ email: "admin@example.com", name: "Admin", role: "admin" });
+const smsConfig = {
+  naver_cloud_access_key: "access", naver_cloud_secret_key: "secret",
+  naver_cloud_sms_service_id: "service", phone_number_sms_sender: "01000000000",
+};
 
 function runtime(t, options) {
   const root = mkdtempSync(join(tmpdir(), "fsk-runtime-"));
@@ -24,6 +28,44 @@ function runtime(t, options) {
   });
   return created;
 }
+
+test("Competition installs one schema, starts enabled jobs once, and leaves no idle stream timers", async t => {
+  const intervals = new Set();
+  const scheduled = [];
+  const set = global.setInterval;
+  const clear = global.clearInterval;
+  t.mock.method(global, "setInterval", (fn, ms, ...args) => {
+    const timer = set(fn, ms, ...args);
+    scheduled.push(ms);
+    intervals.add(timer);
+    return timer;
+  });
+  for (const name of ["clearInterval", "clearTimeout"]) t.mock.method(global, name, timer => {
+    intervals.delete(timer);
+    clear(timer);
+  });
+  let schema;
+  for (const [features, expected] of [["entry", []], ["entry,email,registration", [300000]], [null, [1000, 5000, 5000, 60000, 60000, 60000, 300000]]]) {
+    scheduled.length = 0;
+    let requests = 0;
+    const app = runtime(t, {
+      enableNotificationScheduler: true,
+      site: testSite(features ? { FEATURES: features } : {}),
+      fetchImpl: async () => { requests++; return { status: 200, json: async () => smsConfig }; },
+    });
+    const sql = app.db.prepare("SELECT name,sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type,name").all();
+    schema ??= sql;
+    assert.deepEqual(sql, schema);
+    assert.equal(requests, 0);
+    assert.deepEqual(scheduled, []);
+    await Promise.all([app.start(), app.start()]);
+    assert.deepEqual(scheduled.sort((a,b) => a-b), expected);
+    assert.equal(requests, expected.length ? 1 : 0);
+    await app.close();
+    await app.close();
+    assert.equal(intervals.size, 0);
+  }
+});
 
 test("a failing subscriber never suppresses a later team notification or the committed response", async t => {
   const app = runtime(t);

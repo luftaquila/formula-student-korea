@@ -107,6 +107,14 @@ export function initializeSchema({ db, CONFIG_KEYS }) {
 
   db.exec(`CREATE INDEX IF NOT EXISTS idx_el_status_sent_at ON email_log(status, sent_at)`);
 
+  // Confirmed scheduled sends must outlive the rolling email history.
+  runMigrationOnce(db, "email.delivery_receipts.v1", () => {
+    db.exec(`CREATE TABLE email_delivery (
+      delivery_key TEXT PRIMARY KEY NOT NULL,
+      message_id TEXT
+    )`);
+  });
+
   // Seed config keys
   const insertConfig = db.prepare("INSERT OR IGNORE INTO config (key, value) VALUES (?, '')");
 
