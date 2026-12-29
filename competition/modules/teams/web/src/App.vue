@@ -5,9 +5,13 @@ import EntryForm from "./components/EntryForm.vue";
 import FileManager from "./components/FileManager.vue";
 import VehicleTypeManager from "./components/VehicleTypeManager.vue";
 import NavMenu from "@shared/browser/NavMenu.vue";
-import { siteTitle } from "@shared/browser/site.js";
+import { teamMatches, teamRows } from "@shared/browser/team-table.js";
+import { useYearScope } from "@shared/browser/useYearScope.js";
+import { createLatestRequest } from "@shared/browser/latest-request.js";
+import { categoryChanges } from "@shared/common/inspection-category.js";
+import { siteTitle, hasFeature } from "@shared/browser/site.js";
 import SonnerToaster from "@shared/browser/SonnerToaster.vue";
-import { fetchYears, fetchEntries, addEntry, updateEntry, setEntryActive, uploadEntries, fetchVehicleTypes, addVehicleType, updateVehicleType, deleteVehicleType } from "./api";
+import { fetchInspectionCategories, fetchYears, fetchEntries, addEntry, updateEntry, setEntryActive, uploadEntries, fetchVehicleTypes, addVehicleType, updateVehicleType, deleteVehicleType } from "./api";
 import { useNotification } from "@shared/browser/useNotification.js";
 import { competitionTeamWriteYears } from "@shared/common/competition-year.mjs";
 import { usePersistentTypeFilters } from "@shared/browser/usePersistentTypeFilters.js";
@@ -19,6 +23,10 @@ const addingEntry = ref(false);
 const searchQuery = ref("");
 const teamWriteYears = competitionTeamWriteYears();
 const selectedYear = ref(teamWriteYears[0]);
+const captureYear = useYearScope(selectedYear);
+const entriesRequest = createLatestRequest();
+const typesRequest = createLatestRequest();
+const renameRequest = createLatestRequest();
 const availableYears = ref([...teamWriteYears].sort((a, b) => b - a));
 const vehicleTypes = ref([]);
 const loadedEntriesYear = ref(null);
@@ -31,8 +39,7 @@ const rosterEditorDisabled = computed(() => rosterReadOnly.value || !rosterDataR
 const refreshNotice = " 열려 있는 Queue·Inspection·Traffic 화면을 새로고침하세요.";
 
 const errorMessage = (e) => e?.data?.message || e?.message || "요청을 처리할 수 없습니다.";
-const entriesArray = computed(() => Object.entries(entries.value)
-  .map(([num, data]) => ({ num: Number(num), ...data })).sort((a, b) => a.num - b.num));
+const entriesArray = computed(() => teamRows(entries.value).sort((a, b) => a.num - b.num));
 const availableTypes = computed(() => [...new Set([
   ...vehicleTypes.value.map((type) => type.name),
   ...entriesArray.value.map((entry) => entry.type),
@@ -43,10 +50,9 @@ const filteredEntries = computed(() => {
     (entry) => !entry.type || typeFilters.value[entry.type] !== false,
   );
   if (!searchQuery.value.trim()) return typeFiltered;
+  const matchesTeam = teamMatches(searchQuery.value);
   const query = searchQuery.value.toLowerCase();
-  return typeFiltered.filter((entry) => entry.num.toString().includes(query)
-    || entry.univ.toLowerCase().includes(query) || entry.team.toLowerCase().includes(query)
-    || entry.type?.toLowerCase().includes(query));
+  return typeFiltered.filter(entry => matchesTeam(entry) || entry.type?.toLowerCase().includes(query));
 });
 const totalCount = computed(() => entriesArray.value.length);
 const activeCount = computed(() => entriesArray.value.filter((entry) => entry.active !== false).length);
@@ -72,96 +78,162 @@ async function loadYears() {
   } catch (e) { error(errorMessage(e)); }
 }
 async function loadEntries() {
-  const year = selectedYear.value;
+  const scope = captureYear();
+  const year = scope.year;
+  const pending = entriesRequest.begin();
+  const current = () => scope.current() && pending();
   loadedEntriesYear.value = null;
   entries.value = {};
   loading.value = true;
   try {
     const loaded = await fetchEntries(year);
-    if (selectedYear.value === year) {
+    if (current()) {
       entries.value = loaded;
       loadedEntriesYear.value = year;
     }
   }
-  catch (e) { if (selectedYear.value === year) error(errorMessage(e)); }
-  finally { if (selectedYear.value === year) loading.value = false; }
+  catch (e) { if (current()) error(errorMessage(e)); }
+  finally { if (current()) loading.value = false; }
 }
 async function loadVehicleTypes() {
-  const year = selectedYear.value;
+  const scope = captureYear();
+  const year = scope.year;
+  const pending = typesRequest.begin();
+  const current = () => scope.current() && pending();
   loadedVehicleTypesYear.value = null;
   vehicleTypes.value = [];
   try {
     const loaded = await fetchVehicleTypes(year);
-    if (selectedYear.value === year) {
+    if (current()) {
       vehicleTypes.value = loaded;
       loadedVehicleTypesYear.value = year;
     }
   }
-  catch (e) { if (selectedYear.value === year) error(errorMessage(e)); }
+  catch (e) { if (current()) error(errorMessage(e)); }
 }
 async function handleAdd(entry) {
   if (rosterEditorDisabled.value) return;
+  const scope = captureYear();
   addingEntry.value = true;
-  const type = vehicleTypes.value.find((candidate) => candidate.name === entry.type);
-  try { await addEntry({ ...entry, vehicleTypeId: type?.id ?? null }, selectedYear.value); success(`${entry.num}번 엔트리를 추가했습니다.${refreshNotice}`); await loadEntries(); }
-  catch (e) { error(errorMessage(e)); }
-  finally { addingEntry.value = false; }
+  const type = vehicleTypes.value.find(candidate => candidate.name === entry.type);
+  try {
+    await addEntry({ ...entry, vehicleTypeId: type?.id ?? null }, scope.year);
+    if (!scope.current()) return;
+    success(`${entry.num}번 엔트리를 추가했습니다.${refreshNotice}`);
+    await loadEntries();
+  } catch (e) {
+    if (scope.current()) error(errorMessage(e));
+  } finally {
+    if (scope.current()) addingEntry.value = false;
+  }
 }
-async function handleUpdate(entry) {
+async function handleUpdate(change) {
   if (rosterEditorDisabled.value) return;
-  const type = vehicleTypes.value.find((candidate) => candidate.name === entry.type);
-  try { await updateEntry({ ...entry, vehicleTypeId: type?.id ?? null }); success(`${entry.num}번 엔트리를 수정했습니다.${refreshNotice}`); await loadEntries(); }
-  catch (e) { error(errorMessage(e)); }
+  const scope = captureYear();
+  try {
+    const saved = await updateEntry(change);
+    if (!scope.current()) return;
+    success(`${saved.number}번 엔트리를 수정했습니다.${refreshNotice}`);
+    await loadEntries();
+  } catch (e) {
+    if (!scope.current()) return;
+    error(errorMessage(e));
+    if (e.status === 409 || e.status === 404) await Promise.all([loadEntries(), loadVehicleTypes()]);
+  }
 }
 async function handleActive(entry) {
   if (rosterEditorDisabled.value) return;
   if (!entry.active && !window.confirm(
     "이 팀을 비활성화하면 진행 중인 대기열·검차·측정 상태가 정리됩니다. 계속하시겠습니까?",
   )) return;
+  const scope = captureYear();
   activeUpdating.value = new Set(activeUpdating.value).add(entry.num);
   try {
     await setEntryActive(entry.id, entry.active);
+    if (!scope.current()) return;
     success(`${entry.num}번 엔트리를 ${entry.active ? "활성화" : "비활성화"}했습니다.${refreshNotice}`);
     const current = entries.value[entry.num];
-    if (current) {
+    if (current?.id === entry.id) {
       entries.value = { ...entries.value, [entry.num]: { ...current, active: entry.active } };
     }
-  } catch (e) { error(errorMessage(e)); }
-  finally { const next = new Set(activeUpdating.value); next.delete(entry.num); activeUpdating.value = next; }
+  } catch (e) {
+    if (scope.current()) error(errorMessage(e));
+  } finally {
+    if (scope.current()) {
+      const next = new Set(activeUpdating.value);
+      next.delete(entry.num);
+      activeUpdating.value = next;
+    }
+  }
 }
-async function handleUpload(data) {
-  if (rosterEditorDisabled.value) return false;
+
+async function handleUpload(data, scope) {
+  if (scope.year !== selectedYear.value || !scope.current() || rosterEditorDisabled.value || totalCount.value !== 0) return false;
   try {
-    await uploadEntries(data, selectedYear.value);
+    await uploadEntries(data, scope.year);
+    if (!scope.current()) return false;
     success(`엔트리 목록을 업로드했습니다.${refreshNotice}`);
     await loadEntries();
     return true;
   } catch (e) {
-    error(errorMessage(e));
+    if (scope.current()) error(errorMessage(e));
     return false;
   }
 }
 async function handleAddType({ name, color }) {
   if (rosterEditorDisabled.value) return;
-  try { await addVehicleType(name, color, selectedYear.value); success(`차량 유형 '${name}'을(를) 추가했습니다.`); await loadVehicleTypes(); }
-  catch (e) { error(errorMessage(e)); }
+  const scope = captureYear();
+  try {
+    await addVehicleType(name, color, scope.year);
+    if (!scope.current()) return;
+    success(`차량 유형 '${name}'을(를) 추가했습니다.`);
+    await loadVehicleTypes();
+  } catch (e) {
+    if (scope.current()) error(errorMessage(e));
+  }
 }
 async function handleUpdateType({ id, ...data }) {
   if (rosterEditorDisabled.value) return;
+  const scope = captureYear();
+  const original = vehicleTypes.value.find(type => type.id === id);
+  if (!original) return;
   try {
-    await updateVehicleType(id, data, selectedYear.value);
+    if (data.name && data.name !== original.name && hasFeature("inspection")) {
+      const current = renameRequest.begin();
+      const categories = await fetchInspectionCategories(scope.year);
+      if (!current() || !scope.current() || rosterEditorDisabled.value) return;
+      const { included, excluded } = categoryChanges(categories, original.name, data.name);
+      if ((included.length || excluded.length) && !window.confirm([
+        `${scope.year}년 차량 유형을 ‘${original.name}’에서 ‘${data.name}’(으)로 변경합니다.`,
+        "검차표의 제외 이름은 유지됩니다.",
+        included.length && `검차 대상에 추가되는 항목: ${included.join(", ")}`,
+        excluded.length && `검차 대상에서 빠지는 항목: ${excluded.join(", ")}`,
+        "계속하시겠습니까?",
+      ].filter(Boolean).join("\n"))) return;
+    }
+    await updateVehicleType(id, data);
+    if (!scope.current()) return;
     success(`차량 유형을 수정했습니다.${refreshNotice}`);
     await Promise.all([loadVehicleTypes(), loadEntries()]);
+  } catch (e) {
+    if (scope.current()) error(errorMessage(e));
   }
-  catch (e) { error(errorMessage(e)); }
 }
 async function handleDeleteType(id) {
   if (rosterEditorDisabled.value) return;
-  try { await deleteVehicleType(id, selectedYear.value); success("차량 유형을 삭제했습니다."); await Promise.all([loadVehicleTypes(), loadEntries()]); }
-  catch (e) { error(errorMessage(e)); }
+  const scope = captureYear();
+  try {
+    await deleteVehicleType(id);
+    if (!scope.current()) return;
+    success("차량 유형을 삭제했습니다.");
+    await Promise.all([loadVehicleTypes(), loadEntries()]);
+  } catch (e) {
+    if (scope.current()) error(errorMessage(e));
+  }
 }
 
 watch(selectedYear, () => {
+  addingEntry.value = false;
   activeUpdating.value = new Set();
   loadEntries();
   loadVehicleTypes();
@@ -186,7 +258,7 @@ onMounted(async () => { await loadYears(); await Promise.all([loadEntries(), loa
 
     <main class="main-content">
       <aside class="sidebar">
-        <fieldset class="roster-editor" :disabled="rosterEditorDisabled">
+        <fieldset :key="selectedYear" class="roster-editor" :disabled="rosterEditorDisabled">
           <EntryForm :vehicle-types="vehicleTypes" :loading="addingEntry" @submit="handleAdd" />
           <FileManager
             :year="selectedYear"

@@ -36,11 +36,14 @@ export async function addEntry({ num, univ, team, vehicleTypeId }, year) {
   });
 }
 
-export async function updateEntry({ id, num, univ, team, vehicleTypeId }) {
-  await request(`/teams/${id}`, {
-    method: "PATCH",
-    body: JSON.stringify({ number: num, university: univ, name: team, vehicleTypeId }),
-  });
+export async function updateEntry({ id, patch }) {
+  const res = await request(`/teams/${id}`, { method: "PATCH", body: JSON.stringify(patch) });
+  return res.json();
+}
+
+export async function fetchInspectionCategories(year) {
+  const res = await request(`/inspection/sheet/summary${yearParam(year)}`);
+  return (await res.json()).categories;
 }
 
 export async function uploadEntries(data, year) {

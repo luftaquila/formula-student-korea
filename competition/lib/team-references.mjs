@@ -1,3 +1,36 @@
+// Bindings with a materialized team number. History logs can contain entries
+// predating the roster. Record, booth, registration and radio state have
+// different identity rules and retain their own binding and validation SQL.
+function binding(table, numberColumn, { yearSource = "year", strict = true, transient = false } = {}) {
+  return Object.freeze({ table, numberColumn, yearSource, strict, transient });
+}
+
+export const TEAM_NUMBER_REFERENCES = Object.freeze([
+  binding("current_inspection", "num", { transient: true }),
+  binding("inspection_queue", "num", { transient: true }),
+  binding("inspection_history", "num"),
+  binding("team_priority", "num", { transient: true }),
+  binding("cancel_penalty", "num", { transient: true }),
+  binding("booth_log", "num", { strict: false }),
+  binding("queue_log", "num", { strict: false }),
+  binding("sheet_answer", "team_num"),
+  binding("sheet_category_result", "team_num"),
+  binding("sheet_inspector", "team_num"),
+  binding("score_manual", "team_num"),
+  binding("score_endurance", "team_num"),
+  binding("student_team", "team_num"),
+  binding("session_team", "team_num", { yearSource: "session" }),
+  binding("submission", "team_num", { yearSource: "session" }),
+]);
+
+// Freeze the write plan only after the last factory has installed its schema.
+// Partial, independently assembled stores can still discover late-created tables.
+const installed = new WeakMap();
+
+function projectionColumns(db, table) {
+  return installed.get(db)?.get(table) ?? columns(db, table);
+}
+
 function tableExists(db, table) {
   return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table);
 }
@@ -7,8 +40,7 @@ function columns(db, table) {
 }
 
 function updateByTeamId(db, table, assignments, teamId) {
-  if (!tableExists(db, table)) return 0;
-  const available = columns(db, table);
+  const available = projectionColumns(db, table);
   if (!available.has("team_id")) return 0;
   const selected = Object.entries(assignments).filter(([column]) => available.has(column));
   if (!selected.length) return 0;
@@ -17,35 +49,42 @@ function updateByTeamId(db, table, assignments, teamId) {
     .run(...selected.map(([, value]) => value), teamId).changes;
 }
 
+export function updateVehicleTypeProjections(db, before, after) {
+  if (before.name === after.name || !projectionColumns(db, "wireless_session").has("team_id")) return {};
+  const { changes } = db.prepare(`
+    UPDATE wireless_session
+    SET team_json = json_set(team_json, '$.type', ?), updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+    WHERE team_id IN (SELECT id FROM competition_team WHERE vehicle_type_id = ?)
+  `).run(after.name, after.id);
+  return changes ? { wireless_session: changes } : {};
+}
+
 export function updateCanonicalTeamProjections(db, before, after) {
   const changes = {};
-  for (const [table, numberColumn] of [
-    ["current_inspection", "num"], ["inspection_queue", "num"],
-    ["inspection_history", "num"], ["team_priority", "num"],
-    ["cancel_penalty", "num"], ["booth_log", "num"], ["queue_log", "num"],
-    ["sheet_answer", "team_num"], ["sheet_category_result", "team_num"],
-    ["sheet_inspector", "team_num"], ["score_manual", "team_num"],
-    ["score_endurance", "team_num"], ["student_team", "team_num"],
-    ["session_team", "team_num"], ["submission", "team_num"],
-  ]) {
-    const count = updateByTeamId(db, table, { [numberColumn]: after.number }, after.id);
-    if (count) changes[table] = count;
+  const renumbered = before.number !== after.number;
+  const displayChanged = before.university !== after.university || before.name !== after.name;
+  if (renumbered) {
+    for (const { table, numberColumn } of TEAM_NUMBER_REFERENCES) {
+      const count = updateByTeamId(db, table, { [numberColumn]: after.number }, after.id);
+      if (count) changes[table] = count;
+    }
+    if (projectionColumns(db, "booth").has("occupied_team_id")) {
+      const count = db.prepare("UPDATE booth SET occupied_by = ? WHERE occupied_team_id = ?")
+        .run(after.number, after.id).changes;
+      if (count) changes.booth = count;
+    }
   }
 
-  const recordCount = updateByTeamId(db, "record", {
-    num: after.number,
-    univ: after.university,
-    team: after.name,
-  }, after.id);
-  if (recordCount) changes.record = recordCount;
-
-  if (tableExists(db, "booth") && columns(db, "booth").has("occupied_team_id")) {
-    const count = db.prepare("UPDATE booth SET occupied_by = ? WHERE occupied_team_id = ?")
-      .run(after.number, after.id).changes;
-    if (count) changes.booth = count;
+  if (renumbered || displayChanged) {
+    const recordCount = updateByTeamId(db, "record", {
+      ...(renumbered ? { num: after.number } : {}),
+      ...(displayChanged ? { univ: after.university, team: after.name } : {}),
+    }, after.id);
+    if (recordCount) changes.record = recordCount;
   }
 
-  if (tableExists(db, "wireless_session") && columns(db, "wireless_session").has("team_id")) {
+  if ((renumbered || displayChanged || before.vehicleType !== after.vehicleType) &&
+      projectionColumns(db, "wireless_session").has("team_id")) {
     const rows = db.prepare("SELECT event_type, team_json FROM wireless_session WHERE team_id = ?").all(after.id);
     const update = db.prepare(`
       UPDATE wireless_session
@@ -93,8 +132,9 @@ export function clearCanonicalTeamTransientState(db, team) {
     `).run(team.id).changes;
     if (count) changes.registration_queue = count;
   }
-  for (const table of ["inspection_queue", "current_inspection", "team_priority", "cancel_penalty"]) {
-    const count = deleteTransientRows(db, table, team, "num");
+  for (const { table, numberColumn, transient } of TEAM_NUMBER_REFERENCES) {
+    if (!transient) continue;
+    const count = deleteTransientRows(db, table, team, numberColumn);
     if (count) changes[table] = count;
   }
   if (tableExists(db, "booth") && columns(db, "booth").has("occupied_team_id")) {
@@ -212,23 +252,11 @@ function installDocumentBinding(db, table) {
 }
 
 export function installCanonicalTeamReferences(db) {
-  for (const [table, numberColumn, strict = true] of [
-    ["current_inspection", "num"],
-    ["inspection_queue", "num"],
-    ["inspection_history", "num"],
-    ["team_priority", "num"],
-    ["cancel_penalty", "num"],
-    ["booth_log", "num", false],
-    ["queue_log", "num", false],
-    ["sheet_answer", "team_num"],
-    ["sheet_category_result", "team_num"],
-    ["sheet_inspector", "team_num"],
-    ["score_manual", "team_num"],
-    ["score_endurance", "team_num"],
-    ["student_team", "team_num"],
-  ]) installYearNumberBinding(db, table, numberColumn, { strict });
-
-  for (const table of ["session_team", "submission"]) installDocumentBinding(db, table);
+  installed.delete(db);
+  for (const { table, numberColumn, yearSource, strict } of TEAM_NUMBER_REFERENCES) {
+    if (yearSource === "session") installDocumentBinding(db, table);
+    else installYearNumberBinding(db, table, numberColumn, { strict });
+  }
 
   if (addTeamId(db, "record")) {
     db.exec(`
@@ -376,6 +404,8 @@ export function installCanonicalTeamReferences(db) {
       END;
     `);
   }
+  const names = [...TEAM_NUMBER_REFERENCES.map(ref => ref.table), "booth", "record", "wireless_session"];
+  installed.set(db, new Map(names.map(table => [table, columns(db, table)])));
 }
 
 export function assertCanonicalTeamReferences(db) {
@@ -399,32 +429,17 @@ export function assertCanonicalTeamReferences(db) {
     `).get().count;
     if (count) violations.push({ table: "registration_queue", count });
   }
-  const yearNumberTables = [
-    ["current_inspection", "num"], ["inspection_queue", "num"],
-    ["inspection_history", "num"], ["team_priority", "num"], ["cancel_penalty", "num"],
-    ["sheet_answer", "team_num"], ["sheet_category_result", "team_num"],
-    ["sheet_inspector", "team_num"], ["score_manual", "team_num"],
-    ["score_endurance", "team_num"], ["student_team", "team_num"],
-  ];
-  for (const [table, numberColumn] of yearNumberTables) {
-    if (!tableExists(db, table) || !columns(db, table).has("team_id")) continue;
+  for (const { table, numberColumn, yearSource, strict } of TEAM_NUMBER_REFERENCES) {
+    if (!strict || !tableExists(db, table) || !columns(db, table).has("team_id")) continue;
+    const session = yearSource === "session";
     const count = db.prepare(`
       SELECT COUNT(*) AS count
       FROM ${table} source_row
+      ${session ? "LEFT JOIN session source_session ON source_session.id = source_row.session_id" : ""}
       LEFT JOIN competition_team team ON team.id = source_row.team_id
-      WHERE team.id IS NULL OR team.year != source_row.year OR team.num != source_row.${numberColumn}
-    `).get().count;
-    if (count) violations.push({ table, count });
-  }
-  for (const table of ["session_team", "submission"]) {
-    if (!tableExists(db, table) || !columns(db, table).has("team_id")) continue;
-    const count = db.prepare(`
-      SELECT COUNT(*) AS count
-      FROM ${table} source_row
-      LEFT JOIN session source_session ON source_session.id = source_row.session_id
-      LEFT JOIN competition_team team ON team.id = source_row.team_id
-      WHERE source_session.id IS NULL OR team.id IS NULL
-         OR team.year != source_session.year OR team.num != source_row.team_num
+      WHERE team.id IS NULL
+         OR team.year IS NOT ${session ? "source_session" : "source_row"}.year
+         OR team.num IS NOT source_row.${numberColumn}
     `).get().count;
     if (count) violations.push({ table, count });
   }

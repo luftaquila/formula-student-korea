@@ -1,3 +1,5 @@
+import { competitionYearOrNull } from "./competition-year.mjs";
+
 /**
  * 엔트리 번호 입력값을 검증한다. 1 이상의 정수만 유효.
  * @param {*} num - 검증할 값 (문자열/숫자)
@@ -17,8 +19,8 @@ export function validateEntryNum(num) {
  * @returns {{ valid: true, value: number } | { valid: false, error: string }}
  */
 export function validateYear(year) {
-  const parsed = Number(year);
-  if (year === "" || year == null || !Number.isInteger(parsed) || parsed < 2000 || parsed > 2099) {
+  const parsed = competitionYearOrNull(year);
+  if (parsed == null) {
     return { valid: false, error: "올바르지 않은 연도입니다." };
   }
   return { valid: true, value: parsed };

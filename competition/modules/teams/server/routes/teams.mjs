@@ -1,6 +1,6 @@
 import { parseCompetitionYear } from "../../../../../shared/common/competition-year.mjs";
 
-export function registerTeamsRoutes({ app, store, logger, sendError, auditTeam, notifyChange }) {
+export function registerTeamsRoutes({ app, write, store, logger, sendError, auditTeam, notifyChange }) {
   app.get("/teams", (req, res) => {
     try {
       const year = parseCompetitionYear(req.query.year);
@@ -67,7 +67,7 @@ export function registerTeamsRoutes({ app, store, logger, sendError, auditTeam, 
     }
   });
 
-  app.post("/teams/import", (req, res) => {
+  app.post("/teams/import", write.query, (req, res) => {
     let year;
     try {
       year = parseCompetitionYear(req.query.year);
@@ -86,7 +86,7 @@ export function registerTeamsRoutes({ app, store, logger, sendError, auditTeam, 
     }
   });
 
-  app.post("/teams", (req, res) => {
+  app.post("/teams", write.query, (req, res) => {
     let year;
     try {
       year = parseCompetitionYear(req.query.year);
@@ -106,7 +106,7 @@ export function registerTeamsRoutes({ app, store, logger, sendError, auditTeam, 
     }
   });
 
-  app.patch("/teams/:id", (req, res) => {
+  app.patch("/teams/:id", write.stored("competition_team"), (req, res) => {
     let before = null;
     try {
       before = store.getById(req.params.id);

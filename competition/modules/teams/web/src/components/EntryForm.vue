@@ -1,7 +1,7 @@
 <script setup>
 import { ref } from "vue";
 
-const props = defineProps({
+defineProps({
   vehicleTypes: { type: Array, default: () => [] },
   loading: { type: Boolean, default: false },
 });

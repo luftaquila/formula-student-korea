@@ -180,7 +180,7 @@ The default page size is 100 and the maximum is 500.
 | GET | `/teams/export` | admin | `?year=` | `{ year, teams }` download | Export a readable year; vehicle types are represented by name on each team |
 | POST | `/teams/import` | admin | `{ teams }?year=` | `201 [Team]` | Initial import; current or next year only and only while it has no teams; referenced type names must already exist |
 | POST | `/teams` | admin | `{ number, university, name, vehicleTypeId? }?year=` | `201 Team` | Create a current- or next-year team with a stable ID |
-| PATCH | `/teams/:id` | admin | `{ number?, university?, name?, vehicleTypeId?, active? }` | Team | Update projections or deactivate without changing the stable ID |
+| PATCH | `/teams/:id` | admin | `{ number?, university?, name?, vehicleTypeId?, active?, expected? }` | Team | Update by stable ID. Optional `expected` maps edited columns to last-read values. Mismatches return `409 TEAM_STALE_WRITE` without modifying the row. |
 
 There is no team delete or roster replacement endpoint. Deactivation preserves historical rows and clears only transient operational state.
 

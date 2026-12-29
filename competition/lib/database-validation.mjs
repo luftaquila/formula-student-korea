@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { assertCanonicalTeamReferences } from "./team-references.mjs";
+import { assertCanonicalTeamReferences, TEAM_NUMBER_REFERENCES } from "./team-references.mjs";
 
 export function normalizeSchemaSql(sql) {
   let normalized = String(sql || "").trim().replace(/\s+/g, " ");
@@ -204,7 +204,12 @@ export function competitionSchemaContractDigest(contract) {
   return crypto.createHash("sha256").update(JSON.stringify(contract)).digest("hex");
 }
 
+const bindingColumns = Object.fromEntries(TEAM_NUMBER_REFERENCES.map(({ table, numberColumn, yearSource }) =>
+  [table, [yearSource === "session" ? "session_id" : "year", numberColumn, "team_id"]],
+));
+
 const REQUIRED_COLUMNS = Object.freeze({
+  ...bindingColumns,
   competition_team: ["id", "year", "num", "univ", "name", "vehicle_type_id", "active", "created_at", "updated_at"],
   competition_vehicle_type: ["id", "year", "display_name", "color", "sort_order"],
   registration_queue: ["id", "team_id", "phone", "status", "notified", "notify_claimed_at", "registered_at", "finished_at"],
@@ -212,12 +217,12 @@ const REQUIRED_COLUMNS = Object.freeze({
   inspection: ["type", "name", "active"],
   sheet_template: ["id", "year", "level", "parent_id", "sort_order", "name", "answer_type", "remarks", "unit", "pdf_include", "excluded_types", "field_key", "calculation", "rule_refs"],
   booth: ["inspection", "booth_num", "active", "occupied_by", "occupied_team_id", "entered_at", "timer_paused_at", "timer_paused_ms"],
-  sheet_answer: ["year", "team_num", "item_id", "value", "memo", "answer_updated_at", "answer_updated_by", "memo_updated_at", "memo_updated_by", "team_id"],
+  sheet_answer: [...bindingColumns.sheet_answer, "item_id", "value", "memo", "answer_updated_at", "answer_updated_by", "memo_updated_at", "memo_updated_by"],
   record: ["name", "num", "univ", "team", "type", "result", "status", "team_id"],
-  score_manual: ["year", "team_num", "score_type", "team_id"],
-  score_endurance: ["year", "team_num", "qualified", "team_id", "driver1_name", "driver2_name"],
+  score_manual: [...bindingColumns.score_manual, "score_type"],
+  score_endurance: [...bindingColumns.score_endurance, "qualified", "driver1_name", "driver2_name"],
   session: ["id", "year"],
-  submission: ["id", "session_id", "team_num", "storage_dir", "team_id"],
+  submission: [...bindingColumns.submission, "id", "storage_dir"],
   submission_file: ["id", "submission_id", "stored_name"],
   scheduled_notification: ["id", "session_id", "scheduled_at", "sent"],
 });

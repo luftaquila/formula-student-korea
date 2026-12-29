@@ -8,7 +8,7 @@ import express from "express";
 import Database from "better-sqlite3";
 import { createDatabase } from "../shared/server/db-setup.mjs";
 import { createCachedValidator, createRemoteUserValidator, ensureDataDir } from "../shared/server/express-setup.mjs";
-import { currentCompetitionYear } from "../shared/common/competition-year.mjs";
+import { assertCompetitionTeamWriteYear, currentCompetitionYear } from "../shared/common/competition-year.mjs";
 import { parseSiteConfig } from "../shared/common/site-config.js";
 import { createQueueApp } from "./modules/queue/index.mjs";
 import { createRegistrationApp } from "./modules/registration/index.mjs";
@@ -96,7 +96,7 @@ export function createCompetitionApp(options = {}) {
     site,
   };
   let dispatchScoreSourceEvent = () => {};
-  let dispatchTeamChange = () => {};
+  const subscribers = {};
 
   // Schema initialization is deliberately serial: later modules create their
   // read filters over the canonical team tables initialized above, and every
@@ -108,7 +108,8 @@ export function createCompetitionApp(options = {}) {
     staticRoot: staticRoots.entry,
     skipSpaFallback: true,
     site,
-    onChange: (data) => dispatchTeamChange(data),
+    subscribers,
+    assertWriteYear: assertCompetitionTeamWriteYear,
   });
   const guarded = (module) => createModuleYearGuard({ module, db });
   const queue = createQueueApp({
@@ -163,14 +164,13 @@ export function createCompetitionApp(options = {}) {
       traffic: traffic.queries,
     },
   });
-  dispatchScoreSourceEvent = score.sourceEvent;
-  dispatchTeamChange = (data) => {
-    score.sourceEvent("entry", "entries", data);
-    queue.sourceEvent("entries", data);
-    registration.sourceEvent("entries", data);
-    inspection.sourceEvent("entries", data);
-    traffic.sourceEvent("entries", data);
-  };
+  if (enabled.score) dispatchScoreSourceEvent = score.sourceEvent;
+  for (const [name, module] of Object.entries({ score, queue, registration, inspection, traffic })) {
+    if (!enabled[name]) continue;
+    subscribers[name] = name === "score"
+      ? data => module.sourceEvent("entry", "entries", data)
+      : data => module.sourceEvent("entries", data);
+  }
   const documents = createDocumentsApp({
     ...common,
     staticRoot: staticRoots.documents,

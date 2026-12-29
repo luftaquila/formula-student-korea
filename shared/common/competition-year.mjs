@@ -56,18 +56,24 @@ export function competitionYearBounds(yearValue) {
   return { from, toExclusive, to: toExclusive - 1 };
 }
 
-export function parseCompetitionYear(value, { defaultCurrent = true, now } = {}) {
-  if (value == null || value === "") {
-    if (defaultCurrent) return currentCompetitionYear(now);
-    throw invalidYear(value);
-  }
+export function competitionYearOrNull(value, { write = false } = {}) {
+  if (typeof value === "string") {
+    const syntax = write ? /^\d{4}$/ : /^\d{4}(?:\.0+)?$/;
+    if (!syntax.test(value)) return null;
+  } else if (typeof value !== "number") return null;
   const year = Number(value);
-  if (!Number.isInteger(year) || year < YEAR_MIN || year > YEAR_MAX) throw invalidYear(value);
+  return Number.isInteger(year) && year >= YEAR_MIN && year <= YEAR_MAX ? year : null;
+}
+
+export function parseCompetitionYear(value, { defaultCurrent = true, now, write = false } = {}) {
+  if (defaultCurrent && (value === undefined || (!write && value === ""))) return currentCompetitionYear(now);
+  const year = competitionYearOrNull(value, { write });
+  if (year == null) throw invalidYear(value);
   return year;
 }
 
 export function assertCurrentCompetitionYear(yearValue, { now } = {}) {
-  const year = parseCompetitionYear(yearValue, { now });
+  const year = parseCompetitionYear(yearValue, { now, write: true });
   const currentYear = currentCompetitionYear(now);
   if (year !== currentYear) {
     throw Object.assign(new Error(`${year}년은 읽기 전용입니다. 현재 연도(${currentYear})만 수정할 수 있습니다.`), {
@@ -80,8 +86,8 @@ export function assertCurrentCompetitionYear(yearValue, { now } = {}) {
   return year;
 }
 
-export function assertCompetitionTeamWriteYear(yearValue, { now } = {}) {
-  const year = parseCompetitionYear(yearValue, { now });
+function assertPreparationYear(yearValue, now, subject) {
+  const year = parseCompetitionYear(yearValue, { now, write: true });
   const writableYears = competitionPreparationYears({ now });
   if (!writableYears.includes(year)) {
     const currentYear = writableYears[0];
@@ -89,7 +95,7 @@ export function assertCompetitionTeamWriteYear(yearValue, { now } = {}) {
     const writableDescription = nextYear == null
       ? `현재 연도(${currentYear})`
       : `현재 연도(${currentYear})와 다음 연도(${nextYear})`;
-    throw Object.assign(new Error(`${year}년은 읽기 전용입니다. 엔트리는 ${writableDescription}만 수정할 수 있습니다.`), {
+    throw Object.assign(new Error(`${year}년은 읽기 전용입니다. ${subject}${writableDescription}만 수정할 수 있습니다.`), {
       status: 409,
       code: "YEAR_READ_ONLY",
       year,
@@ -99,23 +105,12 @@ export function assertCompetitionTeamWriteYear(yearValue, { now } = {}) {
   return year;
 }
 
+export function assertCompetitionTeamWriteYear(yearValue, { now } = {}) {
+  return assertPreparationYear(yearValue, now, "엔트리는 ");
+}
+
 export function assertCompetitionPreparationYear(yearValue, { now } = {}) {
-  const year = parseCompetitionYear(yearValue, { now });
-  const writableYears = competitionPreparationYears({ now });
-  if (!writableYears.includes(year)) {
-    const currentYear = writableYears[0];
-    const nextYear = writableYears[1];
-    const writableDescription = nextYear == null
-      ? `현재 연도(${currentYear})`
-      : `현재 연도(${currentYear})와 다음 연도(${nextYear})`;
-    throw Object.assign(new Error(`${year}년은 읽기 전용입니다. ${writableDescription}만 수정할 수 있습니다.`), {
-      status: 409,
-      code: "YEAR_READ_ONLY",
-      year,
-      currentYear,
-    });
-  }
-  return year;
+  return assertPreparationYear(yearValue, now, "");
 }
 
 export function sendYearError(res, error) {
@@ -133,7 +128,9 @@ function invalidYear(value) {
     status: 400,
     code: "INVALID_YEAR",
   });
-  const year = Number(value);
-  if (Number.isFinite(year)) error.year = year;
+  if (typeof value === "number" || (typeof value === "string" && value.trim())) {
+    const year = Number(value);
+    if (Number.isFinite(year)) error.year = year;
+  }
   return error;
 }

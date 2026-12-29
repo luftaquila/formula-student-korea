@@ -1,3 +1,4 @@
+import { createWriteYears } from "../../lib/year-guard.mjs";
 import { auditTeam, auditVehicleType, sendError } from "./server/input.mjs";
 import { registerVehicleTypesRoutes } from "./server/routes/vehicle-types.mjs";
 import { registerTeamsRoutes } from "./server/routes/teams.mjs";
@@ -15,7 +16,8 @@ export function createTeamsModule({
   staticRoot,
   skipSpaFallback = false,
   site,
-  onChange,
+  subscribers = {},
+  assertWriteYear,
 }) {
   const store = new TeamStore(db);
 
@@ -36,19 +38,15 @@ export function createTeamsModule({
   app.locals.staticRoot = staticRoot;
 
   const notifyChange = (req, data, target) => {
-    try {
-      onChange?.(data);
-    } catch (error) {
-      logger.warn(
-        req,
-        "team.change_notification",
-        {
-          error: error?.message || String(error),
-          phase: "post_commit_refresh",
-          year: data.year,
-        },
-        target,
-      );
+    for (const [subscriber, refresh] of Object.entries(subscribers)) {
+      try {
+        refresh(data);
+      } catch (error) {
+        logger.warn(req, "team.change_notification", {
+          subscriber, error: error?.message || String(error),
+          phase: "post_commit_refresh", year: data.year,
+        }, target);
+      }
     }
   };
 
@@ -56,9 +54,11 @@ export function createTeamsModule({
 
   app.get("/logs", logger.queryHandler);
 
-  registerTeamsRoutes({ app, store, logger, sendError, auditTeam, notifyChange });
+  const write = createWriteYears({ db, logger, check: assertWriteYear });
 
-  registerVehicleTypesRoutes({ app, store, logger, sendError, auditVehicleType, notifyChange });
+  registerTeamsRoutes({ app, write, store, logger, sendError, auditTeam, notifyChange });
+
+  registerVehicleTypesRoutes({ app, write, store, logger, sendError, auditVehicleType, notifyChange });
 
   if (!skipSpaFallback) addSpaFallback(app, staticRoot);
 

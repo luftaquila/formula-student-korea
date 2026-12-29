@@ -2,6 +2,7 @@ import { parseCompetitionYear } from "../../../../../shared/common/competition-y
 
 export function registerVehicleTypesRoutes({
   app,
+  write,
   store,
   logger,
   sendError,
@@ -25,7 +26,7 @@ export function registerVehicleTypesRoutes({
     }
   });
 
-  app.post("/vehicle-types", (req, res) => {
+  app.post("/vehicle-types", write.query, (req, res) => {
     let year;
     try {
       year = parseCompetitionYear(req.query.year);
@@ -44,7 +45,7 @@ export function registerVehicleTypesRoutes({
     }
   });
 
-  app.patch("/vehicle-types/:id", (req, res) => {
+  app.patch("/vehicle-types/:id", write.stored("competition_vehicle_type"), (req, res) => {
     let before = null;
     try {
       before = store.getVehicleType(req.params.id);
@@ -77,7 +78,7 @@ export function registerVehicleTypesRoutes({
     }
   });
 
-  app.delete("/vehicle-types/:id", (req, res) => {
+  app.delete("/vehicle-types/:id", write.stored("competition_vehicle_type"), (req, res) => {
     try {
       const type = store.deleteVehicleType(req.params.id);
       logger.log(

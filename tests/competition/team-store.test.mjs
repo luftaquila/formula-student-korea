@@ -6,11 +6,26 @@ const require = createRequire(import.meta.url);
 const Database = require("../../competition/node_modules/better-sqlite3");
 
 import { currentCompetitionYear } from "../../shared/common/competition-year.mjs";
+import { installCanonicalTeamReferences, assertCanonicalTeamReferences } from "../../competition/lib/team-references.mjs";
 import { ensureCompetitionTeamSchema, TeamStore } from "../../competition/lib/team-store.mjs";
 
 const YEAR = currentCompetitionYear();
 
 describe("Competition TeamStore", () => {
+  it("allows independent partial saves across renumbering but rejects a stale overwrite of one field", (t) => {
+    const db = new Database(":memory:");
+    t.after(() => db.close());
+    const store = new TeamStore(db);
+    const team = store.createTeam(YEAR, { number: 7, university: "A", name: "Original" });
+    store.updateTeam(team.id, { number: 17, expected: { number: 7 } });
+    store.updateTeam(team.id, { name: "Changed", expected: { name: "Original" } });
+    store.updateTeam(team.id, { university: "B", expected: { university: "A" } });
+    assert.throws(() => store.updateTeam(team.id, { name: "Stale", expected: { name: "Original" } }),
+      error => error.status === 409 && error.code === "TEAM_STALE_WRITE");
+    const saved = store.getById(team.id);
+    assert.deepEqual([saved.number, saved.university, saved.name], [17, "B", "Changed"]);
+  });
+
   it("stores stable IDs without snapshot, finalize, version, or soft-delete state", () => {
     const db = new Database(":memory:");
     const store = new TeamStore(db);
@@ -141,6 +156,81 @@ describe("Competition TeamStore", () => {
     db.exec("CREATE TABLE competition_year_version (year INTEGER PRIMARY KEY, version INTEGER)");
     assert.throws(() => ensureCompetitionTeamSchema(db), /unsupported preview Competition schema/);
     assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'competition_team'").get(), undefined);
+    db.close();
+  });
+});
+
+describe("team binding and projection boundaries", () => {
+  // Independent inventory of all number copies. Legacy queue logs may be unbound.
+  const numbered = {
+    current_inspection: "num", inspection_queue: "num", inspection_history: "num",
+    team_priority: "num", cancel_penalty: "num", booth_log: "num", queue_log: "num",
+    sheet_answer: "team_num", sheet_category_result: "team_num", sheet_inspector: "team_num",
+    score_manual: "team_num", score_endurance: "team_num", student_team: "team_num",
+    session_team: "team_num", submission: "team_num",
+  };
+
+  it("binds and validates all number copies, including session-derived years and historical log exceptions", () => {
+    const db = new Database(":memory:");
+    const store = new TeamStore(db);
+    const team = store.createTeam(YEAR, { number: 1, name: "Original", university: "U" });
+    db.exec("CREATE TABLE session(id INTEGER PRIMARY KEY, year INTEGER)");
+    db.prepare("INSERT INTO session VALUES(1,?)").run(YEAR);
+    for (const [name, column] of Object.entries(numbered)) {
+      const bySession = name === "session_team" || name === "submission";
+      db.exec("CREATE TABLE " + name + " (" + column + " INTEGER, " + (bySession ? "session_id" : "year") + " INTEGER)");
+      db.prepare("INSERT INTO " + name + " VALUES(1,?)").run(bySession ? 1 : YEAR);
+    }
+    installCanonicalTeamReferences(db);
+    assertCanonicalTeamReferences(db);
+    const result = store.updateTeam(team.id, { number: 27 });
+    assert.deepEqual(Object.keys(result.projections).sort(), Object.keys(numbered).sort());
+    const replacement = store.createTeam(YEAR, { number: 1, name: "Replacement", university: "U" });
+    for (const [name, column] of Object.entries(numbered)) {
+      assert.deepEqual(db.prepare("SELECT " + column + " AS num, team_id FROM " + name).get(), { num: 27, team_id: team.id });
+      db.prepare("UPDATE " + name + " SET team_id = ?").run(replacement.id);
+      if (name === "booth_log" || name === "queue_log") assertCanonicalTeamReferences(db);
+      else assert.throws(() => assertCanonicalTeamReferences(db), new RegExp(name + "=1"));
+      db.prepare("UPDATE " + name + " SET team_id = ?").run(team.id);
+    }
+    assertCanonicalTeamReferences(db);
+    db.close();
+  });
+
+  for (const count of [0, 1, 100]) it("limits type edits to actual copies for " + count + " teams", () => {
+    const queries = [];
+    const db = new Database(":memory:", { verbose: sql => queries.push(sql) });
+    const store = new TeamStore(db);
+    const type = store.createVehicleType(YEAR, { name: "Old", color: "red" });
+    db.exec(`
+      CREATE TABLE inspection_history (num INTEGER, year INTEGER);
+      CREATE TABLE record (name TEXT, num INTEGER, univ TEXT, team TEXT, status TEXT);
+      CREATE TABLE wireless_session (event_type TEXT, team_json TEXT, updated_at TEXT);
+    `);
+    for (let i = 1; i <= count; i++) {
+      const team = store.createTeam(YEAR, { number: i, university: "U", name: "T", vehicleTypeId: type.id });
+      db.prepare("INSERT INTO inspection_history VALUES(?,?)").run(i, YEAR);
+      db.prepare("INSERT INTO record VALUES(?,?,'U','T','')").run("FSK " + YEAR, i);
+      if (i === 1) db.prepare("INSERT INTO wireless_session VALUES('accel',?,NULL)")
+        .run(JSON.stringify({ num: i, teamId: team.id, type: type.name, extra: 42 }));
+    }
+    installCanonicalTeamReferences(db);
+    for (const patch of [{ color: "blue" }, { sortOrder: 7 }, { name: "New" }]) {
+      queries.length = 0;
+      const { projections } = store.updateVehicleType(type.id, patch);
+      assert.deepEqual(projections, patch.name && count ? { wireless_session: 1 } : {});
+      assert.ok(queries.length <= 10, "SQL count " + queries.length);
+    }
+    if (count) {
+      const snapshot = JSON.parse(db.prepare("SELECT team_json FROM wireless_session").get().team_json);
+      assert.equal(snapshot.type, "New");
+      assert.equal(snapshot.extra, 42);
+      const renamed = store.updateTeam(snapshot.teamId, { name: "Changed" });
+      assert.deepEqual(renamed.projections, { record: 1, wireless_session: 1 });
+      db.exec("CREATE TRIGGER reject_update BEFORE UPDATE ON wireless_session BEGIN SELECT RAISE(ABORT,'forced'); END;");
+      assert.throws(() => store.updateVehicleType(type.id, { name: "Rollback" }), /forced/);
+      assert.equal(store.getVehicleType(type.id).name, "New");
+    }
     db.close();
   });
 });

@@ -1,5 +1,7 @@
 <script setup>
 import { ref } from "vue";
+import { useYearScope } from "@shared/browser/useYearScope.js";
+import { useNotification } from "@shared/browser/useNotification.js";
 import { getDownloadUrl } from "../api";
 import { currentCompetitionYear } from "@shared/common/competition-year.mjs";
 
@@ -9,6 +11,8 @@ const props = defineProps({
   upload: { type: Function, required: true },
 });
 
+const captureYear = useYearScope(() => props.year);
+const { error } = useNotification();
 const fileInput = ref(null);
 const selectedFile = ref(null);
 const isUploading = ref(false);
@@ -45,15 +49,18 @@ function clearFile() {
 }
 
 async function handleUpload() {
-  if (!selectedFile.value) return;
-
+  if (!selectedFile.value || !props.allowUpload || isUploading.value) return;
+  const file = selectedFile.value;
+  const scope = captureYear();
   isUploading.value = true;
-
   try {
-    const text = await selectedFile.value.text();
-    if (await props.upload(text)) clearFile();
+    const text = await file.text();
+    if (!scope.current() || file !== selectedFile.value || !props.allowUpload) return;
+    if (await props.upload(text, scope) && scope.current() && file === selectedFile.value) clearFile();
+  } catch (e) {
+    if (scope.current()) error(e.message || "파일을 읽을 수 없습니다.");
   } finally {
-    isUploading.value = false;
+    if (scope.current()) isUploading.value = false;
   }
 }
 

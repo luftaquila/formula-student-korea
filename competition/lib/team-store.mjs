@@ -3,6 +3,7 @@ import { assertCompetitionTeamWriteYear, parseCompetitionYear } from "../../shar
 import {
   clearCanonicalTeamTransientState,
   updateCanonicalTeamProjections,
+  updateVehicleTypeProjections,
 } from "./team-references.mjs";
 
 const VEHICLE_COLOR_SET = new Set(VEHICLE_COLORS);
@@ -234,6 +235,17 @@ export class TeamStore {
       const before = this.getById(id);
       if (!before) throw httpError("존재하지 않는 팀입니다.", 404, "TEAM_NOT_FOUND");
       assertCompetitionTeamWriteYear(before.year);
+      if (Object.hasOwn(patch || {}, "expected")) {
+        const { expected } = patch;
+        const fields = ["number", "university", "name", "vehicleTypeId", "active"];
+        if (!expected || typeof expected !== "object" || Array.isArray(expected) ||
+            Object.keys(expected).some(key => !fields.includes(key) || !Object.hasOwn(patch, key))) {
+          throw httpError("수정 전 값이 올바르지 않습니다.");
+        }
+        if (Object.entries(expected).some(([key, value]) => before[key] !== value)) {
+          throw httpError("다른 사용자가 먼저 수정했습니다. 최신 값을 확인하세요.", 409, "TEAM_STALE_WRITE");
+        }
+      }
       const afterInput = {
         number: Object.hasOwn(patch || {}, "number") ? requireNum(patch.number) : before.number,
         university: Object.hasOwn(patch || {}, "university")
@@ -344,8 +356,6 @@ export class TeamStore {
       const color = Object.hasOwn(patch || {}, "color") ? requireColor(patch.color) : before.color;
       const sortOrder = Object.hasOwn(patch || {}, "sortOrder")
         ? requireSortOrder(patch.sortOrder) : before.sortOrder;
-      const affectedTeams = this.listTeams(before.year, { includeInactive: true })
-        .filter((team) => team.vehicleTypeId === id);
       try {
         this.db.prepare(`
           UPDATE competition_vehicle_type SET display_name = ?, color = ?, sort_order = ? WHERE id = ?
@@ -357,13 +367,7 @@ export class TeamStore {
         throw error;
       }
       const after = this.getVehicleType(id);
-      const projections = {};
-      for (const teamBefore of affectedTeams) {
-        const teamAfter = this.getById(teamBefore.id);
-        for (const [table, count] of Object.entries(updateCanonicalTeamProjections(this.db, teamBefore, teamAfter))) {
-          projections[table] = (projections[table] || 0) + count;
-        }
-      }
+      const projections = updateVehicleTypeProjections(this.db, before, after);
       return { before, after, projections };
     })();
   }
@@ -395,5 +399,3 @@ export class TeamStore {
     }]));
   }
 }
-
-export const teamValidation = { requireYear, requireNum };

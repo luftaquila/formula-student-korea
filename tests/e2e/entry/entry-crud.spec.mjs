@@ -41,6 +41,10 @@ test.describe("Entry team management", () => {
       options.map((option) => Number(option.value))
     ));
     expect(yearOptions).toEqual([...yearOptions].sort((a, b) => b - a));
+    const number = page.locator('.roster-editor input[type="number"]');
+    const typeName = page.getByPlaceholder("유형 이름");
+    await number.fill("98");
+    await typeName.fill("Draft");
 
     await Promise.all([
       page.waitForResponse((response) => response.url().includes(`/teams?includeInactive=true&year=${NEXT_YEAR}`)),
@@ -48,7 +52,9 @@ test.describe("Entry team management", () => {
       yearSelect.selectOption(String(NEXT_YEAR)),
     ]);
 
-    await expect(page.locator(".roster-editor input").first()).toBeEnabled();
+    await expect(number).toBeEnabled();
+    await expect(number).toHaveValue("");
+    await expect(typeName).toHaveValue("");
   });
 
   test("keeps editing disabled when either dataset for a newly selected year fails", async ({ page }) => {
