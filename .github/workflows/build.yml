@@ -36,98 +36,23 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - uses: dorny/paths-filter@v4
-        id: filter
-        if: github.event_name != 'workflow_dispatch'
-        with:
-          filters: |
-            shared:
-              - 'shared/**'
-            dockerfile-service:
-              - 'Dockerfile.service'
-              - 'entrypoint.sh'
-            docker-context:
-              - '.dockerignore'
-              - 'package.json'
-              - 'pnpm-lock.yaml'
-              - 'pnpm-workspace.yaml'
-            auth:
-              - 'auth/**'
-            competition:
-              - 'competition/**'
-            course:
-              - 'course/**'
-            calendar:
-              - 'calendar/**'
-            email:
-              - 'email/**'
-            landing:
-              - 'landing/**'
+      - id: inputs
+        uses: ./.github/actions/image-inputs
 
       - name: Build matrix
         id: set-matrix
         env:
-          IS_DISPATCH: ${{ github.event_name == 'workflow_dispatch' }}
-          SHARED: ${{ steps.filter.outputs.shared }}
-          DOCKERFILE_SVC: ${{ steps.filter.outputs.dockerfile-service }}
-          DOCKER_CONTEXT: ${{ steps.filter.outputs.docker-context }}
-          F_AUTH: ${{ steps.filter.outputs.auth }}
-          F_COMPETITION: ${{ steps.filter.outputs.competition }}
-          F_COURSE: ${{ steps.filter.outputs.course }}
-          F_CALENDAR: ${{ steps.filter.outputs.calendar }}
-          F_EMAIL: ${{ steps.filter.outputs.email }}
-          F_LANDING: ${{ steps.filter.outputs.landing }}
+          IMAGES: ${{ steps.inputs.outputs.images }}
         run: |
-          declare -A PORTS=([auth]=9100 [competition]=9200 [email]=9900 [course]=10000 [calendar]=11000)
-          STANDARD=(auth competition email course calendar)
-          RUNNERS=("ubuntu-latest:linux/amd64:amd64" "ubuntu-24.04-arm:linux/arm64:arm64")
-          BUILD_INCLUDES=()
-          SVC_INCLUDES=()
-
-          add_service() {
-            local svc=$1
-            local port_arg=""
-            if [ -n "${PORTS[$svc]+x}" ]; then
-              port_arg=",\"port\":${PORTS[$svc]}"
-              SVC_INCLUDES+=("{\"service\":\"$svc\"$port_arg}")
-            else
-              SVC_INCLUDES+=("{\"service\":\"$svc\"}")
-            fi
-            for r in "${RUNNERS[@]}"; do
-              IFS=: read -r runner platform arch <<< "$r"
-              BUILD_INCLUDES+=("{\"service\":\"$svc\"$port_arg,\"runner\":\"$runner\",\"platform\":\"$platform\",\"arch\":\"$arch\"}")
-            done
-          }
-
-          if [ "$IS_DISPATCH" = "true" ]; then
-            for svc in "${STANDARD[@]}"; do add_service "$svc"; done
-            add_service "caddy"
-          else
-            declare -A FILTERS=(
-              [auth]="$F_AUTH" [competition]="$F_COMPETITION"
-              [email]="$F_EMAIL" [course]="$F_COURSE" [calendar]="$F_CALENDAR"
-            )
-            for svc in "${STANDARD[@]}"; do
-              if [ "${FILTERS[$svc]}" = "true" ] || [ "$SHARED" = "true" ] || [ "$DOCKERFILE_SVC" = "true" ] || [ "$DOCKER_CONTEXT" = "true" ]; then
-                add_service "$svc"
-              fi
-            done
-            if [ "$F_LANDING" = "true" ] || [ "$SHARED" = "true" ] || [ "$DOCKER_CONTEXT" = "true" ]; then
-              add_service "caddy"
-            fi
-          fi
-
-          if [ ${#BUILD_INCLUDES[@]} -eq 0 ]; then
-            echo 'build-matrix={"include":[]}' >> "$GITHUB_OUTPUT"
-            echo 'services-matrix={"include":[]}' >> "$GITHUB_OUTPUT"
-            echo 'has_changes=false' >> "$GITHUB_OUTPUT"
-          else
-            BUILD_JSON=$(IFS=,; echo "${BUILD_INCLUDES[*]}")
-            SVC_JSON=$(IFS=,; echo "${SVC_INCLUDES[*]}")
-            echo "build-matrix={\"include\":[$BUILD_JSON]}" >> "$GITHUB_OUTPUT"
-            echo "services-matrix={\"include\":[$SVC_JSON]}" >> "$GITHUB_OUTPUT"
-            echo 'has_changes=true' >> "$GITHUB_OUTPUT"
-          fi
+          services=$(jq -c '{include: map(select(.changed) | del(.changed))}' <<< "$IMAGES")
+          builds=$(jq -c '{include: [.include[] as $service |
+            ({runner:"ubuntu-latest", platform:"linux/amd64", arch:"amd64"},
+             {runner:"ubuntu-24.04-arm", platform:"linux/arm64", arch:"arm64"}) + $service]}' <<< "$services")
+          {
+            echo "build-matrix=$builds"
+            echo "services-matrix=$services"
+            echo "has_changes=$(jq '.include | length > 0' <<< "$services")"
+          } >> "$GITHUB_OUTPUT"
 
   build:
     needs: changes
@@ -255,9 +180,13 @@ jobs:
       - name: Create manifest list
         working-directory: /tmp/digests
         run: |
-          docker buildx imagetools create \
-            -t ghcr.io/${{ github.repository }}/${{ matrix.service }}:latest \
-            $(printf 'ghcr.io/${{ github.repository }}/${{ matrix.service }}@sha256:%s ' *)
+          image=ghcr.io/${{ github.repository }}/${{ matrix.service }}
+          digests=()
+          for digest in *; do
+            [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || exit 1
+            digests+=("$image@sha256:$digest")
+          done
+          docker buildx imagetools create -t "$image:latest" "${digests[@]}"
 
       - name: Delete orphaned versions
         uses: actions/github-script@v8

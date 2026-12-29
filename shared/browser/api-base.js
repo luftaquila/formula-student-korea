@@ -1,11 +1,15 @@
-export function createApiClient(basePath) {
-  const competitionApi = basePath.startsWith("/competition/api/v1");
-  const BASE_URL = import.meta.env.PROD || competitionApi ? basePath : "";
-  const ENTRY_URL = "/competition/api/v1";
-
-  function serviceEndpoint(endpoint) {
-    return competitionApi ? endpoint.replace(/^\/api(?=\/|$)/, "") : endpoint;
+export function serviceUrls(basePath, production = import.meta.env?.PROD) {
+  const competition = basePath.startsWith("/competition/api/v1");
+  const BASE_URL = production || competition ? basePath : "";
+  function url(endpoint) {
+    return BASE_URL + (competition ? endpoint.replace(/^\/api(?=\/|$)/, "") : endpoint);
   }
+  return { BASE_URL, url };
+}
+
+export function createApiClient(basePath) {
+  const { BASE_URL, url } = serviceUrls(basePath);
+  const ENTRY_URL = "/competition/api/v1";
 
   async function request(endpoint, options = {}) {
     const config = {
@@ -13,7 +17,7 @@ export function createApiClient(basePath) {
       ...options,
     };
 
-    const res = await fetch(`${BASE_URL}${serviceEndpoint(endpoint)}`, config);
+    const res = await fetch(url(endpoint), config);
 
     if (res.status === 401) {
       const kioskPath = /^\/(?:queue|registration)\/register(?:\/|$)/.test(window.location.pathname);
@@ -70,5 +74,5 @@ export function createApiClient(basePath) {
     return res.json();
   }
 
-  return { request, fetchEntryYears, fetchEntries, fetchVehicleTypes, BASE_URL };
+  return { request, fetchEntryYears, fetchEntries, fetchVehicleTypes, BASE_URL, url };
 }

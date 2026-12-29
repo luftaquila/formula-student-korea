@@ -1,15 +1,11 @@
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
-  cleanup,
-  createClient,
   makeAuthCookie,
+  startTestApp,
   setupTestEnv,
-  startServer,
-  stopServer,
   TEST_INTERNAL_SECRET,
   testSite,
-  tmpDbPath,
 } from "../helpers/test-utils.mjs";
 
 setupTestEnv();
@@ -23,25 +19,14 @@ const adminCookie = makeAuthCookie({
   role: "admin",
 });
 
-let dbPath;
-let db;
-let server;
-let client;
+let fixture, client, db;
 
 before(async () => {
-  dbPath = tmpDbPath();
-  const auth = createAuthApp({ dbPath });
-  db = auth.db;
-  const started = await startServer(auth.app);
-  server = started.server;
-  client = createClient(started.baseUrl);
+  fixture = await startTestApp(createAuthApp);
+  ({ db, client } = fixture);
 });
 
-after(async () => {
-  await stopServer(server);
-  db.close();
-  cleanup(dbPath);
-});
+after(() => fixture?.close());
 
 describe("bulk access grants", () => {
   it("replaces every selected official's grants at once and refuses stale or non-official targets", async () => {
@@ -347,24 +332,14 @@ describe("kiosk device pairing", () => {
 
 describe("deployment features", () => {
   // A registration-only deployment (no Queue, Inspection, files, ...).
-  let reducedPath;
-  let reduced;
-  let reducedServer;
-  let reducedClient;
+  let reduced, reducedClient;
 
   before(async () => {
-    reducedPath = tmpDbPath();
-    reduced = createAuthApp({ dbPath: reducedPath, site: testSite({ FEATURES: "entry,registration,email" }) });
-    const started = await startServer(reduced.app);
-    reducedServer = started.server;
-    reducedClient = createClient(started.baseUrl);
+    reduced = await startTestApp(createAuthApp, { site: testSite({ FEATURES: "entry,registration,email" }) });
+    reducedClient = reduced.client;
   });
 
-  after(async () => {
-    await stopServer(reducedServer);
-    reduced.db.close();
-    cleanup(reducedPath);
-  });
+  after(() => reduced?.close());
 
   it("offers and accepts only the grants of enabled features", async () => {
     const catalog = await (await reducedClient.get("/api/access/catalog", { cookie: adminCookie })).json();

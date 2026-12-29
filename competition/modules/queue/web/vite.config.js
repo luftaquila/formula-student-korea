@@ -3,5 +3,5 @@ import { createViteConfig, siteEnvConfigPlugin } from "../../../../shared/build/
 
 export default (env) => ({
   plugins: [vue(), siteEnvConfigPlugin()],
-  ...createViteConfig("queue", 9300)(env),
+  ...createViteConfig("queue")(env),
 });

@@ -3,5 +3,5 @@ import { createViteConfig, siteEnvConfigPlugin } from "../../shared/build/vite-c
 
 export default (env) => ({
   plugins: [vue(), siteEnvConfigPlugin()],
-  ...createViteConfig("auth", 9100)(env),
+  ...createViteConfig("auth", { apiPort: 9100 })(env),
 });

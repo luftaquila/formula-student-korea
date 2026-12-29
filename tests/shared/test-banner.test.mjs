@@ -6,7 +6,7 @@ import test from "node:test";
 import vm from "node:vm";
 import { createSSRApp } from "vue";
 import { renderToString } from "vue/server-renderer";
-import { createViteConfig } from "../../shared/build/vite-config.js";
+const { parse } = await import(createRequire(new URL("../../competition/package.json", import.meta.url)).resolve("parse5"));
 
 const requireWeb = createRequire(new URL("../../competition/modules/inspection/web/package.json", import.meta.url));
 const { createServer, build } = await import(requireWeb.resolve("vite"));
@@ -60,22 +60,63 @@ test("live pages keep their title and favicon", () => {
   assert.equal(page.children.length, 0);
 });
 
-test("runtime settings resolve to the application root on direct nested visits", async (t) => {
-  for (const service of ["auth", "entry", "queue", "registration", "inspection", "traffic", "score", "documents", "course", "calendar", "email", "landing"]) {
+function assertBootOrder(html, base, visit) {
+  const scripts = [];
+  function walk(node) {
+    if (node.tagName === "script") {
+      scripts.push(Object.fromEntries(node.attrs.map(attr => [attr.name, attr.value])));
+    }
+    for (const child of node.childNodes ?? []) walk(child);
+  }
+  walk(parse(html));
+  const settings = scripts.filter(tag => tag.src?.split("?")[0].endsWith("env-config.js"));
+  assert.equal(settings.length, 1);
+  const [config] = settings;
+  assert.equal(new URL(config.src, "https://example.invalid" + visit).href, "https://example.invalid" + base + "env-config.js");
+  // Vite can hoist a module to the head. A parser-blocking classic script
+  // still completes before a non-async module runs, even in that order.
+  assert.ok(!config.type && !("defer" in config) && !("async" in config));
+  const app = scripts.filter(tag => tag.type === "module" && tag.src && !tag.src.endsWith("/@vite/client"));
+  assert.equal(app.length, 1);
+  assert.ok(!("async" in app[0]));
+}
+
+test("runtime settings execute once before the app on nested and public visits", async (t) => {
+  for (const service of ["auth", ...Object.keys(uiModules), "course", "calendar", "email", "landing"]) {
     await t.test(service, async () => {
-      // Exercise Vite's production HTML transform; JS bundles are irrelevant
-      // to the URL the browser uses to load runtime settings.
       const base = service === "landing" ? "/" : `/${service}/`;
-      const result = await build({
-        ...createViteConfig(service, 9000)({ mode: "production" }),
-        base, root: `${root}${uiModules[service] ? `competition/modules/${uiModules[service]}/web` : service === "landing" ? service : `${service}/web`}`,
-        configFile: false, logLevel: "silent",
-        build: { write: false, rollupOptions: { external: (id) => !id.endsWith(".html") } },
+      const dir = uiModules[service] ? `competition/modules/${uiModules[service]}/web`
+        : service === "landing" ? service : `${service}/web`;
+      const options = { root: root + dir, logLevel: "silent" };
+      const vite = await createServer({
+        ...options, server: { middlewareMode: true, hmr: false, watch: null, preTransformRequests: false },
+        optimizeDeps: { noDiscovery: true },
       });
-      const html = result.output.find((asset) => asset.fileName === "index.html").source;
-      const src = html.match(/src="([^"]*env-config\.js)"/)[1];
-      assert.equal(new URL(src, `https://example.invalid/${service}/nested/page`).pathname,
-        `${base}env-config.js`);
+      const files = service === "course" ? ["index.html", "public.html"] : ["index.html"];
+      try {
+        for (const file of files) {
+          const html = await readFile(`${options.root}/${file}`, "utf8");
+          const dev = await vite.transformIndexHtml("/" + file, html);
+          assertBootOrder(dev, "/", file === "public.html" ? "/public" : "/nested/page");
+        }
+      } finally {
+        await vite.close();
+      }
+      const result = await build({
+        ...options,
+        // Only the HTML transform is under test. Emit an entry chunk without
+        // bundling the entire console or turning Vite's polyfill into a script URL.
+        plugins: [{
+          name: "html-test-entry", enforce: "pre",
+          load(id) { if (id.endsWith("/src/main.js")) return "window.appStarted = true;"; },
+        }],
+        build: { write: false },
+      });
+      for (const file of files) {
+        const html = result.output.find(asset => asset.fileName === file)?.source;
+        assert.ok(html, `missing ${service}/${file}`);
+        assertBootOrder(html, base, base + (file === "public.html" ? "public" : "nested/page"));
+      }
     });
   }
 });
@@ -83,7 +124,8 @@ test("runtime settings resolve to the application root on direct nested visits",
 test("standalone notice identifies test screens and is absent on live screens", async () => {
   const server = await createServer({
     root, configFile: false, plugins: [vue()],
-    server: { middlewareMode: true, watch: null },
+    server: { middlewareMode: true, watch: null, preTransformRequests: false },
+    optimizeDeps: { noDiscovery: true },
   });
   const previousWindow = globalThis.window;
   try {

@@ -1,6 +1,7 @@
+import { serviceUrls } from "./api-base.js";
 import { isRef, ref, onMounted, onUnmounted, watch } from "vue";
 
-export function createSSEConnection(endpointUrl) {
+export function createSSEConnection(endpointUrl, validateInit) {
   const connected = ref(false);
   let eventSource = null;
   let subscribers = 0;
@@ -8,13 +9,17 @@ export function createSSEConnection(endpointUrl) {
   const MAX_RETRY_DELAY = 30000;
   const pendingListeners = [];
 
+  function listen(source, eventName, handler) {
+    source.addEventListener(eventName, (event) => {
+      if (eventSource !== source || (validateInit && !connected.value)) return;
+      handler(event);
+    });
+  }
+
   function on(eventName, handler) {
-    if (!pendingListeners.some(l => l.eventName === eventName && l.handler === handler)) {
-      pendingListeners.push({ eventName, handler });
-    }
-    if (eventSource) {
-      eventSource.addEventListener(eventName, handler);
-    }
+    if (pendingListeners.some(l => l.eventName === eventName && l.handler === handler)) return;
+    pendingListeners.push({ eventName, handler });
+    if (eventSource) listen(eventSource, eventName, handler);
   }
 
   let reconnectTimer = null;
@@ -22,29 +27,42 @@ export function createSSEConnection(endpointUrl) {
   function connect() {
     if (eventSource) return;
 
-    eventSource = new EventSource(endpointUrl);
+    const source = new EventSource(endpointUrl);
+    eventSource = source;
 
-    eventSource.onopen = () => {
+    function ready() {
+      if (eventSource !== source) return;
       connected.value = true;
       retryDelay = 1000;
-    };
+    }
 
-    eventSource.onerror = () => {
-      connected.value = false;
-      // Close immediately to prevent browser's built-in reconnection
-      eventSource?.close();
+    function retry() {
+      if (eventSource !== source) return;
+      source.close();
       eventSource = null;
-      if (reconnectTimer) return; // Already scheduled
+      connected.value = false;
+      if (reconnectTimer) return;
       const delay = retryDelay + Math.random() * 1000;
       retryDelay = Math.min(retryDelay * 2, MAX_RETRY_DELAY);
       reconnectTimer = setTimeout(() => {
         reconnectTimer = null;
         if (subscribers > 0) connect();
       }, delay);
-    };
+    }
+
+    source.onerror = retry;
+    if (validateInit) {
+      source.addEventListener("init", (event) => {
+        if (eventSource === source && validateInit(parseSSEData(event))) return ready();
+        event.stopImmediatePropagation();
+        retry();
+      });
+    } else {
+      source.onopen = ready;
+    }
 
     for (const { eventName, handler } of pendingListeners) {
-      eventSource.addEventListener(eventName, handler);
+      listen(source, eventName, handler);
     }
   }
 
@@ -97,14 +115,8 @@ export function createSSEConnection(endpointUrl) {
   return { on, useSSE, connected, disconnect, reconnect };
 }
 
-// 서비스 앱 공용 SSE 진입점. base path 계산(api-base.js와 동일하게 PROD 키 사용),
-// init 기반 connected 확정과 재연결 감지(reconnected)까지 한 곳에서 제공해 앱별
-// composable의 드리프트(env 플래그 반전, 재연결 감지 누락)를 막는다.
-export function createServiceSSE(basePath, eventPath = "/api/events") {
-  const competitionApi = basePath.startsWith("/competition/api/v1");
-  const base = import.meta.env.PROD || competitionApi ? basePath : "";
-  const path = competitionApi ? eventPath.replace(/^\/api(?=\/|$)/, "") : eventPath;
-  const conn = createSSEConnection(`${base}${path}`);
+export function createServiceSSE(basePath, eventPath = "/api/events", validateInit) {
+  const conn = createSSEConnection(serviceUrls(basePath).url(eventPath), validateInit);
   const reconnected = ref(null);
   let initCount = 0;
   conn.on("init", () => {

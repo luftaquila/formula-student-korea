@@ -3,5 +3,5 @@ import { createViteConfig, siteEnvConfigPlugin } from "../../../../shared/build/
 
 export default (env) => ({
   plugins: [vue(), siteEnvConfigPlugin()],
-  ...createViteConfig("registration", 9200)(env),
+  ...createViteConfig("registration")(env),
 });

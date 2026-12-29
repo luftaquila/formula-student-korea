@@ -15,7 +15,8 @@ const coursekeeperVersion = /#(v\d+\.\d+\.\d+)(?:&|$)/.exec(coursekeeperSpec)?.[
 // of dependency pre-bundling and resolve its shared runtimes from this app, so
 // the host and the console share one Vue and one Leaflet instance.
 export default (env) => {
-  const config = createViteConfig("course", 10000, {
+  const config = createViteConfig("course", {
+    apiPort: 10000,
     build: {
       rollupOptions: {
         input: { main: resolve(here, "index.html"), public: resolve(here, "public.html") },

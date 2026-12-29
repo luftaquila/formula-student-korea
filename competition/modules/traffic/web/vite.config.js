@@ -8,8 +8,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 export default (env) => ({
   plugins: [vue(), siteEnvConfigPlugin()],
   // @lib -> competition/modules/traffic/lib (traffic-local module; not cross-service shared)
-  ...createViteConfig("traffic", 9500, {
-    server: { port: 5173 },
+  ...createViteConfig("traffic", {
     aliases: { "@lib": resolve(here, "../lib") },
   })(env),
 });

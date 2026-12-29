@@ -1,3 +1,4 @@
+import { openSse } from "../helpers/sse.mjs";
 import { withWirelessClock } from "../helpers/wireless-clock.mjs";
 import { describe, it, after } from "node:test";
 import assert from "node:assert/strict";
@@ -35,52 +36,6 @@ function fixtureRoot() {
     staticRoots[name] = directory;
   }
   return { root, staticRoots, dbPath: path.join(root, "competition.db"), uploadRoot: path.join(root, "uploads") };
-}
-
-async function openSse(url, cookie) {
-  const controller = new AbortController();
-  const response = await fetch(url, {
-    signal: controller.signal,
-    headers: cookie ? { Cookie: cookie } : {},
-  });
-  if (response.status !== 200) assert.fail(`SSE ${url} returned ${response.status}: ${await response.text()}`);
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  async function nextEvent() {
-    for (;;) {
-      const boundary = buffer.indexOf("\n\n");
-      if (boundary !== -1) {
-        const frame = buffer.slice(0, boundary);
-        buffer = buffer.slice(boundary + 2);
-        const event = frame.match(/^event: (.+)$/m)?.[1];
-        const raw = frame.match(/^data: (.+)$/m)?.[1];
-        return { event, data: raw ? JSON.parse(raw) : null };
-      }
-      const chunk = await reader.read();
-      if (chunk.done) throw new Error("SSE stream ended before the expected event");
-      buffer += decoder.decode(chunk.value, { stream: true });
-    }
-  }
-  return {
-    nextEvent,
-    async close() {
-      await reader.cancel();
-      controller.abort();
-    },
-  };
-}
-
-async function nextNamedEvent(stream, expected) {
-  return Promise.race([
-    (async () => {
-      for (;;) {
-        const event = await stream.nextEvent();
-        if (event.event === expected) return event;
-      }
-    })(),
-    new Promise((_, reject) => setTimeout(() => reject(new Error(`SSE ${expected} timeout`)), 2000)),
-  ]);
 }
 
 describe("Competition modular monolith", () => {
@@ -398,14 +353,14 @@ describe("Competition modular monolith", () => {
           active = excluded.active, occupied_by = excluded.occupied_by,
           occupied_team_id = excluded.occupied_team_id, entered_at = excluded.entered_at
       `).run(team.id);
+      const updates = streams.map((stream, index) => stream.nextEvent(endpoints[index][2]));
       const update = await client.patch(`/competition/api/v1/teams/${team.id}`, {
         cookie: admin,
         body: { number: 72, university: "After University", name: "After Team" },
       });
       assert.equal(update.status, 200, await update.clone().text());
 
-      for (let index = 0; index < streams.length; index++) {
-        const event = await nextNamedEvent(streams[index], endpoints[index][2]);
+      for (const event of await Promise.all(updates)) {
         if (["entries", "registration"].includes(event.event)) assert.equal(event.data.year, YEAR);
       }
       const refreshed = await client.get(`/competition/api/v1/score/score/public/${YEAR}`);

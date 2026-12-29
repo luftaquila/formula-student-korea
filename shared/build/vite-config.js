@@ -26,28 +26,26 @@ export function siteEnvConfigPlugin() {
   };
 }
 
-export function createViteConfig(serviceName, servicePort, options = {}) {
-  const { server = {}, build = {}, aliases = {} } = options;
+export function createViteConfig(serviceName, options = {}) {
+  const { apiPort, server = {}, build = {}, aliases = {} } = options;
 
   // Resolve from this module so nested Competition SPAs use the same shared root.
   const sharedDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
   const proxy = {
-    "/api": {
-      target: `http://localhost:${servicePort}`,
-      changeOrigin: true,
-    },
-    "/competition": {
-      target: "http://localhost:9200",
-      changeOrigin: true,
-    },
+    "/competition": { target: "http://localhost:9200", changeOrigin: true },
   };
+  if (apiPort) {
+    proxy["/api"] = { target: `http://localhost:${apiPort}`, changeOrigin: true };
+  } else {
+    // Vite's SPA fallback would otherwise return index.html for retired API URLs.
+    proxy[`^/(?:${serviceName}/)?api(?:/|[?]|$)`] = { bypass: () => false };
+  }
 
   return ({ mode }) => {
     const isProduction = mode === "production";
 
     return {
-
       base: isProduction ? `/${serviceName}/` : "",
       server: {
         ...server,

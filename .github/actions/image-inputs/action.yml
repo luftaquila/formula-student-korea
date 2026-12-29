@@ -1,0 +1,46 @@
+name: Classify image inputs
+description: Match changed paths to the service images that consume them
+outputs:
+  images:
+    description: JSON array of service names, optional application ports and change flags
+    value: ${{ steps.classify.outputs.images }}
+runs:
+  using: composite
+  steps:
+    - uses: dorny/paths-filter@v4
+      id: filter
+      if: github.event_name != 'workflow_dispatch'
+      with:
+        # Match positive and negative patterns on the same file. A mixed
+        # change still selects Competition when any application file changes.
+        predicate-quantifier: every
+        filters: |
+          shared: ['shared/**']
+          dockerfile-service: ['{Dockerfile.service,entrypoint.sh}']
+          docker-context: ['{.dockerignore,package.json,pnpm-lock.yaml,pnpm-workspace.yaml}']
+          auth: ['auth/**']
+          competition:
+            - 'competition/**'
+            - '!competition/modules/traffic/device/**'
+            - '!competition/modules/traffic/assets/**'
+          email: ['email/**']
+          course: ['course/**']
+          calendar: ['calendar/**']
+          caddy: ['landing/**']
+
+    - id: classify
+      shell: bash
+      env:
+        MATCHES: ${{ steps.filter.outputs.changes }}
+        DISPATCH: ${{ github.event_name == 'workflow_dispatch' }}
+      run: |
+        if [ "$DISPATCH" = true ]; then MATCHES='["shared"]'; fi
+        images=$(jq -cn --argjson matched "$MATCHES" '
+          def changed($name): ($matched | index($name)) != null;
+          [
+            {service:"auth", port:9100}, {service:"competition", port:9200},
+            {service:"email", port:9900}, {service:"course", port:10000},
+            {service:"calendar", port:11000}, {service:"caddy"}
+          ] | map(. + {changed: (changed(.service) or changed("shared") or changed("docker-context")
+            or (.service != "caddy" and changed("dockerfile-service")))})')
+        echo "images=$images" >> "$GITHUB_OUTPUT"

@@ -1,3 +1,4 @@
+import { before, after, beforeEach, afterEach } from 'node:test';
 import { createJWT } from '../../shared/server/express-setup.mjs';
 import { expandPermissions } from '../../shared/common/access-control.js';
 import { parseSiteConfig } from '../../shared/common/site-config.js';
@@ -39,16 +40,81 @@ export function createClient(baseUrl) {
 }
 
 export function startServer(app) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const server = app.listen(0, () => {
+      server.off('error', reject);
       const port = server.address().port;
       resolve({ server, baseUrl: `http://localhost:${port}` });
     });
+    server.once('error', reject);
   });
 }
 
 export function stopServer(server) {
   return new Promise((resolve) => server.close(resolve));
+}
+
+// The fixture owns this directory, the factory's local DB and the listener.
+// Factory-specific setup runs before listen, and stop hooks run while the DB is open.
+export async function startTestApp(factory, options = {}, { initialize, stop } = {}) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'fsk-app-'));
+  const dbPath = path.join(directory, 'data.db');
+  const uploadsDir = path.join(directory, 'uploads');
+  let service, started, closing;
+
+  async function dispose() {
+    const failures = [];
+    async function attempt(fn) {
+      try { await fn(); } catch (error) { failures.push(error); }
+    }
+    const stopped = started && stopServer(started.server);
+    if (service) {
+      await attempt(() => service.closeSse?.());
+      await attempt(() => stop?.(service));
+      await attempt(() => started?.server.closeAllConnections());
+      await attempt(() => stopped);
+      await attempt(() => service.drain?.());
+      await attempt(() => service.close?.());
+      if (!options.db && service.db?.open) await attempt(() => service.db.close());
+    }
+    await attempt(() => fs.rmSync(directory, { recursive: true, force: true }));
+    if (failures.length) throw new AggregateError(failures, 'Test app cleanup failed');
+  }
+
+  try {
+    service = await factory({ ...options, dbPath, uploadsDir });
+    await initialize?.(service, { directory, dbPath, uploadsDir });
+    started = await startServer(service.app);
+    return {
+      ...started, service, db: service.db, directory, dbPath, uploadsDir,
+      client: createClient(started.baseUrl),
+      close: () => closing ??= dispose(),
+    };
+  } catch (error) {
+    try { await dispose(); } catch (cleanupError) {
+      throw new AggregateError([error, ...cleanupError.errors], 'Test app setup and cleanup failed');
+    }
+    throw error;
+  }
+}
+
+// Lazily bind one app per suite, or per test when cases mutate shared state.
+export function useTestApp(start, { perTest = false } = {}) {
+  const fixture = {};
+  const setup = perTest ? beforeEach : before;
+  const teardown = perTest ? afterEach : after;
+  setup(async () => { Object.assign(fixture, await start()); });
+  teardown(() => fixture.close?.());
+  return fixture;
+}
+
+// Inject a fault at statement preparation while retaining the real SQLite DB.
+export function interceptPrepare(t, db, check) {
+  const prepare = db.prepare.bind(db);
+  t.mock.method(db, 'prepare', sql => {
+    check(sql);
+    return prepare(sql);
+  });
 }
 
 export async function waitForCondition(check, {

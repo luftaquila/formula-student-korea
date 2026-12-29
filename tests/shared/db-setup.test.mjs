@@ -5,7 +5,7 @@ import { tmpDbPath, cleanup } from '../helpers/test-utils.mjs';
 
 const require = createRequire(import.meta.url);
 const Database = require('../../auth/node_modules/better-sqlite3');
-import { createDatabase, addColumn, parseLegacyTimestamp, rebuildTable } from '../../shared/server/db-setup.mjs';
+import { assertIdentifier, createDatabase, addColumn, parseLegacyTimestamp, rebuildTable } from '../../shared/server/db-setup.mjs';
 
 let dbPath, db;
 
@@ -74,7 +74,6 @@ describe('addColumn', () => {
   });
 });
 
-import { assertIdentifier } from '../../shared/server/db-setup.mjs';
 
 describe('assertIdentifier', () => {
   it('accepts valid SQL identifiers', () => {

@@ -72,6 +72,10 @@ jobs:
   # are pulled. A change to shared/, Dockerfile.service, entrypoint.sh, or the
   # root package-manager files rebuilds everything; landing/ rebuilds caddy.
   changes:
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     outputs:
@@ -81,72 +85,22 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - uses: dorny/paths-filter@v4
-        id: filter
-        with:
-          filters: |
-            shared:
-              - 'shared/**'
-            dockerfile-service:
-              - 'Dockerfile.service'
-              - 'entrypoint.sh'
-            docker-context:
-              - '.dockerignore'
-              - 'package.json'
-              - 'pnpm-lock.yaml'
-              - 'pnpm-workspace.yaml'
-            landing:
-              - 'landing/**'
-            auth:
-              - 'auth/**'
-            competition:
-              - 'competition/**'
-            email:
-              - 'email/**'
-            course:
-              - 'course/**'
-            calendar:
-              - 'calendar/**'
+      - id: inputs
+        uses: ./.github/actions/image-inputs
 
       - name: Plan builds vs pulls
         id: plan
         env:
-          SHARED: ${{ steps.filter.outputs.shared }}
-          DOCKERFILE_SVC: ${{ steps.filter.outputs.dockerfile-service }}
-          DOCKER_CONTEXT: ${{ steps.filter.outputs.docker-context }}
-          LANDING: ${{ steps.filter.outputs.landing }}
-          F_AUTH: ${{ steps.filter.outputs.auth }}
-          F_COMPETITION: ${{ steps.filter.outputs.competition }}
-          F_EMAIL: ${{ steps.filter.outputs.email }}
-          F_COURSE: ${{ steps.filter.outputs.course }}
-          F_CALENDAR: ${{ steps.filter.outputs.calendar }}
+          IMAGES: ${{ steps.inputs.outputs.images }}
         run: |
-          declare -A F=(
-            [auth]="$F_AUTH" [competition]="$F_COMPETITION"
-            [email]="$F_EMAIL" [course]="$F_COURSE" [calendar]="$F_CALENDAR"
-          )
-          STD=(auth competition email course calendar)
-          rebuild_all=false
-          if [ "$SHARED" = "true" ] || [ "$DOCKERFILE_SVC" = "true" ] || [ "$DOCKER_CONTEXT" = "true" ]; then rebuild_all=true; fi
-          build=(); pull=()
-          for svc in "${STD[@]}"; do
-            if [ "$rebuild_all" = "true" ] || [ "${F[$svc]}" = "true" ]; then
-              build+=("$svc")
-            else
-              pull+=("$svc")
-            fi
-          done
-          targets=("${build[@]}")
-          if [ "$LANDING" = "true" ] || [ "$SHARED" = "true" ] || [ "$DOCKER_CONTEXT" = "true" ]; then
-            targets+=("caddy-local"); pull_caddy=false
-          else
-            pull_caddy=true
-          fi
-          bake=$(IFS=,; echo "${targets[*]}")
-          pull_std=$(IFS=' '; echo "${pull[*]}")
-          echo "bake_targets=$bake" >> "$GITHUB_OUTPUT"
-          echo "pull_std=$pull_std" >> "$GITHUB_OUTPUT"
-          echo "pull_caddy=$pull_caddy" >> "$GITHUB_OUTPUT"
+          bake=$(jq -r '[.[] | select(.changed) | if .service == "caddy" then "caddy-local" else .service end] | join(",")' <<< "$IMAGES")
+          pull_std=$(jq -r '[.[] | select(.service != "caddy" and (.changed | not)) | .service] | join(" ")' <<< "$IMAGES")
+          pull_caddy=$(jq -r '.[] | select(.service == "caddy") | .changed | not' <<< "$IMAGES")
+          {
+            echo "bake_targets=$bake"
+            echo "pull_std=$pull_std"
+            echo "pull_caddy=$pull_caddy"
+          } >> "$GITHUB_OUTPUT"
           echo "Plan: build=[$bake]  pull_std=[$pull_std]  pull_caddy=$pull_caddy"
 
       # A PR can be rebased immediately after another PR merges while main's
@@ -430,9 +384,11 @@ jobs:
           fi
           bake=$(IFS=,; echo "${build[*]}")
           pull_std=$(IFS=' '; echo "${pull[*]}")
-          echo "bake_targets=$bake" >> "$GITHUB_OUTPUT"
-          echo "pull_std=$pull_std" >> "$GITHUB_OUTPUT"
-          echo "pull_caddy=$PULL_CADDY" >> "$GITHUB_OUTPUT"
+          {
+            echo "bake_targets=$bake"
+            echo "pull_std=$pull_std"
+            echo "pull_caddy=$PULL_CADDY"
+          } >> "$GITHUB_OUTPUT"
           echo "Shard plan: build=[$bake] pull_std=[$pull_std] pull_caddy=$PULL_CADDY"
 
       - name: Create .env

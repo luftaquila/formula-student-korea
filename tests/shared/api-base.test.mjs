@@ -1,10 +1,15 @@
 import { afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { createApiClient, serviceUrls } from "../../shared/browser/api-base.js";
 
-const source = (await readFile(new URL("../../shared/browser/api-base.js", import.meta.url), "utf8"))
-  .replace("import.meta.env.PROD", "false");
-const { createApiClient } = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
+test("HTTP and event endpoints share the deployed base and the Competition proxy", () => {
+  for (const prod of [true, false]) {
+    const competition = serviceUrls("/competition/api/v1/score", prod);
+    assert.equal(competition.url("/api/score/events"), "/competition/api/v1/score/score/events");
+    assert.equal(serviceUrls("/competition/api/v1", prod).url("/teams"), "/competition/api/v1/teams");
+    assert.equal(serviceUrls("/calendar", prod).url("/api/events"), (prod ? "/calendar" : "") + "/api/events");
+  }
+});
 
 let originalFetch;
 

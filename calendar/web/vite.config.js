@@ -3,5 +3,5 @@ import { createViteConfig, siteEnvConfigPlugin } from "../../shared/build/vite-c
 
 export default (env) => ({
   plugins: [vue(), siteEnvConfigPlugin()],
-  ...createViteConfig("calendar", 11000)(env),
+  ...createViteConfig("calendar", { apiPort: 11000 })(env),
 });
