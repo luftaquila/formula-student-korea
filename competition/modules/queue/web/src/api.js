@@ -119,16 +119,17 @@ export async function enterBooth(type, boothNum, num) {
   });
 }
 
-export async function exitBooth(type, boothNum) {
-  await request(`/api/admin/booths/${type}/${boothNum}/exit`, {
+export async function exitBooth(type, { booth_num, occupied_by, entered_at }) {
+  await request(`/api/admin/booths/${type}/${booth_num}/exit`, {
     method: "POST",
+    body: JSON.stringify({ occupied_by, entered_at }),
   });
 }
 
-export async function setBoothTimerPaused(type, boothNum, paused) {
-  const res = await request(`/api/admin/booths/${type}/${boothNum}/timer`, {
+export async function setBoothTimerPaused(type, { booth_num, occupied_by, entered_at }, paused) {
+  const res = await request(`/api/admin/booths/${type}/${booth_num}/timer`, {
     method: "PATCH",
-    body: JSON.stringify({ paused }),
+    body: JSON.stringify({ occupied_by, entered_at, paused }),
   });
   return res.json();
 }
@@ -192,26 +193,21 @@ export async function getStatsTimerange(year) {
   return res.json();
 }
 
-export async function getStats(params = {}) {
+async function requestStats(path, params) {
   const query = new URLSearchParams();
-  if (params.year) query.set("year", params.year);
-  if (params.from) query.set("from", params.from);
-  if (params.to) query.set("to", params.to);
-  if (params.inspection) query.set("inspection", params.inspection);
-  const qs = query.toString();
-  const res = await request(`/api/admin/stats${qs ? `?${qs}` : ""}`);
+  for (const key of ["year", "from", "to", "inspection"]) {
+    if (params[key] != null && params[key] !== "") query.set(key, params[key]);
+  }
+  const res = await request(`/api/admin/stats${path}${query.size ? `?${query}` : ""}`);
   return res.json();
 }
 
-export async function getTeamStats(num, params = {}) {
-  const query = new URLSearchParams();
-  if (params.year) query.set("year", params.year);
-  if (params.from) query.set("from", params.from);
-  if (params.to) query.set("to", params.to);
-  if (params.inspection) query.set("inspection", params.inspection);
-  const qs = query.toString();
-  const res = await request(`/api/admin/stats/${num}${qs ? `?${qs}` : ""}`);
-  return res.json();
+export function getStats(params = {}) {
+  return requestStats("", params);
+}
+
+export function getTeamStats(num, params = {}) {
+  return requestStats(`/${num}`, params);
 }
 
 /* ============================================

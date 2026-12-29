@@ -19,10 +19,8 @@ export function createQueueStore({
   }
 
   function activeTeam(num, year = currentYear()) {
-    if (options.teamStore) {
-      return options.teamStore.getByNumber(year, num, { includeInactive: false });
-    }
-    return { id: null, year, number: num, active: true };
+    if (!options.teamStore) throw new Error("Competition team store is required");
+    return options.teamStore.getByNumber(year, num, { includeInactive: false });
   }
 
   function requestTeamActivity(req, res, { action, num, year = currentYear() }) {
@@ -47,7 +45,7 @@ export function createQueueStore({
   }
 
   function parseYearQuery(value) {
-    if (value == null || value === "") return currentYear();
+    if (value === undefined || value === "") return currentYear();
     const check = validateYear(value);
     return check.valid ? check.value : null;
   }
@@ -86,38 +84,39 @@ export function createQueueStore({
     );
   }
 
-  function getAllInspections(year = currentYear()) {
-    return withInspectionLengths(db.prepare("SELECT * FROM inspection").all(), year).map(
-      (inspection) => {
-        const settings = getInspectionSettings(inspection.type);
-        return {
-          ...inspection,
-          sms: settings.sms ? 1 : 0,
-          sms_rank: settings.smsRank,
-          cancel_penalty: settings.cancelPenalty,
-        };
-      },
+  function readInspectionSettings(types) {
+    const keys = types.flatMap((type) =>
+      INSPECTION_SETTING_FIELDS.map((field) => inspectionSettingKey(type, field)),
     );
+    if (!keys.length) return new Map();
+    const rows = db
+      .prepare(`SELECT key, value FROM settings WHERE key IN (${keys.map(() => "?").join(",")})`)
+      .all(...keys);
+    const stored = new Map(rows.map(({ key, value }) => [key, value]));
+    const result = new Map();
+    for (const type of types) {
+      const read = (field) => normalizeInspectionSetting(field, stored.get(inspectionSettingKey(type, field)));
+      result.set(type, {
+        sms: read("sms") === "TRUE",
+        smsRank: Number(read("sms_rank")),
+        cancelPenalty: Number(read("cancel_penalty")),
+      });
+    }
+    return result;
+  }
+
+  function getAllInspections(year = currentYear()) {
+    const rows = withInspectionLengths(db.prepare("SELECT * FROM inspection").all(), year);
+    const settings = readInspectionSettings(rows.map((row) => row.type));
+    return rows.map((row) => {
+      const { sms, smsRank, cancelPenalty } = settings.get(row.type);
+      return { ...row, sms: Number(sms), sms_rank: smsRank, cancel_penalty: cancelPenalty };
+    });
   }
 
   function getInspectionSettings(type) {
     if (!Object.hasOwn(inspections, type)) return null;
-    const values = Object.fromEntries(
-      INSPECTION_SETTING_FIELDS.map((field) => [
-        field,
-        normalizeInspectionSetting(
-          field,
-          db
-            .prepare("SELECT value FROM settings WHERE key = ?")
-            .get(inspectionSettingKey(type, field))?.value,
-        ),
-      ]),
-    );
-    return {
-      sms: values.sms === "TRUE",
-      smsRank: Number(values.sms_rank),
-      cancelPenalty: Number(values.cancel_penalty),
-    };
+    return readInspectionSettings([type]).get(type);
   }
 
   function getCurrentEntry(num, year) {
@@ -289,6 +288,10 @@ export function createQueueStore({
     return [inspection, year, inspection, year, inspection, year];
   }
 
+  function getAdvanceTarget(type, year, rank) {
+    return getQueueStmt(type, "offset").get(...getQueueParams(type, year), rank - 1);
+  }
+
   function getQueueRankRow(inspection, num, year) {
     return getQueueStmt(inspection, "rank").get(...getQueueParams(inspection, year), num);
   }
@@ -298,6 +301,12 @@ export function createQueueStore({
    ============================================ */
 
   // 부스 목록 조회 헬퍼
+  function getBooth(type, boothNum) {
+    const booth = db.prepare("SELECT * FROM booth WHERE inspection = ? AND booth_num = ?").get(type, boothNum);
+    if (!booth) throw { status: 400, message: "존재하지 않는 부스입니다." };
+    return booth;
+  }
+
   function getBoothsForType(type) {
     return db
       .prepare(
@@ -332,7 +341,9 @@ export function createQueueStore({
     getQueueRow,
     getQueueStmt,
     getQueueParams,
+    getAdvanceTarget,
     getQueueRankRow,
+    getBooth,
     getBoothsForType,
     getEntries,
   };

@@ -1,18 +1,15 @@
+import { createBackgroundTasks } from "../../../../../shared/server/background-tasks.mjs";
 import {
   createSmsClient,
   createThrottledSkipWarning,
 } from "../../../../../shared/server/sms-client.mjs";
 import { inspectionQueueRankSms } from "../../../../../shared/common/sms-template.mjs";
-import { currentCompetitionYear } from "../../../../../shared/common/competition-year.mjs";
 
 export function createQueueSms({
   logger,
   options,
   site,
-  getInspectionSettings,
-  currentYear,
-  getQueueStmt,
-  getQueueParams,
+  getAdvanceTarget,
   inspections,
 }) {
   // Competition 은 이 클라이언트를 Registration 에도 넘겨 한 프로세스가 SENS 자격
@@ -25,22 +22,20 @@ export function createQueueSms({
   });
 
   const loadSmsConfig = smsClient.loadConfig;
+  const { track, drain, hasPendingTasks } = createBackgroundTasks();
 
   // SMS 켜져 있는데 설정을 못 쓰는 상태의 skip 경고(60초 스로틀) — 발송마다 쌓이지 않게.
   // Registration 의 registration.sms_skip 과 같은 규칙을 공유한다.
   const warnSmsSkipThrottled = createThrottledSkipWarning(logger, "sms.skip");
 
-  function sendSmsNotification(type, prev) {
+  function sendSmsNotification({ type, year, advance }) {
+    if (!advance) return;
+    const { rank, previousNum } = advance;
     let target;
     try {
-      const settings = getInspectionSettings(type);
-      if (!settings?.sms) return;
+      target = getAdvanceTarget(type, year, rank);
 
-      const year = currentYear();
-      const smsRank = settings.smsRank;
-      target = getQueueStmt(type, "offset").get(...getQueueParams(type, year), smsRank - 1);
-
-      if (target && (!prev || target.num !== prev.num)) {
+      if (target && target.num !== previousNum) {
         if (!smsClient.isAvailable()) {
           warnSmsSkipThrottled({
             reason: "SMS 설정을 사용할 수 없습니다(email 서비스 미응답 또는 설정 미완성)",
@@ -49,15 +44,15 @@ export function createQueueSms({
           });
           return;
         }
-        smsClient
+        const result = smsClient
           .send(
             target.phone,
             inspectionQueueRankSms({
               shortName: site.shortName,
-              year: currentCompetitionYear(),
+              year,
               num: target.num,
               inspection: inspections[type],
-              rank: smsRank,
+              rank,
             }),
           )
           .then(
@@ -79,11 +74,12 @@ export function createQueueSms({
                 type,
               }),
           );
+        track(result);
       }
     } catch (e) {
       logger.warn(null, "sms.send", { error: String(e), num: target?.num, type });
     }
   }
 
-  return { smsClient, loadSmsConfig, sendSmsNotification };
+  return { smsClient, loadSmsConfig, sendSmsNotification, drain, hasPendingTasks };
 }

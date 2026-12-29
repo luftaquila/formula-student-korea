@@ -116,7 +116,7 @@ export function createCompetitionApp(options = {}) {
     ...common,
     staticRoot: staticRoots.queue,
     teamStore: teams.store,
-    mutationGuard: guarded("queue"),
+    assertWriteYear: assertCurrentCompetitionYear,
     smsRequest: options.smsRequest,
     smsConfig: options.smsConfig,
     fetchImpl: options.fetchImpl,

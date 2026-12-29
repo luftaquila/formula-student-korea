@@ -1,188 +1,55 @@
 import { test, expect } from "@playwright/test";
 import { storageStatePath } from "../helpers/utils.mjs";
 import { getAuthCookie, BASE_URL } from "../helpers/auth.mjs";
+import { createInspectionQueue } from "../helpers/inspection-queue.mjs";
 
-// Queue booth occupancy guards, public booth/state reads, rate limiting, and
-// settings read scoping (API-level). Endpoints/roles verified against
-// competition/modules/queue/index.mjs:
-//   - PATCH /api/admin/booths/:type/config            -> queue.manage
-//   - POST  /api/admin/booths/:type/:boothNum/enter   -> queue.operate
-//   - POST  /api/admin/booths/:type/:boothNum/exit    -> queue.operate
-//   - GET   /api/booths/all, /api/booths/:type        -> public (null)
-//   - POST  /api/state/:num                           -> public (null), rateLimit (>30/min -> 429)
-//   - GET   /api/admin/settings/:type                    -> queue.operate
-//
-// This file owns two entries on the tilting queue. The only sibling spec using
-// that queue scopes its cleanup to entry 95, so it cannot register or drain the
-// entries below. Setup failures are therefore real failures rather than reasons
-// to skip the assertion under test.
+// Entries 96 and 97 share the tilting queue with the lookup spec (entry 95).
 const TYPE = "tilting";
 const STATE_NUM = 96;
 const BOOTH_NUM = 97;
-const MY_NUMS = [STATE_NUM, BOOTH_NUM];
-
-function managerHeaders() {
-  return { "Content-Type": "application/json", Cookie: getAuthCookie("operationsManager") };
-}
-function adminHeaders() {
-  return { "Content-Type": "application/json", Cookie: getAuthCookie("admin") };
-}
-function officialHeaders() {
-  return { "Content-Type": "application/json", Cookie: getAuthCookie("operationsOperator") };
-}
-
-async function getQueue(type = TYPE) {
-  const res = await fetch(`${BASE_URL}/competition/api/v1/queue/admin/inspection/${type}`, {
-    headers: { Cookie: getAuthCookie("operationsOperator") },
-  });
-  return res.ok ? res.json() : [];
-}
-
-async function getBooths(type = TYPE) {
-  const res = await fetch(`${BASE_URL}/competition/api/v1/queue/admin/booths/${type}`, {
-    headers: { Cookie: getAuthCookie("operationsOperator") },
-  });
-  return res.ok ? res.json() : [];
-}
-
-async function getBoothCount(type = TYPE) {
-  // booth_config is not exposed directly; the booth list length is the count.
-  return (await getBooths(type)).length;
-}
-
-async function enterBooth(type, boothNum, num) {
-  return fetch(`${BASE_URL}/competition/api/v1/queue/admin/booths/${type}/${boothNum}/enter`, {
-    method: "POST",
-    headers: officialHeaders(),
-    body: JSON.stringify({ num }),
-  });
-}
-
-async function exitBooth(type, boothNum) {
-  return fetch(`${BASE_URL}/competition/api/v1/queue/admin/booths/${type}/${boothNum}/exit`, {
-    method: "POST",
-    headers: officialHeaders(),
-  });
-}
 
 async function setBoothCount(type, count) {
   return fetch(`${BASE_URL}/competition/api/v1/queue/admin/booths/${type}/config`, {
     method: "PATCH",
-    headers: adminHeaders(),
+    headers: { "Content-Type": "application/json", Cookie: getAuthCookie("admin") },
     body: JSON.stringify({ count }),
   });
 }
 
-async function register(num, type = TYPE) {
-  return fetch(`${BASE_URL}/competition/api/v1/queue/admin/register/${type}`, {
-    method: "POST",
-    headers: adminHeaders(),
-    body: JSON.stringify({ num, phone: "01000000000" }),
-  });
-}
-
-// Remove only the entry nums this file owns: free any booth they occupy, then
-// drain them from the queue via enter+exit (which applies no cancel penalty).
-// We deliberately do NOT drain other nums so we never disturb sibling specs.
-async function releaseMyNums() {
-  const booths = await getBooths();
-  for (const b of booths) {
-    if (b.occupied_by !== null && MY_NUMS.includes(b.occupied_by)) {
-      await exitBooth(TYPE, b.booth_num).catch(() => {});
-    }
-  }
-  const queue = await getQueue();
-  for (const item of queue) {
-    if (!MY_NUMS.includes(item.num)) continue;
-    const booths2 = await getBooths();
-    const free = booths2.find((b) => b.active && b.occupied_by === null);
-    if (!free) break;
-    await enterBooth(TYPE, free.booth_num, item.num).catch(() => {});
-    await exitBooth(TYPE, free.booth_num).catch(() => {});
-  }
-}
-
 test.describe("Queue booth occupancy + public scoping", () => {
-  let originalPenalty;
-
-  test.beforeAll(async () => {
-    // Drop cancel penalty to 0 so register/enter churn never trips a penalty.
-    // This spec changes only the tilting inspection setting.
-    const res = await fetch(`${BASE_URL}/competition/api/v1/queue/admin/settings/${TYPE}`, {
-      headers: { Cookie: getAuthCookie("operationsManager") },
-    });
-    originalPenalty = (await res.json()).cancelPenalty;
-    await fetch(`${BASE_URL}/competition/api/v1/queue/admin/settings/${TYPE}`, {
-      method: "PATCH",
-      headers: managerHeaders(),
-      body: JSON.stringify({ cancelPenalty: 0 }),
-    });
-  });
-
-  test.afterAll(async () => {
-    await releaseMyNums();
-    if (originalPenalty !== undefined) {
-      await fetch(`${BASE_URL}/competition/api/v1/queue/admin/settings/${TYPE}`, {
-        method: "PATCH",
-        headers: managerHeaders(),
-        body: JSON.stringify({ cancelPenalty: originalPenalty }),
-      });
-    }
-  });
-
-  test.beforeEach(async () => {
-    await releaseMyNums();
-  });
-
-  test.afterEach(async () => {
-    await releaseMyNums();
-  });
+  const queue = createInspectionQueue(TYPE, { manager: getAuthCookie("admin") });
+  test.afterEach(() => queue.cleanup());
 
   test("shrinking booth count is blocked while a booth is occupied", async () => {
     // Work relative to the current count and restore it exactly.
-    const startCount = await getBoothCount();
+    const startCount = (await queue.booths()).length;
     const grownCount = startCount + 1;
 
-    // Grow by one booth with queue.manage.
-    const grow = await setBoothCount(TYPE, grownCount);
-    expect(grow.status).toBe(200);
+    await queue.ensureBooths(grownCount);
+    await queue.register(BOOTH_NUM);
+    await queue.enter(BOOTH_NUM, grownCount);
 
-    try {
-      // Register our entry and occupy the NEW highest booth — the one a shrink
-      // back to startCount would try to remove first.
-      const reg = await register(BOOTH_NUM);
-      expect(reg.status).toBe(201);
+    // Confirm occupancy immediately before the guarded action, so the 400 we
+    // assert can only come from the occupancy guard.
+    let booths = await queue.booths();
+    const top = booths.find((b) => b.booth_num === grownCount);
+    expect(top?.occupied_by).toBe(BOOTH_NUM);
 
-      const enter = await enterBooth(TYPE, grownCount, BOOTH_NUM);
-      expect(enter.status).toBe(200);
+    // Shrinking below the occupied booth must be rejected with 400.
+    const shrink = await setBoothCount(TYPE, startCount);
+    expect(shrink.status).toBe(400);
+    expect(await shrink.text()).toContain("사용 중이므로 삭제할 수 없습니다");
 
-      // Confirm occupancy immediately before the guarded action, so the 400 we
-      // assert can only come from the occupancy guard.
-      let booths = await getBooths();
-      const top = booths.find((b) => b.booth_num === grownCount);
-      expect(top?.occupied_by).toBe(BOOTH_NUM);
+    // The shrink is atomic: the occupied top booth still exists.
+    booths = await queue.booths();
+    const stillThere = booths.find((b) => b.booth_num === grownCount);
+    expect(stillThere).toBeDefined();
+    expect(stillThere.occupied_by).toBe(BOOTH_NUM);
 
-      // Shrinking below the occupied booth must be rejected with 400.
-      const shrink = await setBoothCount(TYPE, startCount);
-      expect(shrink.status).toBe(400);
-      expect(await shrink.text()).toContain("사용 중이므로 삭제할 수 없습니다");
-
-      // The shrink is atomic: the occupied top booth still exists.
-      booths = await getBooths();
-      const stillThere = booths.find((b) => b.booth_num === grownCount);
-      expect(stillThere).toBeDefined();
-      expect(stillThere.occupied_by).toBe(BOOTH_NUM);
-
-      // Freeing it lets the shrink succeed.
-      const exit = await exitBooth(TYPE, grownCount);
-      expect(exit.status).toBe(200);
-      const shrinkAgain = await setBoothCount(TYPE, startCount);
-      expect(shrinkAgain.status).toBe(200);
-    } finally {
-      // Best-effort restore to the original count regardless of where we bailed.
-      await exitBooth(TYPE, grownCount).catch(() => {});
-      await setBoothCount(TYPE, startCount).catch(() => {});
-    }
+    // Freeing it lets the shrink succeed.
+    await queue.exit(grownCount);
+    const shrinkAgain = await setBoothCount(TYPE, startCount);
+    expect(shrinkAgain.status).toBe(200);
   });
 
   test("public booth read endpoints return 200 unauthenticated", async ({ request }) => {
@@ -202,8 +69,7 @@ test.describe("Queue booth occupancy + public scoping", () => {
   });
 
   test("state lookup is entry-only and the retired phone POST stays unavailable", async ({ request }) => {
-    const reg = await register(STATE_NUM);
-    expect(reg.status).toBe(201);
+    await queue.register(STATE_NUM);
 
     const state = await request.get(`/competition/api/v1/queue/state/${STATE_NUM}`);
     expect(state.status()).toBe(200);

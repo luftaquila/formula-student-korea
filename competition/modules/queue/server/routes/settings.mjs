@@ -1,5 +1,6 @@
 export function registerSettingsRoutes({
   app,
+  write,
   validateInspection,
   dbRun,
   getInspectionSettings,
@@ -18,12 +19,12 @@ export function registerSettingsRoutes({
     if (!typeValidation.valid) return res.status(400).send(typeValidation.error);
 
     const result = dbRun(() => getInspectionSettings(typeValidation.value));
-    if (!result.success) return res.status(result.status).send(result.error);
+    if (!result.success) return logger.dbFailure(req, res, result, "settings.get", req.params.type);
     res.json(result.result);
   });
 
   // PATCH /api/admin/settings/:type - 검차별 SMS/취소 페널티 설정 변경
-  app.patch("/api/admin/settings/:type", (req, res) => {
+  app.patch("/api/admin/settings/:type", write.current, (req, res) => {
     const type = req.params.type;
     const body = req.body || {};
     const rejectUpdate = (reason, message) => {

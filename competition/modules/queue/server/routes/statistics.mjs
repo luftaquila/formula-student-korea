@@ -1,8 +1,53 @@
 import { competitionYearBounds } from "../../../../../shared/common/competition-year.mjs";
 import { validateEntryNum } from "../../../../../shared/common/validation.mjs";
 
+function timeBound(value) {
+  if (value === undefined) return null;
+  return typeof value === "string" && /^[0-9]+$/.test(value) && Number.isSafeInteger(Number(value))
+    ? Number(value)
+    : NaN;
+}
+
+// 합계에는 구간 안에서 시작하고 끝난 점유만 포함한다. 타임라인은 겹치는 세션의
+// 입차와 출차를 따로 표시하므로 아직 출차하지 않은 세션도 포함한다.
+function statisticsFilters({ year, inspection, from, to }, num) {
+  function conditions(table, lower, upper, extra = []) {
+    const where = ["year = ?", ...extra];
+    const params = [year];
+    if (num == null) {
+      where.push(`NOT EXISTS (
+        SELECT 1 FROM competition_inactive_team s
+        WHERE s.year = ${table}.year AND s.team_num = ${table}.num
+      )`);
+    } else {
+      where.push("num = ?");
+      params.push(num);
+    }
+    if (inspection) {
+      where.push("inspection = ?");
+      params.push(inspection);
+    }
+    if (from != null) {
+      where.push(lower);
+      params.push(from);
+    }
+    if (to != null) {
+      where.push(upper);
+      params.push(to);
+    }
+    return { where: `WHERE ${where.join(" AND ")}`, params };
+  }
+  return {
+    events: conditions("queue_log", "timestamp >= ?", "timestamp <= ?"),
+    completed: conditions("booth_log", "entered_at >= ?", "exited_at <= ?", ["exited_at IS NOT NULL"]),
+    overlapping: conditions("booth_log", "(exited_at IS NULL OR exited_at >= ?)", "entered_at <= ?"),
+    inRange: (ts) => ts != null && (from == null || ts >= from) && (to == null || ts <= to),
+  };
+}
+
 export function registerStatisticsRoutes({
   app,
+  logger,
   parseYearQuery,
   dbRun,
   db,
@@ -50,67 +95,34 @@ export function registerStatisticsRoutes({
       };
     });
 
-    if (!result.success) {
-      return res.status(result.status).send(result.error);
-    }
+    if (!result.success) return logger.dbFailure(req, res, result, "queue.stats_timerange", String(year), { year });
 
     res.json(result.result);
   });
 
+  function readScope(query, res) {
+    const year = parseYearQuery(query.year);
+    const { inspection } = query;
+    const from = timeBound(query.from);
+    const to = timeBound(query.to);
+    if (year == null) {
+      res.status(400).send("올바르지 않은 연도입니다.");
+    } else if (inspection && (typeof inspection !== "string" || !validateInspection(inspection).valid)) {
+      res.status(400).send("검차 종류가 올바르지 않습니다.");
+    } else if (Number.isNaN(from) || Number.isNaN(to) || (from != null && to != null && from > to)) {
+      res.status(400).send("올바르지 않은 시간 범위입니다.");
+    } else {
+      return { year, inspection, from, to };
+    }
+    return null;
+  }
+
   // GET /api/admin/stats - 전체 팀별 통계 조회
   app.get("/api/admin/stats", (req, res) => {
-    const { from, to, inspection } = req.query;
-    const year = parseYearQuery(req.query.year);
-    if (year == null) return res.status(400).send("올바르지 않은 연도입니다.");
-
-    if (inspection) {
-      const typeValidation = validateInspection(inspection);
-      if (!typeValidation.valid) {
-        return res.status(400).send(typeValidation.error);
-      }
-    }
-
-    const queueLogConditions = [
-      "year = ?",
-      `NOT EXISTS (
-    SELECT 1 FROM competition_inactive_team s
-    WHERE s.year = queue_log.year AND s.team_num = queue_log.num
-  )`,
-    ];
-    const queueLogParams = [year];
-    const boothLogConditions = [
-      "year = ?",
-      "exited_at IS NOT NULL",
-      `NOT EXISTS (
-    SELECT 1 FROM competition_inactive_team s
-    WHERE s.year = booth_log.year AND s.team_num = booth_log.num
-  )`,
-    ];
-    const boothLogParams = [year];
-
-    if (from) {
-      queueLogConditions.push("timestamp >= ?");
-      queueLogParams.push(Number(from));
-      boothLogConditions.push("entered_at >= ?");
-      boothLogParams.push(Number(from));
-    }
-    if (to) {
-      queueLogConditions.push("timestamp <= ?");
-      queueLogParams.push(Number(to));
-      boothLogConditions.push("exited_at <= ?");
-      boothLogParams.push(Number(to));
-    }
-    if (inspection) {
-      queueLogConditions.push("inspection = ?");
-      queueLogParams.push(inspection);
-      boothLogConditions.push("inspection = ?");
-      boothLogParams.push(inspection);
-    }
-
-    const queueLogWhere = queueLogConditions.length
-      ? `WHERE ${queueLogConditions.join(" AND ")}`
-      : "";
-    const boothLogWhere = `WHERE ${boothLogConditions.join(" AND ")}`;
+    const scope = readScope(req.query, res);
+    if (!scope) return;
+    const { year } = scope;
+    const { events, completed } = statisticsFilters(scope);
 
     const result = dbRun(() => {
       const queueStats = db
@@ -121,22 +133,22 @@ export function registerStatisticsRoutes({
         SUM(CASE WHEN event = 'cancel' THEN 1 ELSE 0 END) as cancellations,
         SUM(CASE WHEN event = 'enter' THEN 1 ELSE 0 END) as entries
       FROM queue_log
-      ${queueLogWhere}
+      ${events.where}
       GROUP BY num
     `,
         )
-        .all(...queueLogParams);
+        .all(...events.params);
 
       const boothStats = db
         .prepare(
           `
       SELECT num, SUM(exited_at - entered_at) as totalOccupyTime
       FROM booth_log
-      ${boothLogWhere}
+      ${completed.where}
       GROUP BY num
     `,
         )
-        .all(...boothLogParams);
+        .all(...completed.params);
 
       const statsMap = new Map();
       for (const row of queueStats) {
@@ -165,9 +177,7 @@ export function registerStatisticsRoutes({
       return Array.from(statsMap.values());
     });
 
-    if (!result.success) {
-      return res.status(result.status).send(result.error);
-    }
+    if (!result.success) return logger.dbFailure(req, res, result, "queue.stats", String(year), { year });
 
     res.json(result.result);
   });
@@ -180,62 +190,13 @@ export function registerStatisticsRoutes({
     }
 
     const num = numValidation.value;
-    const { from, to, inspection } = req.query;
-    const year = parseYearQuery(req.query.year);
-    if (year == null) return res.status(400).send("올바르지 않은 연도입니다.");
+    const scope = readScope(req.query, res);
+    if (!scope) return;
+    const { year } = scope;
     const activity = requestTeamActivity(req, res, { action: "stats.view", num, year });
     if (!activity.ok) return;
     if (!activity.active) return res.status(404).send("엔트리를 찾을 수 없습니다.");
-
-    if (inspection) {
-      const typeValidation = validateInspection(inspection);
-      if (!typeValidation.valid) {
-        return res.status(400).send(typeValidation.error);
-      }
-    }
-
-    const queueLogConditions = ["num = ?", "year = ?"];
-    const queueLogParams = [num, year];
-    const boothLogConditions = ["num = ?", "year = ?"];
-    const boothLogParams = [num, year];
-    const boothLogOccupyConditions = ["num = ?", "year = ?", "exited_at IS NOT NULL"];
-    const boothLogOccupyParams = [num, year];
-
-    // 타임라인용 boothLogConditions 는 구간과 "겹치는" 세션을 넉넉히 가져온다.
-    // 입차/출차 이벤트는 각자 자기 타임스탬프(entered_at/exited_at)로 아래에서
-    // 개별 필터링하므로, 여기서 exited_at 으로 행을 거르면 안 된다. 그렇게 하면
-    // 검차중(exited_at IS NULL) 세션이 통째로 빠져 입차 이벤트가 출차 전까지
-    // 숨겨지고, 출차 시 입차·출차가 동시에 나타나는 버그가 생긴다.
-    if (from) {
-      queueLogConditions.push("timestamp >= ?");
-      queueLogParams.push(Number(from));
-      // from 이전에 이미 종료된 세션만 제외(검차중 세션은 유지)
-      boothLogConditions.push("(exited_at IS NULL OR exited_at >= ?)");
-      boothLogParams.push(Number(from));
-      boothLogOccupyConditions.push("entered_at >= ?");
-      boothLogOccupyParams.push(Number(from));
-    }
-    if (to) {
-      queueLogConditions.push("timestamp <= ?");
-      queueLogParams.push(Number(to));
-      // to 이후에 시작한 세션만 제외
-      boothLogConditions.push("entered_at <= ?");
-      boothLogParams.push(Number(to));
-      boothLogOccupyConditions.push("exited_at <= ?");
-      boothLogOccupyParams.push(Number(to));
-    }
-    if (inspection) {
-      queueLogConditions.push("inspection = ?");
-      queueLogParams.push(inspection);
-      boothLogConditions.push("inspection = ?");
-      boothLogParams.push(inspection);
-      boothLogOccupyConditions.push("inspection = ?");
-      boothLogOccupyParams.push(inspection);
-    }
-
-    const queueLogWhere = `WHERE ${queueLogConditions.join(" AND ")}`;
-    const boothLogWhere = `WHERE ${boothLogConditions.join(" AND ")}`;
-    const boothLogOccupyWhere = `WHERE ${boothLogOccupyConditions.join(" AND ")}`;
+    const { events, completed, overlapping, inRange } = statisticsFilters(scope, num);
 
     const result = dbRun(() => {
       const queueSummary = db
@@ -246,20 +207,20 @@ export function registerStatisticsRoutes({
         SUM(CASE WHEN event = 'cancel' THEN 1 ELSE 0 END) as cancellations,
         SUM(CASE WHEN event = 'enter' THEN 1 ELSE 0 END) as entries
       FROM queue_log
-      ${queueLogWhere}
+      ${events.where}
     `,
         )
-        .get(...queueLogParams);
+        .get(...events.params);
 
       const occupyResult = db
         .prepare(
           `
       SELECT COALESCE(SUM(exited_at - entered_at), 0) as totalOccupyTime
       FROM booth_log
-      ${boothLogOccupyWhere}
+      ${completed.where}
     `,
         )
-        .get(...boothLogOccupyParams);
+        .get(...completed.params);
 
       // Register, cancel, and restore events from queue_log
       const queueEvents = db
@@ -267,11 +228,11 @@ export function registerStatisticsRoutes({
           `
       SELECT event, inspection, timestamp
       FROM queue_log
-      ${queueLogWhere} AND event IN ('register', 'cancel', 'restore')
+      ${events.where} AND event IN ('register', 'cancel', 'restore')
       ORDER BY timestamp ASC
     `,
         )
-        .all(...queueLogParams)
+        .all(...events.params)
         .map((row) => ({
           event: row.event,
           inspection: row.inspection,
@@ -284,17 +245,11 @@ export function registerStatisticsRoutes({
           `
       SELECT inspection, booth_num as boothNum, entered_at as enteredAt, exited_at as exitedAt
       FROM booth_log
-      ${boothLogWhere}
+      ${overlapping.where}
       ORDER BY entered_at ASC
     `,
         )
-        .all(...boothLogParams);
-
-      // 입차 이벤트는 entered_at, 출차 이벤트는 exited_at 기준으로 각각 구간에
-      // 속하는지 개별 판단한다. 검차중(exited_at NULL) 세션도 입차가 즉시 노출된다.
-      const fromTs = from ? Number(from) : null;
-      const toTs = to ? Number(to) : null;
-      const inRange = (ts) => (fromTs == null || ts >= fromTs) && (toTs == null || ts <= toTs);
+        .all(...overlapping.params);
 
       const boothEvents = [];
       for (const row of boothLogs) {
@@ -306,7 +261,7 @@ export function registerStatisticsRoutes({
             timestamp: row.enteredAt,
           });
         }
-        if (row.exitedAt && inRange(row.exitedAt)) {
+        if (inRange(row.exitedAt)) {
           boothEvents.push({
             event: "exit",
             inspection: row.inspection,
@@ -330,9 +285,7 @@ export function registerStatisticsRoutes({
       };
     });
 
-    if (!result.success) {
-      return res.status(result.status).send(result.error);
-    }
+    if (!result.success) return logger.dbFailure(req, res, result, "queue.team_stats", String(num), { year, num });
 
     res.json(result.result);
   });

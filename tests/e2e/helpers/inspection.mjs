@@ -36,7 +36,7 @@ async function replaceAnswer({ year, teamNum, itemId, value, expectedValue, head
   }
 }
 
-export async function completeInspectionCategory({ year, teamNum, category, profile = "admin" }) {
+export async function completeInspectionCategory({ year, teamNum, category, profile = "admin", changes = [] }) {
   const headers = {
     "Content-Type": "application/json",
     Cookie: getAuthCookie(profile),
@@ -47,7 +47,7 @@ export async function completeInspectionCategory({ year, teamNum, category, prof
   );
   if (dataResponse.status !== 200) throw new Error(`Could not read inspection sheet: ${dataResponse.status}`);
   const data = await dataResponse.json();
-  const changes = [];
+  // Keep partial edits available to cleanup if a later answer fails.
 
   for (const item of responseItems(category)) {
     const current = data.answers[item.id]?.value || "";

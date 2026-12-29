@@ -5,38 +5,23 @@ import {
   storageStatePath,
   waitForPageReady,
 } from "../helpers/utils.mjs";
+import { createInspectionQueue } from "../helpers/inspection-queue.mjs";
 
 const TYPE = "rain";
 const TYPE_NAME = "우천";
 const ENTRY_NUM = 10;
 const PHONE = "01098765432";
 
-async function clearOwnedRegistration(request) {
-  const enter = await request.post(`/competition/api/v1/queue/admin/booths/${TYPE}/1/enter`, {
-    data: { num: ENTRY_NUM },
-  });
-  expect([200, 400]).toContain(enter.status());
-  if (enter.status() === 200) {
-    const exit = await request.post(`/competition/api/v1/queue/admin/booths/${TYPE}/1/exit`);
-    expect(exit.status()).toBe(200);
-  }
-
-  const penalty = await request.delete(`/competition/api/v1/queue/admin/penalties/${TYPE}/${ENTRY_NUM}`);
-  expect([200, 404]).toContain(penalty.status());
-}
-
 test.describe("Queue registration", () => {
   test.use({ storageState: storageStatePath("operationsManager") });
 
+  const queue = createInspectionQueue(TYPE);
   test.beforeEach(async ({ page }) => {
-    await clearOwnedRegistration(page.request);
     await page.goto("/queue/register");
     await waitForPageReady(page);
   });
 
-  test.afterEach(async ({ page }) => {
-    await clearOwnedRegistration(page.request);
-  });
+  test.afterEach(() => queue.cleanup());
 
   test("renders the complete form and keeps selection, entry feedback, QR, and reset in sync", async ({ page }) => {
     await expect(page.getByRole("button", { name: "전체화면", exact: true })).toBeVisible();
@@ -105,7 +90,7 @@ test.describe("Queue registration", () => {
         response.request().method() === "POST",
     );
     await page.getByRole("button", { name: "등록하기" }).click();
-    expect((await registered).status()).toBe(201);
+    queue.registered(ENTRY_NUM, (await registered).status());
 
     await expectNotification(page, "success", `${ENTRY_NUM}번 엔트리가 등록되었습니다`);
     await expect(page.locator(".entry-input")).toHaveValue("");

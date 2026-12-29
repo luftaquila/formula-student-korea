@@ -102,10 +102,16 @@ export function enduranceTable(page) {
 }
 
 export async function expectCompactTeamIdentity(table, {
+  summary = ".team-entry-summary",
   fields = [".team-mobile-entry-type", ".team-mobile-entry-univ", ".team-mobile-entry-name"],
 } = {}) {
+  const row = table.locator("tbody tr").filter({ has: table.page().locator(summary) }).first();
+  const identity = row.locator(`td.col-num ${summary}`);
+  await expect(identity).toHaveCount(1);
+  await expect(row.locator("td.col-univ:visible, td.col-team:visible, td.col-type:visible")).toHaveCount(0);
   for (const selector of fields) {
-    const field = table.locator(`tbody ${selector}`).first();
+    const field = identity.locator(selector);
+    await expect(field).toHaveCount(1);
     await expect(field).toBeVisible();
     await expect(field).not.toHaveText("");
   }

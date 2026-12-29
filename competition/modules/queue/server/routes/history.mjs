@@ -1,5 +1,6 @@
 export function registerHistoryRoutes({
   app,
+  write,
   currentYear,
   db,
   validateInspection,
@@ -33,7 +34,7 @@ export function registerHistoryRoutes({
   });
 
   // DELETE /api/admin/history/:type - 검차별 초검/재검 이력 초기화
-  app.delete("/api/admin/history/:type", (req, res) => {
+  app.delete("/api/admin/history/:type", write.current, (req, res) => {
     const typeValidation = validateInspection(req.params.type);
     if (!typeValidation.valid) {
       return res.status(400).send(typeValidation.error);

@@ -1,12 +1,12 @@
-import { validateEntryNum } from "../../../../../shared/common/validation.mjs";
-
 export function registerPriorityRoutes({
   app,
+  write,
   validateInspection,
   dbRun,
   db,
   currentYear,
   validatePriority,
+  readInspectionTeam,
   requestTeamActivity,
   logger,
   broadcastQueue,
@@ -38,25 +38,17 @@ export function registerPriorityRoutes({
         .all(req.params.type, currentYear()),
     );
 
-    if (!result.success) {
-      return res.status(result.status).send(result.error);
-    }
+    if (!result.success) return logger.dbFailure(req, res, result, "priority.list", req.params.type);
 
     res.json(result.result);
   });
 
   // POST /api/admin/priority/:type - 검차별 팀 우선순위 설정/추가
-  app.post("/api/admin/priority/:type", (req, res) => {
-    const typeValidation = validateInspection(req.params.type);
-    if (!typeValidation.valid) {
-      return res.status(400).send(typeValidation.error);
-    }
-
-    const numValidation = validateEntryNum(req.body.num);
-    if (!numValidation.valid) {
-      return res.status(400).send(numValidation.error);
-    }
-
+  app.post("/api/admin/priority/:type", write.current, (req, res) => {
+    const team = readInspectionTeam(req, res, req.body?.num);
+    if (!team) return;
+    const { type, num } = team;
+    const year = currentYear();
     const priorityValidation = validatePriority(req.body.priority);
     if (!priorityValidation.valid) {
       return res.status(400).send(priorityValidation.error);
@@ -64,7 +56,8 @@ export function registerPriorityRoutes({
 
     const activity = requestTeamActivity(req, res, {
       action: "priority.set",
-      num: numValidation.value,
+      num,
+      year,
     });
     if (!activity.ok) return;
     if (!activity.active) {
@@ -74,12 +67,12 @@ export function registerPriorityRoutes({
         {
           error: "inactive_or_missing_team",
           reason: "inactive_or_missing_team",
-          year: currentYear(),
-          team_num: numValidation.value,
-          inspection: req.params.type,
+          year,
+          team_num: num,
+          inspection: type,
           requested_priority: priorityValidation.value,
         },
-        `#${numValidation.value}`,
+        `#${num}`,
       );
       return res.status(409).send("비활성화된 엔트리에는 우선순위를 설정할 수 없습니다.");
     }
@@ -89,7 +82,7 @@ export function registerPriorityRoutes({
         .prepare(
           "INSERT OR REPLACE INTO team_priority (num, inspection, year, priority) VALUES (?, ?, ?, ?)",
         )
-        .run(numValidation.value, req.params.type, currentYear(), priorityValidation.value),
+        .run(num, type, year, priorityValidation.value),
     );
 
     if (!result.success) {
@@ -97,7 +90,7 @@ export function registerPriorityRoutes({
         req,
         "priority.set",
         { error: result.internalError || result.error },
-        `#${numValidation.value}`,
+        `#${num}`,
       );
       return res.status(result.status).send(result.error);
     }
@@ -105,28 +98,21 @@ export function registerPriorityRoutes({
     logger.log(
       req,
       "priority.set",
-      { inspection: req.params.type, priority: priorityValidation.value },
-      `#${numValidation.value}`,
+      { inspection: type, priority: priorityValidation.value },
+      `#${num}`,
     );
 
     // SSE 브로드캐스트: 우선순위 변경 -> 대기열 순서 변경
-    broadcastQueue(req.params.type);
+    broadcastQueue(type);
 
     res.status(201).send();
   });
 
   // DELETE /api/admin/priority/:type - 검차별 팀 우선순위 삭제
-  app.delete("/api/admin/priority/:type", (req, res) => {
-    const typeValidation = validateInspection(req.params.type);
-    if (!typeValidation.valid) {
-      return res.status(400).send(typeValidation.error);
-    }
-
-    const numValidation = validateEntryNum(req.body.num);
-    if (!numValidation.valid) {
-      return res.status(400).send(numValidation.error);
-    }
-
+  app.delete("/api/admin/priority/:type", write.current, (req, res) => {
+    const team = readInspectionTeam(req, res, req.body?.num);
+    if (!team) return;
+    const { type, num } = team;
     const year = currentYear();
     const result = dbRun(() =>
       db.transaction(() => {
@@ -134,10 +120,10 @@ export function registerPriorityRoutes({
           .prepare(
             "SELECT priority FROM team_priority WHERE num = ? AND inspection = ? AND year = ?",
           )
-          .get(numValidation.value, req.params.type, year);
+          .get(num, type, year);
         const deleted = db
           .prepare("DELETE FROM team_priority WHERE num = ? AND inspection = ? AND year = ?")
-          .run(numValidation.value, req.params.type, year);
+          .run(num, type, year);
         return { prior, deleted };
       })(),
     );
@@ -150,10 +136,10 @@ export function registerPriorityRoutes({
           error: result.internalError || result.error,
           phase: "mutation_preflight",
           year,
-          team_num: numValidation.value,
-          inspection: req.params.type,
+          team_num: num,
+          inspection: type,
         },
-        `#${numValidation.value}`,
+        `#${num}`,
       );
       return res.status(result.status).send(result.error);
     }
@@ -163,7 +149,7 @@ export function registerPriorityRoutes({
         req,
         "priority.delete",
         { error: "존재하지 않는 우선순위 엔트리" },
-        "#" + numValidation.value,
+        "#" + num,
       );
       return res.status(400).send("존재하지 않는 우선순위 엔트리입니다.");
     }
@@ -171,18 +157,18 @@ export function registerPriorityRoutes({
     logger.log(
       req,
       "priority.delete",
-      { inspection: req.params.type, priority: result.result.prior?.priority },
-      `#${numValidation.value}`,
+      { inspection: type, priority: result.result.prior?.priority },
+      `#${num}`,
     );
 
     // SSE 브로드캐스트: 우선순위 변경 -> 대기열 순서 변경
-    broadcastQueue(req.params.type);
+    broadcastQueue(type);
 
     res.status(200).send();
   });
 
   // DELETE /api/admin/priority/:type/all - 검차별 우선순위 전체 초기화
-  app.delete("/api/admin/priority/:type/all", (req, res) => {
+  app.delete("/api/admin/priority/:type/all", write.current, (req, res) => {
     const typeValidation = validateInspection(req.params.type);
     if (!typeValidation.valid) {
       return res.status(400).send(typeValidation.error);

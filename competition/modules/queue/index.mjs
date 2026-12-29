@@ -1,7 +1,10 @@
+import { createWriteYears } from "../../lib/year-guard.mjs";
 import { INSPECTIONS } from "./server/constants.mjs";
 import { createQueueSms } from "./server/services/sms.mjs";
 import { createQueueEvents } from "./server/services/events.mjs";
 import { createQueueValidation } from "./server/services/validation.mjs";
+import { createQueueCommands } from "./server/services/queue-commands.mjs";
+import { createBoothCommands } from "./server/services/booth-commands.mjs";
 import { createQueueStore } from "./server/store.mjs";
 import { createQueueRateLimits } from "./server/services/rate-limit.mjs";
 import { createInspectionSettings } from "./server/services/settings.mjs";
@@ -96,25 +99,7 @@ export function createQueueApp(options = {}) {
     INSPECTIONS,
   });
 
-  const {
-    currentYear,
-    requestTeamActivity,
-    parseYearQuery,
-    getActiveInspections,
-    getAllInspections,
-    getInspectionSettings,
-    getCurrentEntry,
-    setCurrentInspections,
-    addCurrentInspection,
-    insertQueueRow,
-    deleteQueueRow,
-    getQueueRow,
-    getQueueStmt,
-    getQueueParams,
-    getQueueRankRow,
-    getBoothsForType,
-    getEntries,
-  } = createQueueStore({
+  const store = createQueueStore({
     options,
     logger,
     db,
@@ -126,7 +111,25 @@ export function createQueueApp(options = {}) {
   });
 
   const {
-    broadcastEvent,
+    currentYear,
+    requestTeamActivity,
+    parseYearQuery,
+    getActiveInspections,
+    getAllInspections,
+    getInspectionSettings,
+    getCurrentEntry,
+    getAdvanceTarget,
+    getQueueStmt,
+    getQueueParams,
+    getQueueRankRow,
+    getBoothsForType,
+    getEntries,
+  } = store;
+  const queueCommands = createQueueCommands({ db, store });
+  const boothCommands = createBoothCommands({ db, dbRun, store, tableColumns, teamStore: options.teamStore });
+
+  const {
+    broadcastChanges,
     sseHandler,
     closeSse,
     broadcastQueue,
@@ -136,20 +139,19 @@ export function createQueueApp(options = {}) {
     sourceEvent,
   } = createQueueEvents({ logger, getActiveInspections, getBoothsForType, inspections });
 
-  const { validatePhone, validateInspection, validatePriority } = createQueueValidation({
+  const { validatePhone, validateInspection, validatePriority, readInspectionTeam } = createQueueValidation({
     inspections,
   });
 
-  const { smsClient, loadSmsConfig, sendSmsNotification } = createQueueSms({
+  const { smsClient, loadSmsConfig, sendSmsNotification, drain, hasPendingTasks } = createQueueSms({
     logger,
     options,
     site,
-    getInspectionSettings,
-    currentYear,
-    getQueueStmt,
-    getQueueParams,
+    getAdvanceTarget,
     inspections,
   });
+
+  const write = createWriteYears({ db, logger, check: options.assertWriteYear });
 
   registerEventsRoutes({ app, sseHandler, getActiveInspections, db });
 
@@ -159,6 +161,7 @@ export function createQueueApp(options = {}) {
     getActiveInspections,
     rateLimit,
     getEntries,
+    requestTeamActivity,
     logger,
     currentYear,
     getCurrentEntry,
@@ -173,6 +176,7 @@ export function createQueueApp(options = {}) {
 
   registerInspectionsRoutes({
     app,
+    write,
     dbRun,
     getAllInspections,
     validateInspection,
@@ -186,27 +190,19 @@ export function createQueueApp(options = {}) {
   });
 
   registerPenaltiesRoutes({
-    app,
-    currentYear,
-    dbRun,
-    db,
-    validateInspection,
-    requestTeamActivity,
-    getQueueRow,
-    addCurrentInspection,
-    insertQueueRow,
-    logger,
-    broadcastQueue,
-    broadcastPenalties,
+    app, write, currentYear, dbRun, db, logger, readInspectionTeam, requestTeamActivity,
+    queueCommands, broadcastChanges, broadcastPenalties,
   });
 
   registerPriorityRoutes({
     app,
+    write,
     validateInspection,
     dbRun,
     db,
     currentYear,
     validatePriority,
+    readInspectionTeam,
     requestTeamActivity,
     logger,
     broadcastQueue,
@@ -214,6 +210,7 @@ export function createQueueApp(options = {}) {
 
   registerHistoryRoutes({
     app,
+    write,
     currentYear,
     db,
     validateInspection,
@@ -224,31 +221,13 @@ export function createQueueApp(options = {}) {
   });
 
   registerBoothsRoutes({
-    app,
-    validateInspection,
-    dbRun,
-    getBoothsForType,
-    db,
-    logger,
-    broadcastEvent,
-    currentYear,
-    requestTeamActivity,
-    getInspectionSettings,
-    getQueueStmt,
-    getQueueParams,
-    getQueueRow,
-    deleteQueueRow,
-    getCurrentEntry,
-    setCurrentInspections,
-    broadcastBooth,
-    broadcastQueue,
-    sendSmsNotification,
-    options,
-    tableColumns,
+    app, write, validateInspection, dbRun, getBoothsForType, logger, currentYear,
+    requestTeamActivity, queueCommands, boothCommands, broadcastChanges, sendSmsNotification,
   });
 
   registerStatisticsRoutes({
     app,
+    logger,
     parseYearQuery,
     dbRun,
     db,
@@ -258,6 +237,7 @@ export function createQueueApp(options = {}) {
 
   registerSettingsRoutes({
     app,
+    write,
     validateInspection,
     dbRun,
     getInspectionSettings,
@@ -268,32 +248,9 @@ export function createQueueApp(options = {}) {
   });
 
   registerQueueRoutes({
-    app,
-    site,
-    validateInspection,
-    currentYear,
-    dbRun,
-    getQueueRankRow,
-    logger,
-    smsClient,
-    inspections,
-    kioskRegisterRateLimit,
-    validatePhone,
-    getEntries,
-    requestTeamActivity,
-    db,
-    addCurrentInspection,
-    insertQueueRow,
-    broadcastQueue,
-    getInspectionSettings,
-    getQueueStmt,
-    getQueueParams,
-    getQueueRow,
-    deleteQueueRow,
-    getCurrentEntry,
-    setCurrentInspections,
-    broadcastPenalties,
-    sendSmsNotification,
+    app, write, site, readInspectionTeam, currentYear, dbRun, getQueueRankRow, logger, smsClient,
+    inspections, kioskRegisterRateLimit, validatePhone, requestTeamActivity,
+    queueCommands, broadcastChanges, sendSmsNotification,
   });
 
   /* ============================================
@@ -310,5 +267,7 @@ export function createQueueApp(options = {}) {
     sourceEvent,
     closeRateLimits,
     closeSms: smsClient.close,
+    drain,
+    hasPendingTasks,
   };
 }

@@ -91,6 +91,7 @@ export async function seedInspectionEntries() {
 export async function seedQueueEntries() {
   const year = currentCompetitionYear();
   const entries = [
+    { num: 94, univ: "E2E Initial Inspection", team: "First Inspection", type: "EV" },
     { num: 95, univ: "E2E Queue Status", team: "Queue Status", type: "EV" },
     { num: 96, univ: "E2E Queue State", team: "Queue State", type: "EV" },
     { num: 97, univ: "E2E Queue Booth", team: "Queue Booth", type: "EV" },

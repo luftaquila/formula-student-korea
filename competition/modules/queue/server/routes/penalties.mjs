@@ -1,17 +1,14 @@
-import { validateEntryNum } from "../../../../../shared/common/validation.mjs";
-
 export function registerPenaltiesRoutes({
   app,
+  write,
   currentYear,
   dbRun,
   db,
-  validateInspection,
+  readInspectionTeam,
   requestTeamActivity,
-  getQueueRow,
-  addCurrentInspection,
-  insertQueueRow,
+  queueCommands,
   logger,
-  broadcastQueue,
+  broadcastChanges,
   broadcastPenalties,
 }) {
   // GET /api/admin/penalties - 현재 연도에 적용 중인 취소 페널티 조회
@@ -41,85 +38,22 @@ export function registerPenaltiesRoutes({
         .all(year, now),
     );
 
-    if (!result.success) {
-      return res.status(result.status).send(result.error);
-    }
+    if (!result.success) return logger.dbFailure(req, res, result, "penalty.list", String(year), { year });
 
     res.json(result.result);
   });
 
   // POST /api/admin/penalties/:type/:num/restore - 페널티 해제 후 취소 전 순번 복구
-  app.post("/api/admin/penalties/:type/:num/restore", (req, res) => {
-    const typeValidation = validateInspection(req.params.type);
-    if (!typeValidation.valid) {
-      return res.status(400).send(typeValidation.error);
-    }
-
-    const numValidation = validateEntryNum(req.params.num);
-    if (!numValidation.valid) {
-      return res.status(400).send(numValidation.error);
-    }
-
-    const type = typeValidation.value;
-    const num = numValidation.value;
+  app.post("/api/admin/penalties/:type/:num/restore", write.current, (req, res) => {
+    const team = readInspectionTeam(req, res, req.params.num);
+    if (!team) return;
+    const { type, num } = team;
     const year = currentYear();
     const activity = requestTeamActivity(req, res, { action: "penalty.restore", num, year });
     if (!activity.ok) return;
-    const result = dbRun(() =>
-      db.transaction(() => {
-        if (!activity.active) {
-          throw { status: 409, message: "비활성화된 엔트리의 대기열 상태는 복구할 수 없습니다." };
-        }
-        if (!db.prepare("SELECT active FROM inspection WHERE type = ?").get(type).active) {
-          throw { status: 400, message: "대기열이 비활성화 상태입니다." };
-        }
-
-        const penalty = db
-          .prepare(
-            `
-        SELECT phone, queue_timestamp
-        FROM cancel_penalty
-        WHERE num = ? AND inspection = ? AND year = ? AND until > ?
-      `,
-          )
-          .get(num, type, year, Date.now());
-
-        if (!penalty) {
-          throw { status: 404, message: "적용 중인 페널티가 없습니다." };
-        }
-        if (!penalty.phone || penalty.queue_timestamp == null) {
-          throw {
-            status: 409,
-            message: "취소 당시 대기열 정보가 없어 원래 순번으로 복구할 수 없습니다.",
-          };
-        }
-        if (getQueueRow(type, num, year)) {
-          throw { status: 409, message: "이미 대기열에 등록된 엔트리입니다." };
-        }
-
-        addCurrentInspection(num, penalty.phone, type, year);
-        insertQueueRow(type, num, penalty.phone, penalty.queue_timestamp, year);
-        db.prepare("DELETE FROM cancel_penalty WHERE num = ? AND inspection = ? AND year = ?").run(
-          num,
-          type,
-          year,
-        );
-        db.prepare(
-          "INSERT INTO queue_log (event, num, inspection, timestamp, year) VALUES (?, ?, ?, ?, ?)",
-        ).run("restore", num, type, Date.now(), year);
-
-        return { queueTimestamp: penalty.queue_timestamp };
-      })(),
-    );
-
+    const result = dbRun(() => queueCommands.restore({ type, num, year, active: activity.active }));
     if (!result.success) {
-      logger.warn(
-        req,
-        "penalty.restore",
-        { error: result.internalError || result.error, inspection: type, year },
-        `#${num}`,
-      );
-      return res.status(result.status).send(result.error);
+      return logger.dbFailure(req, res, result, "penalty.restore", `#${num}`, { inspection: type, year });
     }
 
     logger.log(
@@ -132,25 +66,15 @@ export function registerPenaltiesRoutes({
       },
       `#${num}`,
     );
-    broadcastQueue(type);
-    broadcastPenalties();
+    broadcastChanges(result.result);
     res.status(200).send();
   });
 
   // DELETE /api/admin/penalties/:type/:num - 적용 중인 취소 페널티 해제
-  app.delete("/api/admin/penalties/:type/:num", (req, res) => {
-    const typeValidation = validateInspection(req.params.type);
-    if (!typeValidation.valid) {
-      return res.status(400).send(typeValidation.error);
-    }
-
-    const numValidation = validateEntryNum(req.params.num);
-    if (!numValidation.valid) {
-      return res.status(400).send(numValidation.error);
-    }
-
-    const type = typeValidation.value;
-    const num = numValidation.value;
+  app.delete("/api/admin/penalties/:type/:num", write.current, (req, res) => {
+    const team = readInspectionTeam(req, res, req.params.num);
+    if (!team) return;
+    const { type, num } = team;
     const year = currentYear();
     const result = dbRun(() =>
       db

@@ -221,8 +221,9 @@ test.describe("Queue priority management", () => {
     // Accept the confirmation dialog
     page.on("dialog", (dialog) => dialog.accept());
 
-    // Find the first history reset button in the table header
-    const historyResetBtn = page.locator(".priority-table:not([data-table-head-copy]) .btn-th-history").first();
+    // No sibling in the operations shard uses the rain booths.
+    const historyResetBtn = page.locator(".priority-table:not([data-table-head-copy]) th.col-priority")
+      .filter({ hasText: "우천" }).locator(".btn-th-history");
     await expect(historyResetBtn).toBeVisible();
     await historyResetBtn.click();
 

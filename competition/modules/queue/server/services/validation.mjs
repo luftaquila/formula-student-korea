@@ -1,3 +1,5 @@
+import { validateEntryNum } from "../../../../../shared/common/validation.mjs";
+
 export function createQueueValidation({ inspections }) {
   /* ============================================
    Validation 헬퍼
@@ -16,6 +18,16 @@ export function createQueueValidation({ inspections }) {
     return { valid: true, value: type };
   }
 
+  function readInspectionTeam(req, res, rawNum) {
+    const type = validateInspection(req.params.type);
+    const num = validateEntryNum(rawNum);
+    if (!type.valid || !num.valid) {
+      res.status(400).send(type.error || num.error);
+      return null;
+    }
+    return { type: type.value, num: num.value };
+  }
+
   function validatePriority(priority) {
     const parsed = Number(priority);
     // 상한(999999)을 둬 비정상적으로 큰 정수가 정렬 키로 들어오는 것을 막는다(기본값 999).
@@ -32,5 +44,5 @@ export function createQueueValidation({ inspections }) {
     return { valid: true, value: parsed };
   }
 
-  return { validatePhone, validateInspection, validatePriority };
+  return { validatePhone, validateInspection, validatePriority, readInspectionTeam };
 }

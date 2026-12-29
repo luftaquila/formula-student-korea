@@ -266,8 +266,10 @@ the automatic notification toggle.
 | PATCH | `/admin/booths/:type/config` | `queue.manage` | `{ count }` | 200 | Change booth count (1-100) |
 | PATCH | `/admin/booths/:type/:boothNum` | `queue.operate` | `{ active: bool }` | 200 | Toggle booth active/inactive |
 | POST | `/admin/booths/:type/:boothNum/enter` | `queue.operate` | `{ num }` | 200 | Move team from queue to booth |
-| PATCH | `/admin/booths/:type/:boothNum/timer` | `queue.operate` | `{ paused: bool }` | Booth status | Pause or resume only the displayed inspection timer |
-| POST | `/admin/booths/:type/:boothNum/exit` | `queue.operate` | — | 200 | Complete inspection, record history |
+| PATCH | `/admin/booths/:type/:boothNum/timer` | `queue.operate` | `{ occupied_by, entered_at, paused: bool }` | Booth status | Pause or resume only the displayed inspection timer |
+| POST | `/admin/booths/:type/:boothNum/exit` | `queue.operate` | `{ occupied_by, entered_at }` | 200 | Complete inspection, record history |
+
+For timer and exit requests, send the displayed booth's team number (`occupied_by`) and entry time (`entered_at`, Unix milliseconds). Missing or malformed fields return 400. An empty booth or a mismatch at write time returns 409 without changing the booth, timer, or history.
 
 ### Statistics
 
@@ -276,6 +278,8 @@ the automatic notification toggle.
 | GET | `/admin/stats/timerange` | `queue.operate` | `?year=` | `{ from, to }` | Log time range for year |
 | GET | `/admin/stats` | `queue.operate` | `?from=&to=&inspection=` | `[{ num, registrations, cancellations, entries, totalOccupyTime }]` | All teams stats |
 | GET | `/admin/stats/:num` | `queue.operate` | `?from=&to=&inspection=` | `{ summary, timeline }` | Single team stats with event timeline |
+
+Queue statistics accept optional inclusive `from` and `to` bounds in Unix milliseconds. Empty, repeated, non-integer, negative or reversed bounds return 400. Occupancy totals include sessions that both enter and exit within the interval. Timelines include each event in range independently, including entry into an occupied booth before exit.
 
 ### Settings
 

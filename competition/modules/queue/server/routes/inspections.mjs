@@ -1,5 +1,6 @@
 export function registerInspectionsRoutes({
   app,
+  write,
   dbRun,
   getAllInspections,
   validateInspection,
@@ -19,9 +20,7 @@ export function registerInspectionsRoutes({
   app.get("/api/admin/all", (req, res) => {
     const result = dbRun(() => getAllInspections());
 
-    if (!result.success) {
-      return res.status(result.status).send(result.error);
-    }
+    if (!result.success) return logger.dbFailure(req, res, result, "inspection.list", "all");
 
     res.json(result.result);
   });
@@ -38,15 +37,13 @@ export function registerInspectionsRoutes({
       getQueueStmt(req.params.type).all(...getQueueParams(req.params.type, year)),
     );
 
-    if (!result.success) {
-      return res.status(result.status).send(result.error);
-    }
+    if (!result.success) return logger.dbFailure(req, res, result, "inspection.get", req.params.type);
 
     res.json(result.result);
   });
 
   // PATCH /api/admin/inspection/:type - 검차 활성화 상태 변경
-  app.patch("/api/admin/inspection/:type", (req, res) => {
+  app.patch("/api/admin/inspection/:type", write.current, (req, res) => {
     const typeValidation = validateInspection(req.params.type);
     if (!typeValidation.valid) {
       return res.status(400).send(typeValidation.error);
@@ -77,7 +74,7 @@ export function registerInspectionsRoutes({
   });
 
   // PATCH /api/admin/inspection/:type/visibility - 검차 등록 페이지 표시 상태 변경
-  app.patch("/api/admin/inspection/:type/visibility", (req, res) => {
+  app.patch("/api/admin/inspection/:type/visibility", write.current, (req, res) => {
     const typeValidation = validateInspection(req.params.type);
     if (!typeValidation.valid) {
       return res.status(400).send(typeValidation.error);
@@ -109,7 +106,7 @@ export function registerInspectionsRoutes({
   });
 
   // PUT /api/admin/inspection/:type/ignore - 검차별 우선순위/초검재검 무시 설정
-  app.put("/api/admin/inspection/:type/ignore", (req, res) => {
+  app.put("/api/admin/inspection/:type/ignore", write.current, (req, res) => {
     const typeValidation = validateInspection(req.params.type);
     if (!typeValidation.valid) {
       return res.status(400).send(typeValidation.error);

@@ -6,6 +6,7 @@ export function registerPublicRoutes({
   getActiveInspections,
   rateLimit,
   getEntries,
+  requestTeamActivity,
   logger,
   currentYear,
   getCurrentEntry,
@@ -25,15 +26,13 @@ export function registerPublicRoutes({
   app.get("/api/active", (req, res) => {
     const result = dbRun(() => getActiveInspections());
 
-    if (!result.success) {
-      return res.status(result.status).send(result.error);
-    }
+    if (!result.success) return logger.dbFailure(req, res, result, "queue.active", "public", {}, { throttle: true });
 
     res.json(result.result);
   });
 
   // GET /api/state/:num - 엔트리 번호로 모든 검차 대기 순번 조회
-  app.get("/api/state/:num", rateLimit, async (req, res) => {
+  app.get("/api/state/:num", rateLimit, (req, res) => {
     const numValidation = validateEntryNum(req.params.num);
     if (!numValidation.valid) {
       return res.status(400).send(numValidation.error);
@@ -41,18 +40,11 @@ export function registerPublicRoutes({
 
     const num = numValidation.value;
 
-    try {
-      const entries = await getEntries();
-
-      if (entries[num] === undefined) {
-        return res.status(400).send("존재하지 않는 엔트리 번호입니다.");
-      }
-    } catch (e) {
-      logger.warn(req, "queue.entry_lookup", { error: e.message, num });
-      return res.status(500).send("엔트리를 조회할 수 없습니다.");
-    }
-
     const year = currentYear();
+    const activity = requestTeamActivity(req, res, { action: "queue.entry_lookup", num, year });
+    if (!activity.ok) return;
+    if (!activity.active) return res.status(400).send("존재하지 않는 엔트리 번호입니다.");
+
     const result = dbRun(() => {
       const entry = getCurrentEntry(num, year);
 
@@ -78,9 +70,7 @@ export function registerPublicRoutes({
       return { year, queues };
     });
 
-    if (!result.success) {
-      return res.status(result.status).send(result.error);
-    }
+    if (!result.success) return logger.dbFailure(req, res, result, "queue.state", String(num), { year, num }, { throttle: true });
 
     res.json(result.result);
   });
@@ -128,11 +118,7 @@ export function registerPublicRoutes({
     }));
 
     if (!result.success) {
-      logger.warn(req, "queue.public_queues", {
-        error: result.internalError || result.error,
-        year,
-      });
-      return res.status(result.status).send(result.error);
+      return logger.dbFailure(req, res, result, "queue.public_queues", String(year), { year }, { throttle: true });
     }
     return res.json(result.result);
   });
@@ -156,9 +142,7 @@ export function registerPublicRoutes({
       return allBooths;
     });
 
-    if (!result.success) {
-      return res.status(result.status).send(result.error);
-    }
+    if (!result.success) return logger.dbFailure(req, res, result, "queue.public_booths", "all", {}, { throttle: true });
 
     res.json(result.result);
   });
@@ -171,9 +155,7 @@ export function registerPublicRoutes({
 
     const result = dbRun(() => getBoothsForType(req.params.type));
 
-    if (!result.success) {
-      return res.status(result.status).send(result.error);
-    }
+    if (!result.success) return logger.dbFailure(req, res, result, "queue.public_booth", req.params.type, {}, { throttle: true });
 
     res.json(result.result);
   });

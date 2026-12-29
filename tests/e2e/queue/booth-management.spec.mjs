@@ -1,68 +1,10 @@
 import { test, expect } from "@playwright/test";
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { storageStatePath, waitForPageReady, expectNotification } from "../helpers/utils.mjs";
-import { getAuthCookie, BASE_URL } from "../helpers/auth.mjs";
+import { createInspectionQueue } from "../helpers/inspection-queue.mjs";
 
 const INSPECTION_TYPE = "battery";
 const YEAR = currentCompetitionYear();
-
-async function apiRegister(num, type = INSPECTION_TYPE) {
-  const res = await fetch(`${BASE_URL}/competition/api/v1/queue/admin/register/${type}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Cookie: getAuthCookie("operationsManager") },
-    body: JSON.stringify({ num, phone: "01000000000" }),
-  });
-  return res;
-}
-
-async function apiCancel(num, type = INSPECTION_TYPE) {
-  const res = await fetch(`${BASE_URL}/competition/api/v1/queue/admin/cancel/${type}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Cookie: getAuthCookie("operationsOperator") },
-    body: JSON.stringify({ num }),
-  });
-  return res;
-}
-
-async function apiGetQueue(type = INSPECTION_TYPE) {
-  const res = await fetch(`${BASE_URL}/competition/api/v1/queue/admin/inspection/${type}`, {
-    headers: { Cookie: getAuthCookie("operationsOperator") },
-  });
-  return res.json();
-}
-
-async function apiExitBooth(type, boothNum) {
-  await fetch(`${BASE_URL}/competition/api/v1/queue/admin/booths/${type}/${boothNum}/exit`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Cookie: getAuthCookie("operationsOperator") },
-  });
-}
-
-async function apiEnterBooth(type, boothNum, num) {
-  return fetch(`${BASE_URL}/competition/api/v1/queue/admin/booths/${type}/${boothNum}/enter`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Cookie: getAuthCookie("operationsOperator") },
-    body: JSON.stringify({ num }),
-  });
-}
-
-async function apiGetBooths(type = INSPECTION_TYPE) {
-  const res = await fetch(`${BASE_URL}/competition/api/v1/queue/admin/booths/${type}`, {
-    headers: { Cookie: getAuthCookie("operationsOperator") },
-  });
-  return res.json();
-}
-
-async function cleanupQueue(type = INSPECTION_TYPE) {
-  // Exit booth first
-  await apiExitBooth(type, 1);
-  // Remove queued entries via booth enter+exit (avoids cancel penalties entirely)
-  const queue = await apiGetQueue(type);
-  for (const item of queue) {
-    await apiEnterBooth(type, 1, item.num).catch(() => {});
-    await apiExitBooth(type, 1);
-  }
-}
 
 async function clickAndAcceptConfirm(page, button, expectedMessage) {
   const handled = new Promise((resolve) => {
@@ -81,37 +23,8 @@ async function clickAndAcceptConfirm(page, button, expectedMessage) {
 test.describe("Queue booth management", () => {
   test.use({ storageState: storageStatePath("operationsOperator") });
 
-  let originalPenalty;
-
-  test.beforeAll(async () => {
-    const res = await fetch(`${BASE_URL}/competition/api/v1/queue/admin/settings/${INSPECTION_TYPE}`, {
-      headers: { Cookie: getAuthCookie("operationsManager") },
-    });
-    originalPenalty = (await res.json()).cancelPenalty;
-    await fetch(`${BASE_URL}/competition/api/v1/queue/admin/settings/${INSPECTION_TYPE}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json", Cookie: getAuthCookie("operationsManager") },
-      body: JSON.stringify({ cancelPenalty: 0 }),
-    });
-  });
-
-  test.afterAll(async () => {
-    if (originalPenalty !== undefined) {
-      await fetch(`${BASE_URL}/competition/api/v1/queue/admin/settings/${INSPECTION_TYPE}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json", Cookie: getAuthCookie("operationsManager") },
-        body: JSON.stringify({ cancelPenalty: originalPenalty }),
-      });
-    }
-  });
-
-  test.beforeEach(async () => {
-    await cleanupQueue();
-  });
-
-  test.afterEach(async () => {
-    await cleanupQueue();
-  });
+  const queue = createInspectionQueue(INSPECTION_TYPE);
+  test.afterEach(() => queue.cleanup());
 
   test("admin page shows queue listing and booth section", async ({ page }) => {
     await page.goto("/queue/admin");
@@ -147,8 +60,7 @@ test.describe("Queue booth management", () => {
 
   test("register team via API then verify it appears in admin queue", async ({ page }) => {
     // Register entry 1 via API
-    const res = await apiRegister(1);
-    expect(res.status).toBe(201);
+    await queue.register(1);
 
     await page.goto("/queue/admin");
     await waitForPageReady(page);
@@ -259,8 +171,8 @@ test.describe("Queue booth management", () => {
       contentType: "application/json",
       body: JSON.stringify({ year: YEAR, categories: [], teams: {} }),
     }));
-    expect((await apiRegister(2)).status).toBe(201);
-    expect((await apiEnterBooth(INSPECTION_TYPE, 1, 2)).status).toBe(200);
+    await queue.register(2);
+    await queue.enter(2);
 
     await page.goto("/queue/admin");
     await waitForPageReady(page);
@@ -277,7 +189,7 @@ test.describe("Queue booth management", () => {
 
   test("enter team into booth via admin UI", async ({ page }) => {
     // Register entry 2 via API
-    await apiRegister(2);
+    await queue.register(2);
 
     await page.goto("/queue/admin");
     await waitForPageReady(page);
@@ -308,12 +220,8 @@ test.describe("Queue booth management", () => {
 
   test("exit team from booth via admin UI", async ({ page }) => {
     // Register and enter entry 3 via API
-    await apiRegister(3);
-    await fetch(`${BASE_URL}/competition/api/v1/queue/admin/booths/${INSPECTION_TYPE}/1/enter`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Cookie: getAuthCookie("operationsOperator") },
-      body: JSON.stringify({ num: 3 }),
-    });
+    await queue.register(3);
+    await queue.enter(3);
 
     await page.goto("/queue/admin");
     await waitForPageReady(page);
@@ -336,9 +244,8 @@ test.describe("Queue booth management", () => {
   });
 
   test("pause and resume an occupied booth timer via admin UI", async ({ page }) => {
-    await apiRegister(10);
-    const entered = await apiEnterBooth(INSPECTION_TYPE, 1, 10);
-    expect(entered.status).toBe(200);
+    await queue.register(10);
+    await queue.enter(10);
 
     await page.goto("/queue/admin");
     await waitForPageReady(page);
@@ -353,7 +260,7 @@ test.describe("Queue booth management", () => {
     await expect(boothCard).toHaveClass(/booth-paused/);
     await expect(boothCard.getByText("일시중단", { exact: true })).toBeVisible();
     await expect.poll(async () => {
-      const booths = await apiGetBooths();
+      const booths = await queue.booths();
       return booths.find((booth) => booth.booth_num === 1)?.timer_paused_at ?? null;
     }).not.toBeNull();
 
@@ -370,7 +277,7 @@ test.describe("Queue booth management", () => {
     await boothCard.getByRole("button", { name: "재개", exact: true }).click();
     await expect(boothCard.getByRole("button", { name: "중단", exact: true })).toBeVisible();
     await expect.poll(async () => {
-      const booths = await apiGetBooths();
+      const booths = await queue.booths();
       return booths.find((booth) => booth.booth_num === 1)?.timer_paused_at ?? null;
     }).toBeNull();
     await expect.poll(() => boothCard.locator(".booth-elapsed").textContent()).not.toBe(frozenElapsed);
@@ -378,7 +285,7 @@ test.describe("Queue booth management", () => {
 
   test("cancel queued team via admin UI", async ({ page }) => {
     // Register entry 20 via API
-    await apiRegister(20);
+    await queue.register(20);
 
     await page.goto("/queue/admin");
     await waitForPageReady(page);
@@ -402,7 +309,7 @@ test.describe("Queue booth management", () => {
   });
 
   test("stacks queue actions and confirms before sending a last call", async ({ page }) => {
-    expect((await apiRegister(1)).status).toBe(201);
+    await queue.register(1);
     let requestMethod = null;
     await page.route(
       "**/competition/api/v1/queue/admin/inspection/battery/1/last-call",
@@ -436,8 +343,8 @@ test.describe("Queue booth management", () => {
   });
 
   test("keeps overlapping last calls pending per entry", async ({ page }) => {
-    expect((await apiRegister(1)).status).toBe(201);
-    expect((await apiRegister(2)).status).toBe(201);
+    await queue.register(1);
+    await queue.register(2);
 
     const requestCounts = new Map();
     const gates = new Map();

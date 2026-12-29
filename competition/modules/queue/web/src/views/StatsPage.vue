@@ -1,4 +1,6 @@
 <script setup>
+import { teamLabel } from "@shared/browser/team-table.js";
+import TeamSummary from "@shared/browser/TeamSummary.vue";
 import { ref, onMounted, computed, watch } from "vue";
 import { useRouter } from "vue-router";
 import { fetchEntries, fetchEntryYears, fetchVehicleTypes, fetchAllInspections, getStatsTimerange, getStats, getTeamStats } from "../api";
@@ -101,8 +103,14 @@ function toLocalDate(ts) {
   return ts == null ? "" : formatCompetitionDate(ts);
 }
 
-function parseLocalDate(str) {
-  return competitionDateStart(str);
+function statsParams() {
+  const params = { year: selectedYear.value };
+  const fromTs = competitionDateStart(filterFrom.value);
+  const toTs = competitionDateStart(filterTo.value);
+  if (fromTs) params.from = fromTs;
+  if (toTs) params.to = toTs + 86400000 - 1;
+  if (filterInspection.value) params.inspection = filterInspection.value;
+  return params;
 }
 
 async function applyYearRange(year) {
@@ -185,13 +193,7 @@ watch(lastEntriesUpdate, async (update) => {
 async function fetchStats() {
   fetching.value = true;
   try {
-    const params = { year: selectedYear.value };
-    const fromTs = parseLocalDate(filterFrom.value);
-    const toTs = parseLocalDate(filterTo.value);
-    if (fromTs) params.from = fromTs;
-    if (toTs) params.to = toTs + 86400000 - 1;
-    if (filterInspection.value) params.inspection = filterInspection.value;
-    statsData.value = await getStats(params);
+    statsData.value = await getStats(statsParams());
   } catch (e) {
     error("통계를 가져올 수 없습니다.");
   }
@@ -233,13 +235,7 @@ async function toggleTeamDetail(num) {
   expandedTeam.value = num;
   timelineLoading.value = true;
   try {
-    const params = { year: selectedYear.value };
-    const fromTs = parseLocalDate(filterFrom.value);
-    const toTs = parseLocalDate(filterTo.value);
-    if (fromTs) params.from = fromTs;
-    if (toTs) params.to = toTs + 86400000 - 1;
-    if (filterInspection.value) params.inspection = filterInspection.value;
-    const data = await getTeamStats(num, params);
+    const data = await getTeamStats(num, statsParams());
     teamTimeline.value = data.timeline;
   } catch (e) {
     error("타임라인을 가져올 수 없습니다.");
@@ -367,17 +363,10 @@ function goBack() {
                   @click="toggleTeamDetail(row.num)"
                 >
                   <td class="col-num">
-                    <div class="team-entry-summary">
-                      <div class="team-entry-summary-top">
-                        <span class="entry-num">{{ row.num }}</span>
-                        <span v-if="entries[row.num]?.type" class="badge team-mobile-entry-type" :class="'badge-type-' + getTypeColor(entries[row.num].type)">{{ entries[row.num].type }}</span>
-                      </div>
-                      <span class="team-mobile-entry-univ">{{ entries[row.num]?.univ }}</span>
-                      <span class="team-mobile-entry-name">{{ entries[row.num]?.team }}</span>
-                    </div>
+                    <TeamSummary :number="row.num" :entry="entries[row.num]" :color="getTypeColor(entries[row.num]?.type)" />
                   </td>
                   <td class="col-team">
-                    <span class="entry-name">{{ entries[row.num]?.univ }} {{ entries[row.num]?.team }}</span>
+                    <span class="entry-name">{{ teamLabel(entries[row.num]) }}</span>
                   </td>
                   <td class="col-type"><span v-if="entries[row.num]?.type" class="badge" :class="'badge-type-' + getTypeColor(entries[row.num].type)">{{ entries[row.num].type }}</span></td>
                   <td class="col-stat">{{ row.registrations }}</td>
@@ -391,7 +380,7 @@ function goBack() {
                     <div class="timeline-section">
                       <div class="timeline-header">
                         <h4>
-                          #{{ row.num }} {{ entries[row.num]?.univ }} {{ entries[row.num]?.team }} 타임라인
+                          #{{ row.num }} {{ teamLabel(entries[row.num]) }} 타임라인
                         </h4>
                         <button class="btn btn-ghost btn-sm" @click.stop="toggleTeamDetail(row.num)">닫기</button>
                       </div>
@@ -459,34 +448,6 @@ function goBack() {
   border: 1px solid var(--border-color);
   border-radius: 12px;
   padding: 1rem 1.25rem;
-}
-
-.filter-group {
-  display: flex;
-  flex-direction: column;
-  gap: 0.375rem;
-}
-
-.filter-label {
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--text-tertiary);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
-.filter-input {
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  font-size: 0.875rem;
-  background: var(--bg-input);
-  color: var(--text-primary);
-}
-
-.filter-input:focus {
-  outline: none;
-  border-color: var(--accent-primary);
 }
 
 /* Stats Card */
@@ -596,7 +557,7 @@ function goBack() {
   font-weight: 600;
 }
 
-.entry-num {
+:deep(.entry-num) {
   font-size: 1rem;
 }
 

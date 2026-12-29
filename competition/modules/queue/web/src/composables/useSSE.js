@@ -1,7 +1,11 @@
 import { ref } from "vue";
 import { createServiceSSE, parseSSEData } from "@shared/browser/useSSE.js";
 
-const { on, useSSE: useConnection, reconnected } = createServiceSSE("/competition/api/v1/queue");
+import { validInspections, validQueueSnapshot } from "./useInspectionQueue.js";
+
+const { on, useSSE: useConnection, reconnected, connected } = createServiceSSE(
+  "/competition/api/v1/queue", "/api/events", validQueueSnapshot,
+);
 
 // Shared state across all components
 const activeInspections = ref([]);
@@ -13,29 +17,27 @@ const lastEntriesUpdate = ref(null);
 
 on("init", (e) => {
   const data = parseSSEData(e);
-  if (!data) return;
+  if (!validQueueSnapshot(data)) return;
   activeInspections.value = data.activeInspections;
-  if (data.allBooths) {
-    allBooths.value = data.allBooths;
-  }
+  allBooths.value = data.allBooths;
 });
 
 on("inspections", (e) => {
   const data = parseSSEData(e);
-  if (!data) return;
+  if (!validInspections(data?.activeInspections)) return;
   activeInspections.value = data.activeInspections;
 });
 
 on("queue", (e) => {
   const data = parseSSEData(e);
-  if (!data) return;
+  if (!validInspections(data?.activeInspections)) return;
   activeInspections.value = data.activeInspections;
   lastQueueUpdate.value = { type: data.type, timestamp: Date.now() };
 });
 
 on("booth", (e) => {
   const data = parseSSEData(e);
-  if (!data) return;
+  if (typeof data?.type !== "string" || !Array.isArray(data.booths)) return;
   allBooths.value[data.type] = data.booths;
   lastBoothUpdate.value = { type: data.type, timestamp: Date.now() };
 });
@@ -56,6 +58,7 @@ export function useSSE(enabled = true) {
   useConnection(enabled);
 
   return {
+    connected,
     activeInspections,
     lastQueueUpdate,
     allBooths,

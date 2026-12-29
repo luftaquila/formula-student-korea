@@ -1,4 +1,7 @@
 <script setup>
+import { teamRows, teamLabel, teamMatches } from "@shared/browser/team-table.js";
+import TeamSummary from "@shared/browser/TeamSummary.vue";
+import { isGridArrow, focusAdjacentInput } from "@shared/browser/input-grid.js";
 import { ref, onMounted, computed, watch } from "vue";
 import { useRouter } from "vue-router";
 import {
@@ -42,14 +45,7 @@ const searchQuery = ref("");
 const typeColorMap = ref({});
 
 // Convert entries object to sorted array
-const entriesArray = computed(() => {
-  return Object.entries(entries.value)
-    .map(([num, data]) => ({
-      num: Number(num),
-      ...data,
-    }))
-    .sort((a, b) => a.num - b.num);
-});
+const entriesArray = computed(() => teamRows(entries.value).sort((a, b) => a.num - b.num));
 const availableTypes = computed(() => [...new Set(entriesArray.value.map((entry) => entry.type).filter(Boolean))].sort());
 const typeFilters = usePersistentTypeFilters("queue-priority-type-filter", availableTypes);
 
@@ -63,13 +59,7 @@ const filteredEntries = computed(() => {
     (entry) => !entry.type || typeFilters.value[entry.type] !== false,
   );
   if (!searchQuery.value.trim()) return typeFiltered;
-  const query = searchQuery.value.toLowerCase();
-  return typeFiltered.filter(
-    (entry) =>
-      entry.num.toString().includes(query) ||
-      entry.univ.toLowerCase().includes(query) ||
-      entry.team.toLowerCase().includes(query),
-  );
+  return typeFiltered.filter(teamMatches(searchQuery.value));
 });
 
 // Get priority for a specific entry and inspection type
@@ -339,52 +329,13 @@ async function updateBoothCount(inspection, event) {
 
 // 키보드 방향키 네비게이션 (내구 입력과 동일)
 function handleKeyNav(e) {
-  if (!["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) return;
+  if (!isGridArrow(e.key)) return;
   const target = e.target;
   if (target.tagName !== "INPUT" || target.disabled) return;
   e.preventDefault();
 
-  const grid = getInputGrid(target);
-  let row = -1,
-    col = -1;
-  for (let r = 0; r < grid.length; r++) {
-    const c = grid[r].indexOf(target);
-    if (c !== -1) {
-      row = r;
-      col = c;
-      break;
-    }
-  }
-  if (row === -1) return;
-
-  let next = null;
-  if (e.key === "ArrowLeft" && col > 0) next = grid[row][col - 1];
-  else if (e.key === "ArrowRight" && col < grid[row].length - 1) next = grid[row][col + 1];
-  else if (e.key === "ArrowUp") {
-    for (let r = row - 1; r >= 0; r--) {
-      if (grid[r][col]) {
-        next = grid[r][col];
-        break;
-      }
-    }
-  } else if (e.key === "ArrowDown") {
-    for (let r = row + 1; r < grid.length; r++) {
-      if (grid[r][col]) {
-        next = grid[r][col];
-        break;
-      }
-    }
-  }
-  if (next) {
-    next.focus();
-    next.select();
-  }
-}
-
-function getInputGrid(el) {
-  const table = el.closest(".priority-table");
-  const rows = Array.from(table.querySelectorAll("tbody tr"));
-  return rows.map((tr) => Array.from(tr.querySelectorAll("input:not([disabled])")));
+  const rows = e.currentTarget.querySelectorAll("tbody tr");
+  focusAdjacentInput(rows, target, e.key, "input:not([disabled])");
 }
 
 function goBack() {
@@ -659,17 +610,10 @@ function goBack() {
             <tbody>
               <tr v-for="entry in filteredEntries" :key="entry.num">
                 <td class="col-num">
-                  <div class="team-entry-summary">
-                    <div class="team-entry-summary-top">
-                      <span class="entry-num">{{ entry.num }}</span>
-                      <span v-if="entry.type" class="badge team-mobile-entry-type" :class="'badge-type-' + getTypeColor(entry.type)">{{ entry.type }}</span>
-                    </div>
-                    <span class="team-mobile-entry-univ">{{ entry.univ }}</span>
-                    <span class="team-mobile-entry-name">{{ entry.team }}</span>
-                  </div>
+                  <TeamSummary :number="entry.num" :entry="entry" :color="getTypeColor(entry?.type)" />
                 </td>
                 <td class="col-team">
-                  <span class="entry-name">{{ entry.univ }} {{ entry.team }}</span>
+                  <span class="entry-name">{{ teamLabel(entry) }}</span>
                 </td>
                 <td class="col-type"><span v-if="entry.type" class="badge" :class="'badge-type-' + getTypeColor(entry.type)">{{ entry.type }}</span></td>
                 <td v-for="inspection in inspections" :key="inspection.type" class="col-priority">
@@ -1167,7 +1111,7 @@ function goBack() {
   cursor: not-allowed;
 }
 
-.entry-num {
+:deep(.entry-num) {
   font-size: 1rem;
 }
 

@@ -17,6 +17,7 @@ import {
   setBoothTimerPaused,
   toggleBooth,
 } from "../api";
+import { useInspectionQueue } from "../composables/useInspectionQueue.js";
 import { useSSE } from "../composables/useSSE";
 import { useInspectionSSE } from "../composables/useInspectionSSE";
 import { useNotification } from "@shared/browser/useNotification.js";
@@ -33,7 +34,7 @@ const router = useRouter();
 const canManage = permissionComputed("queue.manage");
 const canInspect = permissionComputed("inspection.operate");
 
-const { activeInspections, lastQueueUpdate, allBooths, lastBoothUpdate, lastPenaltyUpdate, lastEntriesUpdate, reconnected } = useSSE();
+const { connected, activeInspections, lastQueueUpdate, allBooths, lastBoothUpdate, lastPenaltyUpdate, lastEntriesUpdate, reconnected } = useSSE();
 const {
   lastInspectorUpdate,
   reconnected: inspectionReconnected,
@@ -42,10 +43,9 @@ const {
 const entries = ref({});
 const inspections = ref([]);
 const inspectionSummary = ref(null);
-const currentQueue = ref([]);
-const currentTab = ref("");
+const { currentTab, currentQueue, queueReady, queueFailed, boothSelectedTeam, refreshQueue, stop: stopQueue } =
+  useInspectionQueue(connected, fetchInspectionQueue, error);
 const loading = ref(true);
-const boothSelectedTeam = ref({});
 const penalties = ref([]);
 const penaltyModalOpen = ref(false);
 const penaltiesLoading = ref(false);
@@ -150,7 +150,6 @@ watch(
         currentTab.value = newVal[0].type;
         localStorage.setItem("admin_tab", currentTab.value);
       }
-      await refreshQueue(currentTab.value);
     } else if (newVal.length === 0) {
       currentTab.value = "";
     }
@@ -167,17 +166,6 @@ onMounted(async () => {
     entries.value = await fetchEntries();
     inspections.value = await fetchAllInspections();
     if (canInspect.value) await requestInspectionSummary();
-
-    // Restore saved tab
-    const savedTab = localStorage.getItem("admin_tab");
-    if (savedTab && activeInspectionTypes.value.includes(savedTab)) {
-      currentTab.value = savedTab;
-      await refreshQueue(savedTab);
-    } else if (activeInspections.value.length > 0) {
-      currentTab.value = activeInspections.value[0].type;
-      localStorage.setItem("admin_tab", currentTab.value);
-      await refreshQueue(currentTab.value);
-    }
   } catch (e) {
     error("초기 데이터를 가져올 수 없습니다.");
   }
@@ -186,18 +174,10 @@ onMounted(async () => {
 
 onUnmounted(() => {
   window.clearInterval(penaltyClockTimer);
+  stopQueue();
   clearAllTimers();
   inspectionSummaryRefresh.stop();
 });
-
-async function refreshQueue(type) {
-  if (!type) return;
-  try {
-    currentQueue.value = await fetchInspectionQueue(type);
-  } catch (e) {
-    error("대기열을 가져올 수 없습니다.");
-  }
-}
 
 async function loadInspectionSummary() {
   try {
@@ -227,35 +207,40 @@ function previousInspectorsFor(item) {
 }
 
 function selectTab(type) {
+  if (type === currentTab.value) return refreshQueue(type);
   currentTab.value = type;
   localStorage.setItem("admin_tab", type);
-  refreshQueue(type);
 }
 
 async function enterBoothAction(boothNum) {
-  const num = boothSelectedTeam.value[boothNum];
-  if (!num) return;
+  const type = currentTab.value;
+  const name = currentTabName.value;
+  const selected = boothSelectedTeam.value;
+  const num = selected[boothNum];
+  if (!queueReady.value || !currentQueue.value.some((item) => item.num === num)) return;
   const entry = entries.value[num];
   if (!confirm(`${currentTabName.value}${boothNum} 입차 확인\n#${num} ${entry?.univ ?? ""} ${entry?.team ?? ""}`)) return;
   try {
-    await enterBooth(currentTab.value, boothNum, num);
-    success(`엔트리 ${num}번 ${currentTabName.value}${boothNum} 입차`);
-    boothSelectedTeam.value[boothNum] = null;
-    await refreshQueue(currentTab.value);
+    await enterBooth(type, boothNum, num);
+    success(`엔트리 ${num}번 ${name}${boothNum} 입차`);
+    if (selected[boothNum] === num) selected[boothNum] = null;
+    await refreshQueue(type);
   } catch (e) {
     error(e.message);
   }
 }
 
-async function exitBoothAction(boothNum) {
-  const booth = currentBooths.value.find((b) => b.booth_num === boothNum);
-  if (!booth || !booth.occupied_by) return;
-  const occupant = entries.value[booth.occupied_by];
-  if (!confirm(`${currentTabName.value}${boothNum} 출차 확인\n#${booth.occupied_by} ${occupant?.univ ?? ""} ${occupant?.team ?? ""}`)) return;
+async function exitBoothAction(booth) {
+  if (!connected.value || !booth.occupied_by) return;
+  const type = currentTab.value;
+  const name = currentTabName.value;
+  const { booth_num, occupied_by, entered_at } = booth;
+  const occupant = entries.value[occupied_by];
+  if (!confirm(`${name}${booth_num} 출차 확인\n#${occupied_by} ${occupant?.univ ?? ""} ${occupant?.team ?? ""}`)) return;
   try {
-    await exitBooth(currentTab.value, boothNum);
-    success(`엔트리 ${booth.occupied_by}번 ${currentTabName.value}${boothNum} 출차`);
-    await refreshQueue(currentTab.value);
+    await exitBooth(type, { booth_num, occupied_by, entered_at });
+    success(`엔트리 ${occupied_by}번 ${name}${booth_num} 출차`);
+    await refreshQueue(type);
   } catch (e) {
     error(e.message);
   }
@@ -263,11 +248,11 @@ async function exitBoothAction(boothNum) {
 
 async function toggleBoothTimerAction(booth) {
   const key = `${currentTab.value}-${booth.booth_num}`;
-  if (pendingBoothTimerKey.value === key) return;
+  if (!connected.value || pendingBoothTimerKey.value === key) return;
   const paused = booth.timer_paused_at != null;
   pendingBoothTimerKey.value = key;
   try {
-    const updated = await setBoothTimerPaused(currentTab.value, booth.booth_num, !paused);
+    const updated = await setBoothTimerPaused(currentTab.value, booth, !paused);
     Object.assign(booth, updated);
     syncElapsedTimers();
     success(`${currentTabName.value}${booth.booth_num} 타이머를 ${paused ? "재개" : "중단"}했습니다.`);
@@ -283,12 +268,14 @@ function syncElapsedTimers() {
 }
 
 async function cancelEntry(num) {
+  const type = currentTab.value;
+  const penalty = currentCancelPenalty.value;
   if (!confirm(`엔트리 ${num}번을 취소하시겠습니까?\n${currentCancelPenalty.value}분간 페널티가 적용됩니다.`)) return;
 
   try {
-    await cancelFromQueue(currentTab.value, num);
-    warning(`엔트리 ${num}번 취소 (${currentCancelPenalty.value}분 페널티)`);
-    await refreshQueue(currentTab.value);
+    await cancelFromQueue(type, num);
+    warning(`엔트리 ${num}번 취소 (${penalty}분 페널티)`);
+    await refreshQueue(type);
   } catch (e) {
     error(e.message);
   }
@@ -524,6 +511,8 @@ function goToInspection(num) {
           </div>
         </div>
 
+        <p v-if="!connected" role="status">대기열에 다시 연결하고 있습니다.</p>
+        <button v-else-if="currentTab && queueFailed" class="btn btn-ghost" @click="refreshQueue()">대기열 새로고침</button>
         <div class="card-body">
           <div v-if="loading" class="loading">
             <div class="loading-spinner"></div>
@@ -555,7 +544,7 @@ function goToInspection(num) {
                       <input
                         type="checkbox"
                         :checked="booth.active"
-                        :disabled="booth.active && !!booth.occupied_by"
+                        :disabled="!connected || (booth.active && !!booth.occupied_by)"
                         @change="toggleBoothActive(currentTab, booth.booth_num, booth.active, $event)"
                       />
                       <span class="toggle-slider"></span>
@@ -570,13 +559,13 @@ function goToInspection(num) {
                       {{ elapsedTimes[`${currentTab}-${booth.booth_num}`] || '00:00' }}
                     </div>
                     <div class="booth-action-row">
-                      <button class="btn btn-danger btn-sm" @click="exitBoothAction(booth.booth_num)">
+                      <button class="btn btn-danger btn-sm" :disabled="!connected" @click="exitBoothAction(booth)">
                         출차
                       </button>
                       <button
                         class="btn btn-sm"
                         :class="booth.timer_paused_at ? 'btn-success' : 'btn-ghost'"
-                        :disabled="pendingBoothTimerKey === `${currentTab}-${booth.booth_num}`"
+                        :disabled="!connected || pendingBoothTimerKey === `${currentTab}-${booth.booth_num}`"
                         @click="toggleBoothTimerAction(booth)"
                       >
                         {{ booth.timer_paused_at ? "재개" : "중단" }}
@@ -603,7 +592,7 @@ function goToInspection(num) {
                     <div class="booth-elapsed booth-elapsed-empty">--:--</div>
                     <button
                       class="btn btn-success btn-sm booth-action-btn"
-                      :disabled="!boothSelectedTeam[booth.booth_num]"
+                      :disabled="!queueReady || !boothSelectedTeam[booth.booth_num]"
                       @click="enterBoothAction(booth.booth_num)"
                     >
                       입차
@@ -655,7 +644,7 @@ function goToInspection(num) {
                     type="button"
                     :aria-label="`${item.num}번 대기 취소`"
                     title="취소"
-                    :disabled="isLastCallPending(item.num)"
+                    :disabled="!queueReady || isLastCallPending(item.num)"
                     @click="cancelEntry(item.num)"
                   >
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16" aria-hidden="true">
@@ -669,7 +658,7 @@ function goToInspection(num) {
                     :aria-label="`${item.num}번 라스트콜 문자 발송`"
                     title="라스트콜"
                     :aria-busy="isLastCallPending(item.num)"
-                    :disabled="isLastCallPending(item.num)"
+                    :disabled="!queueReady || isLastCallPending(item.num)"
                     @click="lastCallEntry(item.num)"
                   >
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16" aria-hidden="true">
