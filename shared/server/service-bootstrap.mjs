@@ -79,7 +79,10 @@ export function runIfDirect(importMeta, name, factory, { postListen } = {}) {
   if (importMeta.filename !== process.argv[1]) return;
   ensureDataDir();
   const created = factory();
-  setupProcessHandlers(created.db);
+  setupProcessHandlers(() => {
+    created.close?.();
+    if (created.db.open) created.db.close();
+  });
   const port = servicePort(name);
   const label = name[0].toUpperCase() + name.slice(1);
   created.app.listen(port, () => console.log(`${label} service running on port ${port}`));

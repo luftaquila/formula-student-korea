@@ -1,4 +1,4 @@
-import { describe, it, before } from 'node:test';
+import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
@@ -7,7 +7,7 @@ const Database = require('../../auth/node_modules/better-sqlite3');
 
 process.env.INTERNAL_SECRET = 'test-secret';
 
-import { createLogger } from '../../shared/server/logger.mjs';
+import { buildLogFilter, createLogger } from '../../shared/server/logger.mjs';
 
 function mockReq(query = {}, user = null, headers = {}) {
   return {
@@ -33,10 +33,19 @@ function mockRes() {
 describe('createLogger', () => {
   let db, logger;
 
-  before(() => {
+  beforeEach(() => {
     db = new Database(':memory:');
     logger = createLogger(db, 'test-service', 5);
   });
+
+  afterEach(() => db.close());
+
+  function seedQueryLogs() {
+    const admin = mockReq({}, { email: 'admin@test.com', name: 'Admin', role: 'admin' });
+    logger.log(admin, 'test_action', 'some detail', 'target1');
+    logger.warn(admin, 'warn_action', { key: 'value' }, 'target2');
+    logger.log(mockReq({}, { email: 'other@test.com', role: 'official' }), 'test_action');
+  }
 
   it('creates logs table automatically', () => {
     const tables = db
@@ -238,17 +247,19 @@ describe('createLogger', () => {
   });
 
   it('queryHandler returns logs for admin user', () => {
+    seedQueryLogs();
     const req = mockReq({}, { email: 'admin@test.com', name: 'Admin', role: 'admin' });
     const res = mockRes();
     logger.queryHandler(req, res);
 
     assert.ok(res.body);
     assert.ok(Array.isArray(res.body.logs));
-    assert.ok(res.body.total >= 2);
+    assert.equal(res.body.total, 3);
     assert.equal(res.body.service, 'test-service');
   });
 
   it('queryHandler returns logs for internal service header', () => {
+    seedQueryLogs();
     const req = mockReq({}, null, { 'x-internal-service': 'test-secret' });
     const res = mockRes();
     logger.queryHandler(req, res);
@@ -258,6 +269,7 @@ describe('createLogger', () => {
   });
 
   it('queryHandler returns 403 for non-admin', () => {
+    seedQueryLogs();
     const req = mockReq({}, { email: 'user@test.com', name: 'User', role: 'student' });
     const res = mockRes();
     logger.queryHandler(req, res);
@@ -266,34 +278,38 @@ describe('createLogger', () => {
   });
 
   it('queryHandler filters by level', () => {
+    seedQueryLogs();
     const req = mockReq({ level: 'warn' }, { role: 'admin' });
     const res = mockRes();
     logger.queryHandler(req, res);
 
-    assert.ok(res.body.logs.length >= 1);
+    assert.equal(res.body.logs.length, 1);
     for (const log of res.body.logs) {
       assert.equal(log.level, 'warn');
     }
   });
 
   it('queryHandler filters by action and actor', () => {
+    seedQueryLogs();
     const req = mockReq({ action: 'test_action', actor: 'admin' }, { role: 'admin' });
     const res = mockRes();
     logger.queryHandler(req, res);
 
-    assert.ok(res.body.logs.length >= 1);
+    assert.equal(res.body.logs.length, 1);
     for (const log of res.body.logs) {
-      assert.ok(log.action.startsWith('test_action'));
+      assert.equal(log.action, 'test_action');
+      assert.equal(log.actor_email, 'admin@test.com');
     }
   });
 
   it('queryHandler supports pagination (limit, offset)', () => {
+    seedQueryLogs();
     const req = mockReq({ limit: '1', offset: '0' }, { role: 'admin' });
     const res = mockRes();
     logger.queryHandler(req, res);
 
     assert.equal(res.body.logs.length, 1);
-    assert.ok(res.body.total >= 2);
+    assert.equal(res.body.total, 3);
   });
 
   it('queryHandler exposes nextCursor/hasMore and a before-cursor returns strictly older rows', () => {
@@ -343,10 +359,14 @@ describe('createLogger', () => {
   });
 
   it('queryHandler silently falls back to page 1 on a malformed before-cursor', () => {
+    seedQueryLogs();
+    const first = mockRes();
+    logger.queryHandler(mockReq({ limit: '1' }, { role: 'admin' }), first);
     const res = mockRes();
     logger.queryHandler(mockReq({ limit: '1', before: 'garbage-no-comma' }, { role: 'admin' }), res);
     assert.equal(res.statusCode, 200);
     assert.equal(res.body.logs.length, 1);
+    assert.deepEqual(res.body.logs, first.body.logs);
   });
 
   // 회귀: 정확히 limit개가 매칭되면 다음 페이지가 없다 — logs.length === limit 휴리스틱은
@@ -433,7 +453,6 @@ describe('createLogger', () => {
   });
 });
 
-import { buildLogFilter } from '../../shared/server/logger.mjs';
 
 describe('buildLogFilter', () => {
   it('returns empty WHERE for no filters', () => {
@@ -463,4 +482,60 @@ describe('buildLogFilter', () => {
     assert.match(where, /timestamp <= \?/);
     assert.equal(params.length, 8);
   });
+});
+
+it("installs the schema once per connection and keeps legacy rows with the first module", () => {
+  const statements = [];
+  const database = new Database(":memory:", { verbose: sql => statements.push(sql) });
+  const first = createLogger(database, "entry", 3);
+  first.log(null, "first.write", {});
+  const before = statements.length;
+  for (const name of ["queue", "traffic", "score", "documents"]) createLogger(database, name, 3);
+  assert.equal(statements.length, before);
+  assert.throws(() => createLogger(database, "inspection", 1), /retention/);
+  assert.equal(database.prepare("SELECT module FROM logs").get().module, "entry");
+  database.close();
+
+  const legacy = new Database(":memory:");
+  legacy.exec(`CREATE TABLE logs(id INTEGER PRIMARY KEY, timestamp TEXT DEFAULT CURRENT_TIMESTAMP, level TEXT,
+    action TEXT, actor_email TEXT, actor_name TEXT, actor_role TEXT, target TEXT, detail TEXT, ip TEXT, module TEXT);
+    INSERT INTO logs(timestamp, module, action, level) VALUES ('2026-02-02 01:02:03', '', 'old', 'info');`);
+  createLogger(legacy, "entry");
+  createLogger(legacy, "queue");
+  assert.deepEqual(legacy.prepare("SELECT timestamp, module FROM logs WHERE action = 'old'").get(),
+    { timestamp: "2026-02-02T01:02:03.000Z", module: "entry" });
+  legacy.close();
+});
+
+it("logs the storage fallback only when the audit insert fails", t => {
+  const database = new Database(":memory:");
+  const log = createLogger(database, "entry");
+  const errors = t.mock.method(console, "error", () => {});
+  log.warn(null, "lookup.failed", { error: "missing" });
+  assert.equal(errors.mock.calls.length, 0);
+  database.exec("DROP TABLE logs");
+  log.warn(null, "lookup.failed", { error: "missing" });
+  assert.equal(errors.mock.calls.length, 1);
+  assert.equal(errors.mock.calls[0].arguments[1].action, "lookup.failed");
+  database.close();
+});
+
+it("uses the same keyset when rows share a timestamp and ignores offset after a cursor", () => {
+  const database = new Database(":memory:");
+  const logger = createLogger(database, "auth");
+  const add = database.prepare("INSERT INTO logs(timestamp, module, action) VALUES('2026-09-04T00:00:00Z', 'auth', ?)");
+  for (const action of ["a", "b", "c", "d"]) add.run(action);
+  const page = query => {
+    const res = mockRes();
+    logger.queryHandler(mockReq(query, { role: "admin" }), res);
+    return res.body;
+  };
+  assert.equal(page({ limit: 1, offset: 1 }).logs[0].action, "c");
+  const first = page({ limit: 2 });
+  add.run("new");
+  const next = page({ limit: 2, offset: 5, before: first.nextCursor });
+  assert.deepEqual([...first.logs, ...next.logs].map(row => row.action), ["d", "c", "b", "a"]);
+  assert.equal(next.nextCursor, null);
+  assert.equal(next.total, 5);
+  database.close();
 });

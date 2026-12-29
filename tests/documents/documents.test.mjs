@@ -19,7 +19,6 @@ import {
   cleanup,
   setupTestEnv,
   TEST_SITE_ENV,
-  TEST_SECRET,
   TRUST_JWT,
 } from '../helpers/test-utils.mjs';
 import { createDocumentsApp } from '../../competition/modules/documents/index.mjs';
@@ -53,7 +52,8 @@ function createMockAuthServer() {
     if (!user || !user.active) return res.status(404).json({ error: 'not found' });
     const authoritative = await TRUST_JWT(user.email, user);
     res.json({
-      id: user.email,
+      id: MOCK_USERS.indexOf(user) + 1,
+      realname: user.realname || "",
       role: authoritative.role,
       permissions: authoritative.permissions,
       accessRevision: authoritative.accessRevision,

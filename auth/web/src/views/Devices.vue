@@ -1,12 +1,11 @@
 <script setup>
 import { onMounted, onUnmounted, ref } from "vue";
-import { isAdmin } from "@shared/browser/officialsStore.js";
 import { parseDbTimestamp } from "@shared/common/parse-timestamp.js";
 import { useNotification } from "@shared/browser/useNotification.js";
 import { enabledDeviceScopes } from "@shared/common/access-control.js";
 import { site } from "@shared/browser/site.js";
+import { adminRequest } from "../admin-api.js";
 
-const BASE_URL = import.meta.env.PROD ? "/auth" : "";
 const { success, error } = useNotification();
 const devices = ref([]);
 // Server status keys rendered in the page's language.
@@ -18,8 +17,6 @@ const scope = ref(scopeOptions[0] || "");
 const issued = ref(null);
 const now = ref(Date.now());
 const timer = setInterval(() => { now.value = Date.now(); }, 1000);
-
-if (!isAdmin.value) window.location.href = "/";
 
 function scopeLabel(value) {
   return value === "kiosk.queue.register" ? "검차 대기 접수" : "등록 대기 접수";
@@ -36,38 +33,36 @@ function expiresIn(value) {
 }
 
 async function load() {
-  const response = await fetch(`${BASE_URL}/api/devices`);
-  if (!response.ok) return error("장비 목록을 불러오지 못했습니다.");
-  devices.value = await response.json();
+  try { devices.value = await adminRequest("/devices"); }
+  catch (e) { error(e.message); }
 }
 
 async function createDevice() {
-  const response = await fetch(`${BASE_URL}/api/devices`, {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name: name.value, scope: scope.value }),
-  });
-  if (!response.ok) return error("장비를 생성하지 못했습니다.");
-  issued.value = await response.json();
-  name.value = "";
-  success("장비 코드를 생성했습니다.");
-  await load();
+  try {
+    issued.value = await adminRequest("/devices", "POST", { name: name.value, scope: scope.value });
+    name.value = "";
+    success("장비 코드를 생성했습니다.");
+    await load();
+  } catch (e) { error(e.message); }
 }
 
 async function reissue(device) {
   if (!confirm(`${device.name}의 새 페어링 코드를 발급하시겠습니까?`)) return;
-  const response = await fetch(`${BASE_URL}/api/devices/${device.id}/pairing-code`, { method: "POST" });
-  if (!response.ok) return error("코드를 발급하지 못했습니다.");
-  issued.value = { ...device, ...(await response.json()) };
-  await load();
+  try {
+    const code = await adminRequest(`/devices/${device.id}/pairing-code`, "POST");
+    issued.value = { ...device, ...code };
+    await load();
+  } catch (e) { error(e.message); }
 }
 
 async function revoke(device) {
   if (!confirm(`${device.name} 장비 인증을 폐기하시겠습니까?`)) return;
-  const response = await fetch(`${BASE_URL}/api/devices/${device.id}/revoke`, { method: "POST" });
-  if (!response.ok) return error("장비를 폐기하지 못했습니다.");
-  success("장비 인증을 폐기했습니다.");
-  if (issued.value?.id === device.id) issued.value = null;
-  await load();
+  try {
+    await adminRequest(`/devices/${device.id}/revoke`, "POST");
+    success("장비 인증을 폐기했습니다.");
+    if (issued.value?.id === device.id) issued.value = null;
+    await load();
+  } catch (e) { error(e.message); }
 }
 
 onMounted(load);

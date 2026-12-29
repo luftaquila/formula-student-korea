@@ -28,7 +28,7 @@ import {
   createDbRun,
   isSecureConnection,
   formatCookieOpts,
-  VALID_ROLES,
+  createSecretChecker,
   isEnvEnabled,
 } from '../../shared/server/express-setup.mjs';
 import { access } from '../../shared/common/access-control.js';
@@ -76,6 +76,21 @@ describe('createDbRun', () => {
   it('returns success with result on normal execution', () => {
     const res = dbRun(() => 42);
     assert.deepEqual(res, { success: true, result: 42 });
+  });
+
+  it("classifies database failures independently of the localized message", t => {
+    const errors = t.mock.method(console, "error", () => {});
+    for (const [code, kind, status] of [
+      ["SQLITE_CONSTRAINT_PRIMARYKEY", "duplicate", 400], ["SQLITE_CONSTRAINT_UNIQUE", "duplicate", 400],
+      ["SQLITE_CONSTRAINT_FOREIGNKEY", "foreign_key", 500], ["SQLITE_CONSTRAINT_CHECK", "check", 500],
+      ["SQLITE_BUSY", "transient", 500], ["SQLITE_LOCKED", "transient", 500], ["SQLITE_ERROR", "database", 500],
+    ]) {
+      const result = dbRun(() => { throw Object.assign(new Error("internal UNIQUE sentinel"), { code }); });
+      assert.deepEqual([result.code, result.kind, result.status], [code, kind, status]);
+      assert.doesNotMatch(result.error, /sentinel/);
+      assert.equal(result.internalError, "internal UNIQUE sentinel");
+    }
+    assert.equal(errors.mock.calls.length, 0);
   });
 
   it('returns 400 on SQLITE_CONSTRAINT_PRIMARYKEY', () => {
@@ -550,6 +565,35 @@ describe('createCachedValidator', () => {
     assert.equal(inner.calls(), 2);
   });
 
+  it('recovers after a synchronous validator failure and shares it only with current callers', async () => {
+    let calls = 0;
+    const validate = createCachedValidator(() => {
+      if (++calls === 1) throw new Error('temporarily offline');
+      return { valid: true, role: 'student' };
+    });
+    const first = await Promise.allSettled([validate('a@t.co'), validate('a@t.co')]);
+    assert.deepEqual(first.map(r => r.status), ['rejected', 'rejected']);
+    assert.equal((await validate('a@t.co')).valid, true);
+    assert.equal(calls, 2);
+  });
+
+  it('does not reinsert a grant invalidated during validation', async () => {
+    const pending = Promise.withResolvers();
+    let calls = 0;
+    const validate = createCachedValidator(() => {
+      if (++calls === 1) return pending.promise;
+      return { valid: false };
+    });
+    const previous = validate('a@t.co');
+    validate.invalidate('a@t.co');
+    const current = validate('a@t.co');
+    pending.resolve({ valid: true, role: 'admin' });
+    await previous;
+    assert.equal((await current).valid, false);
+    assert.equal((await validate('a@t.co')).valid, false);
+    assert.equal(calls, 3);
+  });
+
   it('evicts when the entry cap is reached', async () => {
     const inner = async () => ({ valid: true, role: null });
     const validate = createCachedValidator(inner, 5000, 2);
@@ -671,7 +715,6 @@ describe('public /assets serving', () => {
 });
 
 // ─── createSecretChecker ────────────────────────────────────────────────
-import { createSecretChecker } from '../../shared/server/express-setup.mjs';
 
 describe('createSecretChecker', () => {
   it('matches only the exact secret', () => {
@@ -821,9 +864,7 @@ describe('remote user revalidation', () => {
     });
   });
 
-  // 주입된 검증기의 예외는 내장 HTTP 검증기의 네트워크 오류와 같게 다뤄야 한다. 감싸지
-  // 않으면 Express 5가 에러 핸들러로 보내 500이 되고, 같은 예외를 sse.mjs는 fail-open으로
-  // 처리해 한 stub이 소비자마다 반대로 동작한다. auth의 검증기가 db 오류로 던질 수 있다.
+  // 주입된 DB 검증기의 예외와 원격 Auth의 네트워크 오류는 일시적인 검증 실패로 처리한다.
   it('treats a throwing validator as a transient failure, not a 500', async () => {
     delete process.env.AUTH_SERVER;
     // 내장 경로와 같은 조건에서 로그를 남기는지도 함께 고정한다. 조용히 fail-close 하면

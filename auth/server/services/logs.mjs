@@ -1,4 +1,5 @@
 import { logAggregationTargets } from "../../../shared/server/services.mjs";
+import { parseLogCursor } from "../../../shared/server/logger.mjs";
 import crypto from "crypto";
 
 export function createLogAggregationService({ logger, site }) {
@@ -40,12 +41,21 @@ export function createLogAggregationService({ logger, site }) {
 
   function decodeAggCursor(raw) {
     try {
-      const parsed = JSON.parse(Buffer.from(String(raw), "base64url").toString());
+      if (typeof raw !== "string") return null;
+      const bytes = Buffer.from(raw, "base64url");
+      // Buffer accepts trailing junk and alternate alphabets. Only resume
+      // with the exact base64url form produced by the aggregate endpoint.
+      if (bytes.toString("base64url") !== raw) return null;
+      const parsed = JSON.parse(bytes.toString());
       if (
         parsed?.v !== 1 ||
         typeof parsed.f !== "string" ||
         typeof parsed.c !== "object" ||
-        parsed.c === null
+        parsed.c === null || Array.isArray(parsed.c) ||
+        Object.entries(parsed.c).some(([name, value]) =>
+          (name !== "auth" && !Object.hasOwn(LOG_SERVICES, name)) ||
+          typeof value !== "string" || !parseLogCursor(value)
+        )
       )
         return null;
       return parsed;

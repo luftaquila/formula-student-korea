@@ -8,7 +8,8 @@ import {
   authorizePrincipal,
   isHumanRole,
 } from "../common/access-control.js";
-import { serviceUrl } from "./services.mjs";
+import { createRemoteUserValidator, createRemoteDeviceValidator } from "./auth-client.mjs";
+export { createRemoteUserValidator, createRemoteDeviceValidator };
 export const VALID_ROLES = HUMAN_ROLES;
 
 export { isEnvEnabled } from "../common/env-flags.js";
@@ -71,12 +72,8 @@ export function createSecretChecker(secret) {
   };
 }
 
-// 재검증 결과 캐시. **유효(valid:true) 결과만** TTL 동안 캐시한다 — 404(확정 무효)와
-// transient 실패는 절대 캐시하지 않는다. 무효 응답을 캐시하면 일시 장애가 TTL만큼
-// 고착되고, 반대로 유효 캐시는 삭제·강등 전파를 최대 TTL(기본 5초)만큼만 늦춘다.
-// 같은 이메일의 동시 검증은 한 번의 inner 호출을 공유한다(동시 API 요청·SSE 재검증
-// 루프의 중복 왕복 제거). inner의 예외는 그대로 전파한다 — 요청 미들웨어는 transient
-// fail-close로, sse.mjs 재검증은 fail-open으로 각자의 계약대로 처리한다.
+// 동시에 들어온 같은 사용자의 검증은 한 번만 수행하고 유효한 응답만 TTL 동안 캐시한다.
+// 검증 실패는 요청을 거부하고 권한이 필요한 SSE 연결을 종료하도록 호출자에게 전파한다.
 export function createCachedValidator(inner, ttlMs = 5000, maxEntries = 10000, keyFn = (value) => value) {
   const cache = new Map();
   const inflight = new Map();
@@ -85,83 +82,36 @@ export function createCachedValidator(inner, ttlMs = 5000, maxEntries = 10000, k
     const hit = cache.get(key);
     if (hit && hit.expires > Date.now()) return hit.result;
     if (inflight.has(key)) return inflight.get(key);
-    const p = (async () => {
-      try {
-        const result = await inner(value, context);
-        if (result?.valid) {
-          if (cache.size >= maxEntries) {
-            const now = Date.now();
-            for (const [k, v] of cache) if (v.expires <= now) cache.delete(k);
-            // 만료분 청소로도 모자라면 최고령 삽입분부터 축출(Map은 삽입 순서 유지)
-            if (cache.size >= maxEntries) cache.delete(cache.keys().next().value);
-          }
-          cache.set(key, { result: { ...result }, expires: Date.now() + ttlMs });
+    // Wrap synchronous failures before installing the shared promise. An
+    // invalidated or superseded request must not change its successor's cache.
+    const request = (async () => inner(value, context))();
+    inflight.set(key, request);
+    try {
+      const result = await request;
+      if (result?.valid && inflight.get(key) === request) {
+        if (cache.size >= maxEntries) {
+          const now = Date.now();
+          for (const [k, v] of cache) if (v.expires <= now) cache.delete(k);
+          if (cache.size >= maxEntries) cache.delete(cache.keys().next().value);
         }
-        return result;
-      } finally {
-        inflight.delete(key);
+        cache.set(key, { result: { ...result }, expires: Date.now() + ttlMs });
       }
-    })();
-    inflight.set(key, p);
-    return p;
+      return result;
+    } finally {
+      if (inflight.get(key) === request) inflight.delete(key);
+    }
   }
-  validate.invalidate = (value) => (value == null ? cache.clear() : cache.delete(keyFn(value)));
+  validate.invalidate = value => {
+    if (value == null) {
+      cache.clear();
+      inflight.clear();
+    } else {
+      const key = keyFn(value);
+      cache.delete(key);
+      inflight.delete(key);
+    }
+  };
   return validate;
-}
-
-export function createRemoteUserValidator() {
-  return async (email) => {
-    try {
-      const res = await fetch(`${serviceUrl("auth")}/api/users/access/${encodeURIComponent(email)}`, {
-        // 시크릿이 없으면 빈 헤더로 나간다. 빈 값은 falsy라 auth의 내부 인증 분기가
-        // 아예 잡히지 않고 쿠키 경로로 흘러 401로 거부된다 → transient fail-close.
-        headers: { "X-Internal-Service": process.env.INTERNAL_SECRET || "" },
-        signal: AbortSignal.timeout(3000),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        return {
-          valid: true,
-          id: data.id,
-          role: data.role,
-          realname: typeof data.realname === "string" ? data.realname : "",
-          permissions: Array.isArray(data.permissions) ? data.permissions : [],
-          accessRevision: Number(data.accessRevision) || 0,
-        };
-      }
-      if (res.status === 404) return { valid: false, role: null };
-      // 404(사용자 삭제/비활성)만 확정 무효다. 5xx/네트워크 오류는 auth 일시 장애이므로
-      // transient로 표시 — 이 요청은 fail-close로 거부(req.user=null)하되 세션 쿠키는
-      // 지우지 않아 복구 후 재-OAuth 없이 세션이 이어진다.
-      console.warn(`[auth] fail-close: auth returned ${res.status} for ${email}`);
-      return { valid: false, role: null, transient: true };
-    } catch (e) {
-      console.warn(`[auth] fail-close: auth unreachable for ${email}: ${e.message || e}`);
-      return { valid: false, role: null, transient: true };
-    }
-  };
-}
-
-export function createRemoteDeviceValidator() {
-  return async (token) => {
-    try {
-      const res = await fetch(`${serviceUrl("auth")}/api/devices/validate`, {
-        method: "POST",
-        headers: {
-          "X-Internal-Service": process.env.INTERNAL_SECRET || "",
-          "X-Device-Token": token,
-        },
-        signal: AbortSignal.timeout(3000),
-      });
-      if (res.ok) return { valid: true, ...(await res.json()) };
-      if (res.status === 404 || res.status === 401) return { valid: false };
-      console.warn(`[auth] fail-close: auth returned ${res.status} for device validation`);
-      return { valid: false, transient: true };
-    } catch (e) {
-      console.warn(`[auth] fail-close: auth unreachable for device validation: ${e.message || e}`);
-      return { valid: false, transient: true };
-    }
-  };
 }
 
 export function createApp(deps, authRoleFn) {
@@ -169,7 +119,7 @@ export function createApp(deps, authRoleFn) {
   ensureDataDir();
 
   // 보안 차단은 공격자가 요청 속도로 반복할 수 있으므로 원인별로 60초에 한 번만
-  // 기록한다. 키는 고정된 두 종류뿐이라 공격자가 경로나 IP를 바꿔도 상태가 무한히
+  // 기록한다. 키는 고정되어 있어 공격자가 경로나 IP를 바꿔도 상태가 무한히
   // 늘지 않는다. 다음 기록에는 그동안 억눌린 횟수를 포함한다.
   const SECURITY_WARN_INTERVAL_MS = 60 * 1000;
   const securityWarnState = new Map();
@@ -192,9 +142,7 @@ export function createApp(deps, authRoleFn) {
     process.exit(1);
   }
 
-  // INTERNAL_SECRET이 없으면 auth 재검증 요청이 인증 헤더 없이 나가 거부된다(fail-close).
-  // 프로덕션은 부팅을 막고, 그 외에서는 경고만 남긴다 — 조용히 재검증을 건너뛰는 대신
-  // 시끄럽게 실패시키는 쪽이 이 파일이 지키려는 원칙이다.
+  // 내부 인증 정보가 없으면 서비스 간 요청을 보내지 않는다. 운영 환경에서는 부팅도 중단한다.
   if (!process.env.INTERNAL_SECRET) {
     if (process.env.NODE_ENV === "production") {
       console.error("FATAL: INTERNAL_SECRET must be set in production. Exiting.");
@@ -274,23 +222,12 @@ export function createApp(deps, authRoleFn) {
   });
 
   // 3. Human/device principal extraction and authoritative revalidation.
-  // Build validateUser: direct function from deps, or auto HTTP to the auth service.
-  // 재검증은 기본 동작이다. 예전에는 AUTH_SERVER env가 있을 때만 켜져서, 배포 설정에서
-  // URL을 빠뜨리면 JWT가 무검증으로 신뢰됐다 — 삭제·강등된 사용자가 세션 만료(최대 7일)
-  // 까지 권한을 유지하는 구멍이었다. URL은 이제 레지스트리 상수로 오므로 누락될 수 없다.
-  // 재검증을 끄는 유일한 방법은 검증기를 직접 주입하는 것뿐이다(auth는 자기 DB 함수를,
-  // 테스트는 stub을 넘긴다). 런타임 스위치를 두지 않으므로 프로덕션에는 끌 방법 자체가
-  // 없다 — 설정 하나로 삭제·강등 전파가 멈추는 경로를 만들지 않는다.
-  //
-  // INTERNAL_SECRET 누락도 위 부팅 검사가 담당한다. 여기서 다시 검사하면 "설정이 없으면
-  // 조용히 재검증을 끈다"는 이 PR이 없애려는 실패 모드가 한 칸 옆에서 되살아난다.
+  // 기본 검증기는 Auth를 호출한다. Auth 자체는 로컬 DB 검증기를 주입하고 테스트는
+  // 모의 검증기를 주입한다. 실행 환경에 따라 재검증을 건너뛰는 분기는 두지 않는다.
   let validateUser = deps.validateUser || createRemoteUserValidator();
   let validateDevice = deps.validateDevice || createRemoteDeviceValidator();
 
-  // 유효 결과만 5초 캐시. N개 서비스 × 매 요청이 auth로 동기 왕복하던 비용을 없애되,
-  // 삭제·강등 전파 지연 상한은 TTL로 유계된다(5초, 운영 승인값). 무효·transient는
-  // 캐시하지 않으므로 fail-close 계약(위)은 그대로다. auth 자신은 로컬 DB 조회라
-  // 캐시가 무익하고 자기 UI의 즉시 반영을 잃으므로 validateUserCacheTtl: 0으로 끈다.
+  // 권한 변경 전파 지연을 5초로 제한한다. Auth의 로컬 검증기는 변경을 즉시 반영한다.
   const cacheTtl = deps.validateUserCacheTtl ?? 5000;
   if (cacheTtl > 0) validateUser = createCachedValidator(validateUser, cacheTtl);
   // Device revocation/re-pairing is an emergency control and must take effect
@@ -351,9 +288,11 @@ export function createApp(deps, authRoleFn) {
         try {
           result = await validateUser(tokenUser.email, tokenUser);
         } catch (e) {
-          console.warn(`[auth] fail-close: validator threw for ${tokenUser.email}: ${e.message || e}`);
-          result = { valid: false, transient: true };
+          result = { valid: false, transient: true, error: e.message || String(e) };
         }
+        if (result?.transient) warnSecurity(req, "user", "auth.validate_user", {
+          error: result.error || "Auth unavailable",
+        }, tokenUser.email, `[auth] fail-close for ${tokenUser.email}: ${result.error || "Auth unavailable"}`);
         const role = result?.role ?? tokenUser.role;
         if (result?.valid && isHumanRole(role)) {
           const permissions = Array.isArray(result.permissions)
@@ -390,9 +329,11 @@ export function createApp(deps, authRoleFn) {
       try {
         result = await validateDevice(deviceToken);
       } catch (e) {
-        console.warn(`[auth] fail-close: device validator threw: ${e.message || e}`);
-        result = { valid: false, transient: true };
+        result = { valid: false, transient: true, error: e.message || String(e) };
       }
+      if (result?.transient) warnSecurity(req, "device", "auth.validate_device", {
+        error: result.error || "Auth unavailable",
+      }, null, "Auth validation failed");
       if (result?.valid && result.id && result.scope) {
         req.user = {
           kind: "device",
@@ -488,8 +429,8 @@ export function createApp(deps, authRoleFn) {
   return app;
 }
 
-export function setupProcessHandlers(db) {
-  process.on("exit", () => db.close());
+export function setupProcessHandlers(close) {
+  process.on("exit", close);
   process.on("SIGHUP", () => process.exit(128 + 1));
   process.on("SIGINT", () => process.exit(128 + 2));
   process.on("SIGTERM", () => process.exit(128 + 15));
@@ -509,21 +450,22 @@ export function createDbRun() {
     try {
       return { success: true, result: fn() };
     } catch (e) {
+      const code = e?.code;
       const internalError = e?.message || String(e);
-      if (e.code === "SQLITE_CONSTRAINT_PRIMARYKEY") {
-        return { success: false, status: 400, error: "이미 존재하는 항목입니다.", internalError };
+      const failure = (kind, status, error) => ({ success: false, kind, code, status, error, internalError });
+      if (code === "SQLITE_CONSTRAINT_PRIMARYKEY" || code === "SQLITE_CONSTRAINT_UNIQUE") {
+        return failure("duplicate", 400, code === "SQLITE_CONSTRAINT_PRIMARYKEY"
+          ? "이미 존재하는 항목입니다." : "UNIQUE 제약 조건 위반입니다.");
       }
-      if (e.code === "SQLITE_CONSTRAINT_UNIQUE") {
-        return { success: false, status: 400, error: "UNIQUE 제약 조건 위반입니다.", internalError };
+      if (e?.status && e.message && !String(code).startsWith("SQLITE_")) {
+        return failure("application", e.status, e.message);
       }
-      if (e.status && e.message) {
-        return { success: false, status: e.status, error: e.message, internalError };
-      }
-      // internalError는 로거 전용이다 — 클라이언트 응답에는 새니타이즈된 error만 내보낸다.
-      // DB 자체가 실패 원인일 수 있어(SQLITE_BUSY/IOERR 등 로거 INSERT도 같이 실패하는
-      // 상황) 콘솔 폴백을 유지한다.
-      console.error("[DB]", e.message || e);
-      return { success: false, status: 500, error: "서버 오류가 발생했습니다.", internalError };
+      // Only the route knows the action, target and public response. The logger
+      // handles storage failures itself, so a DB error must not be logged twice.
+      const kind = code === "SQLITE_CONSTRAINT_FOREIGNKEY" ? "foreign_key"
+        : code === "SQLITE_CONSTRAINT_CHECK" ? "check"
+          : /^SQLITE_(BUSY|LOCKED)(_|$)/.test(code) ? "transient" : "database";
+      return failure(kind, 500, "서버 오류가 발생했습니다.");
     }
   };
 }

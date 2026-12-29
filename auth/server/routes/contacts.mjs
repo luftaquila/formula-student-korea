@@ -1,3 +1,4 @@
+import { validSelection } from "../input.mjs";
 export function registerContactsRoutes({ app, dbRun, db, logger }) {
   /* ============================================
    운영 오피셜 연락처 (사이드바 표시)
@@ -17,7 +18,7 @@ export function registerContactsRoutes({ app, dbRun, db, logger }) {
         )
         .all(),
     );
-    if (!result.success) return res.status(result.status).send(result.error);
+    if (!result.success) return logger.dbFailure(req, res, result, "contact.list", "contacts");
     res.json(result.result);
   });
 
@@ -68,11 +69,7 @@ export function registerContactsRoutes({ app, dbRun, db, logger }) {
     const { user_ids: userIds } = req.body ?? {};
     if (!Array.isArray(userIds)) return res.status(400).send("user_ids 배열이 필요합니다.");
     if (userIds.length > 1000) return res.status(400).send("연락처가 너무 많습니다.");
-    const requestedIds = new Set(userIds);
-    if (
-      userIds.some((id) => !Number.isInteger(id) || id <= 0) ||
-      requestedIds.size !== userIds.length
-    ) {
+    if (!validSelection(userIds, { allowEmpty: true })) {
       return res.status(400).send("user_ids에는 중복되지 않은 유효한 사용자 ID가 필요합니다.");
     }
 
@@ -85,6 +82,7 @@ export function registerContactsRoutes({ app, dbRun, db, logger }) {
   `,
       )
       .all();
+    const requestedIds = new Set(userIds);
     const visibleIds = rows.filter((row) => row.active === 1).map((row) => row.user_id);
     if (visibleIds.length !== userIds.length || visibleIds.some((id) => !requestedIds.has(id))) {
       return res.status(400).send("현재 표시 중인 연락처를 모두 포함해야 합니다.");

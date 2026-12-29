@@ -1,4 +1,4 @@
-import { PERMISSION_KEYS, expandPermissions } from "../../shared/common/access-control.js";
+import { accessSnapshot } from "./services/user-access.mjs";
 import crypto from "crypto";
 
 export function createAuthStore({ db }) {
@@ -16,17 +16,7 @@ export function createAuthStore({ db }) {
 
   function userAccess(user) {
     const grants = user.role === "official" ? accessRows(user.id) : [];
-    const permissions =
-      user.role === "admin"
-        ? [...PERMISSION_KEYS]
-        : user.role === "official"
-          ? expandPermissions(grants)
-          : [];
-    return {
-      grants,
-      permissions,
-      accessRevision: Number(user.access_revision) || 0,
-    };
+    return accessSnapshot(user, grants);
   }
 
   const validateUser = (email) => {

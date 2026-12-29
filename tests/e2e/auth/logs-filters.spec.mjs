@@ -16,10 +16,6 @@ test.describe("Log date range and text search filters", () => {
     await expect(fromInput).toBeVisible();
     await expect(toInput).toBeVisible();
 
-    // Get initial row count
-    const initialRows = page.locator("table.data-table tbody tr");
-    const initialCount = await initialRows.count();
-
     // Set date range to a future date range (should return 0 results)
     const futureDate = "2099-01-01T00:00";
     const futureEnd = "2099-12-31T23:59";

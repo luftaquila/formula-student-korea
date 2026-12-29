@@ -1,3 +1,4 @@
+import { applicantFields, validSelection } from "../input.mjs";
 import { VALID_ROLES } from "../../../shared/server/express-setup.mjs";
 
 export function registerApplicationsRoutes({
@@ -61,12 +62,9 @@ export function registerApplicationsRoutes({
       return res.status(409).send("이미 등록된 계정입니다.");
     }
 
-    const realname = (req.body.realname || "").trim();
-    const phone = (req.body.phone || "").trim();
-    const affiliation = (req.body.affiliation || "").trim();
-    if (!realname || !phone || !affiliation) {
-      return res.status(400).send("실명, 전화번호, 학교/팀을 모두 입력하세요.");
-    }
+    const fields = applicantFields(req.body);
+    if (!fields) return res.status(400).send("실명, 전화번호, 학교/팀을 모두 입력하세요.");
+    const { realname, phone, affiliation } = fields;
 
     const result = dbRun(() =>
       db
@@ -77,7 +75,7 @@ export function registerApplicationsRoutes({
     );
 
     if (!result.success) {
-      if (result.error.includes("UNIQUE")) {
+      if (result.kind === "duplicate") {
         logger.warn(req, "applicant.apply", { error: "duplicate" }, applicant.email);
         return res.status(409).send("이미 신청서를 제출했습니다.");
       }
@@ -105,12 +103,9 @@ export function registerApplicationsRoutes({
     const existing = db.prepare("SELECT id FROM applications WHERE email = ?").get(applicant.email);
     if (!existing) return res.status(404).send("신청 내역을 찾을 수 없습니다.");
 
-    const realname = (req.body.realname || "").trim();
-    const phone = (req.body.phone || "").trim();
-    const affiliation = (req.body.affiliation || "").trim();
-    if (!realname || !phone || !affiliation) {
-      return res.status(400).send("실명, 전화번호, 학교/팀을 모두 입력하세요.");
-    }
+    const fields = applicantFields(req.body);
+    if (!fields) return res.status(400).send("실명, 전화번호, 학교/팀을 모두 입력하세요.");
+    const { realname, phone, affiliation } = fields;
 
     const result = dbRun(() =>
       db
@@ -150,13 +145,13 @@ export function registerApplicationsRoutes({
         )
         .all(),
     );
-    if (!result.success) return res.status(result.status).send(result.error);
+    if (!result.success) return logger.dbFailure(req, res, result, "application.list", "all");
     res.json(result.result);
   });
 
   // PATCH /api/applications/config - 신청 접수 on/off
   app.patch("/api/applications/config", (req, res) => {
-    const { open } = req.body;
+    const { open } = req.body ?? {};
     if (typeof open !== "boolean") return res.status(400).send("open(boolean) 값이 필요합니다.");
     const result = dbRun(() =>
       db
@@ -175,15 +170,13 @@ export function registerApplicationsRoutes({
 
   // POST /api/applications/approve - 선택 신청을 계정으로 일괄 추가 후 목록에서 제거
   app.post("/api/applications/approve", (req, res) => {
-    const { ids, role } = req.body;
+    const { ids, role } = req.body ?? {};
     if (!Array.isArray(ids) || ids.length === 0) return res.status(400).send("신청을 선택하세요.");
     if (!VALID_ROLES.includes(role)) return res.status(400).send("올바르지 않은 역할입니다.");
 
-    const numIds = ids.map(Number).filter((n) => Number.isInteger(n) && n > 0);
-    if (numIds.length === 0) return res.status(400).send("유효한 ID가 없습니다.");
-    if (numIds.length !== ids.length) return res.status(400).send("일부 ID가 올바르지 않습니다.");
+    if (!validSelection(ids)) return res.status(400).send("중복되지 않은 유효한 ID가 필요합니다.");
 
-    const placeholders = numIds.map(() => "?").join(",");
+    const placeholders = ids.map(() => "?").join(",");
     const insertUser = db.prepare(
       "INSERT OR IGNORE INTO users (email, role, realname, phone, affiliation) VALUES (?, ?, ?, ?, ?)",
     );
@@ -195,7 +188,7 @@ export function registerApplicationsRoutes({
           .prepare(
             `SELECT id, email, realname, phone, affiliation FROM applications WHERE id IN (${placeholders})`,
           )
-          .all(...numIds);
+          .all(...ids);
         const added = [];
         const skipped = [];
         for (const a of apps) {
@@ -210,7 +203,7 @@ export function registerApplicationsRoutes({
           if (r.changes > 0) added.push(email);
           else skipped.push(email);
         }
-        db.prepare(`DELETE FROM applications WHERE id IN (${placeholders})`).run(...numIds);
+        db.prepare(`DELETE FROM applications WHERE id IN (${placeholders})`).run(...ids);
         return { added, skipped };
       })(),
     );
@@ -228,24 +221,22 @@ export function registerApplicationsRoutes({
 
   // DELETE /api/applications - 선택 신청을 계정 추가 없이 삭제(거절/정리)
   app.delete("/api/applications", (req, res) => {
-    const { ids } = req.body;
+    const { ids } = req.body ?? {};
     if (!Array.isArray(ids) || ids.length === 0)
       return res.status(400).send("삭제할 신청을 선택하세요.");
 
-    const numIds = ids.map(Number).filter((n) => Number.isInteger(n) && n > 0);
-    if (numIds.length === 0) return res.status(400).send("유효한 ID가 없습니다.");
-    if (numIds.length !== ids.length) return res.status(400).send("일부 ID가 올바르지 않습니다.");
+    if (!validSelection(ids)) return res.status(400).send("중복되지 않은 유효한 ID가 필요합니다.");
 
-    const placeholders = numIds.map(() => "?").join(",");
+    const placeholders = ids.map(() => "?").join(",");
     const txResult = dbRun(() =>
       db.transaction(() => {
         const emails = db
           .prepare(`SELECT email FROM applications WHERE id IN (${placeholders})`)
-          .all(...numIds)
+          .all(...ids)
           .map((r) => r.email);
         const del = db
           .prepare(`DELETE FROM applications WHERE id IN (${placeholders})`)
-          .run(...numIds);
+          .run(...ids);
         return { changes: del.changes, emails };
       })(),
     );
@@ -253,7 +244,7 @@ export function registerApplicationsRoutes({
     if (!txResult.success) {
       logger.warn(req, "applications.delete", {
         error: txResult.internalError || txResult.error,
-        ids: numIds,
+        ids,
       });
       return res.status(txResult.status).send(txResult.error);
     }

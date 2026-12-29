@@ -1,25 +1,14 @@
 import crypto from "crypto";
 
-export function createPairingService({ db }) {
+import { createMinuteWindow } from "../../../shared/server/request-window.mjs";
+
+export function createPairingService({ db, now }) {
   /* ============================================
    Kiosk device pairing and lifecycle
    ============================================ */
   const PAIRING_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 
-  const pairingLimiter = new Map();
-
-  const pairingLimiterTimer = setInterval(() => {
-    const now = Date.now();
-    for (const [ip, value] of pairingLimiter) if (value.resetAt <= now) pairingLimiter.delete(ip);
-  }, 60_000);
-
-  function requestIp(req) {
-    return (
-      req.headers["x-real-ip"]?.trim() ||
-      req.headers["x-forwarded-for"]?.split(",")[0]?.trim() ||
-      req.ip
-    );
-  }
+  const pairingLimiter = createMinuteWindow(now);
 
   function pairingCodeHash(code) {
     return crypto
@@ -73,9 +62,8 @@ export function createPairingService({ db }) {
   }
 
   return {
-    pairingLimiter,
-    pairingLimiterTimer,
-    requestIp,
+    countPairing: pairingLimiter.count,
+    close: pairingLimiter.close,
     pairingCodeHash,
     issuePairingCode,
     deviceResponse,

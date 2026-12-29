@@ -1,4 +1,4 @@
-import { createApp } from "vue";
+import { createApp, watch } from "vue";
 import { createRouter, createWebHistory } from "vue-router";
 import App from "./App.vue";
 import "vue-sonner/style.css";
@@ -37,6 +37,11 @@ router.beforeEach((to) => {
   if ((!to.meta.adminOnly || isAdmin.value) && (!to.meta.permission || hasPermission(to.meta.permission))) return;
   window.location.href = "/";
   return false;
+});
+
+// Recheck a mounted admin page when a tab resumes with a different session.
+watch(isAdmin, allowed => {
+  if (!allowed && router.currentRoute.value.meta.adminOnly) window.location.href = "/";
 });
 
 createApp(App).use(router).mount("#app");

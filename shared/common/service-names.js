@@ -8,8 +8,7 @@
 // 순서는 로그 뷰어 드롭다운 표시 순서다.
 import { isSiteFeature } from "./site-features.js";
 
-export const SERVICE_NAMES = Object.freeze([
-  "auth",
+export const COMPETITION_SERVICES = Object.freeze([
   "entry",
   "queue",
   "registration",
@@ -17,6 +16,11 @@ export const SERVICE_NAMES = Object.freeze([
   "traffic",
   "score",
   "documents",
+]);
+
+export const SERVICE_NAMES = Object.freeze([
+  "auth",
+  ...COMPETITION_SERVICES,
   "calendar",
   "course",
   "email",

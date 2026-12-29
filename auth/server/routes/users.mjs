@@ -1,10 +1,11 @@
+import { accountEmail, validEmail, validProfileTypes, validSelection } from "../input.mjs";
 import {
   PERMISSION_KEYS,
-  accessCatalog,
   disabledGrants,
   normalizeAccessGrants,
 } from "../../../shared/common/access-control.js";
 import { VALID_ROLES } from "../../../shared/server/express-setup.mjs";
+import { createUserAccessService } from "../services/user-access.mjs";
 
 export function registerUsersRoutes({
   app,
@@ -16,13 +17,8 @@ export function registerUsersRoutes({
   notifyNewUser,
   site,
 }) {
-  // Grants are limited to the permissions of this deployment's enabled features.
-  // Edits keep the grants stored while another feature was enabled, so they
-  // apply again if that feature returns.
-  const catalog = accessCatalog(site.features);
-  const assignableKeys = new Set(catalog.permissions.map(({ key }) => key));
-  const isAssignable = (key) => assignableKeys.has(key);
-  const keptGrants = (user) => disabledGrants(userAccess(user).grants, site.features);
+  const access = createUserAccessService({ db, features: site.features });
+  const { catalog, isAssignable } = access;
 
   // GET /api/users/exists/:email - 사용자 존재 + 활성 여부 (내부 서비스용)
   app.get("/api/users/exists/:email", (req, res) => {
@@ -59,95 +55,29 @@ export function registerUsersRoutes({
         .prepare("SELECT id, email, name, role, realname, phone, active FROM users ORDER BY id")
         .all(),
     );
-    if (!result.success) return res.status(result.status).send(result.error);
+    if (!result.success) return logger.dbFailure(req, res, result, "user.internal_list", "internal");
     res.json(result.result);
   });
 
   // GET /api/users - 전체 사용자 목록
   app.get("/api/users", (req, res) => {
-    const result = dbRun(() =>
-      db
-        .prepare(
-          "SELECT id, email, name, role, realname, phone, affiliation, active, created_at, access_revision FROM users ORDER BY id",
-        )
-        .all(),
-    );
-    if (!result.success) return res.status(result.status).send(result.error);
-    res.json(
-      result.result.map((u) => ({
-        ...u,
-        ...userAccess(u),
-        protected: u.email === ADMIN_EMAIL,
-      })),
-    );
+    const result = dbRun(access.list);
+    if (!result.success) return logger.dbFailure(req, res, result, "user.list", "all");
+    res.json(result.result.map(user => ({ ...user, protected: user.email === ADMIN_EMAIL })));
   });
 
   // PUT /api/users/bulk/access - 선택한 Official 여러 명의 권한을 같은 목록으로 교체
   // Declared before /api/users/:id/access so "bulk" is never read as a user id.
   app.put("/api/users/bulk/access", (req, res) => {
     const { users: targets, grants } = req.body || {};
-    const validTargets =
-      Array.isArray(targets) &&
-      targets.length > 0 &&
-      targets.every(
-        (target) => Number.isInteger(target?.id) && Number.isInteger(target?.expectedRevision),
-      ) &&
-      new Set(targets.map((target) => target.id)).size === targets.length;
-    if (!validTargets || !Array.isArray(grants)) {
-      logger.warn(req, "user.bulk_access_update", { reason: "invalid_request" });
-      return res.status(400).json({ code: "INVALID_ACCESS_REQUEST" });
+    const code = access.validate(targets, grants);
+    if (code) {
+      logger.warn(req, "user.bulk_access_update", code === "INVALID_ACCESS_KEY"
+        ? { reason: "invalid_access_key", grants } : { reason: "invalid_request" });
+      return res.status(400).json({ code });
     }
-    if (
-      new Set(grants).size !== grants.length ||
-      grants.some((key) => !isAssignable(key))
-    ) {
-      logger.warn(req, "user.bulk_access_update", { reason: "invalid_access_key", grants });
-      return res.status(400).json({ code: "INVALID_ACCESS_KEY" });
-    }
-    const normalizedGrants = normalizeAccessGrants(grants);
-    const ids = targets.map((target) => target.id);
-    const expectedRevisions = new Map(
-      targets.map((target) => [target.id, target.expectedRevision]),
-    );
-    const placeholders = ids.map(() => "?").join(",");
-    const selectTargets = db.prepare(
-      `SELECT id, email, role, access_revision FROM users WHERE id IN (${placeholders}) ORDER BY id`,
-    );
-
-    const result = dbRun(() =>
-      db.transaction(() => {
-        const rows = selectTargets.all(...ids);
-        const found = new Set(rows.map((row) => row.id));
-        const missing = ids.filter((id) => !found.has(id));
-        if (missing.length > 0) return { missing };
-        const nonOfficial = rows.filter((row) => row.role !== "official").map((row) => row.email);
-        if (nonOfficial.length > 0) return { nonOfficial };
-        const stale = rows
-          .filter((row) => row.access_revision !== expectedRevisions.get(row.id))
-          .map((row) => ({ id: row.id, email: row.email, current: userAccess(row) }));
-        if (stale.length > 0) return { stale };
-
-        const before = rows.map((row) => ({ email: row.email, ...userAccess(row) }));
-        const deletePermissions = db.prepare("DELETE FROM user_permission WHERE user_id = ?");
-        const insertPermission = db.prepare(
-          "INSERT INTO user_permission (user_id, permission_key) VALUES (?, ?)",
-        );
-        const bumpRevision = db.prepare(
-          "UPDATE users SET access_revision = access_revision + 1 WHERE id = ?",
-        );
-        for (const row of rows) {
-          const kept = keptGrants(row);
-          deletePermissions.run(row.id);
-          for (const key of [...normalizedGrants, ...kept]) insertPermission.run(row.id, key);
-          bumpRevision.run(row.id);
-        }
-        const after = selectTargets
-          .all(...ids)
-          .map((row) => ({ id: row.id, email: row.email, ...userAccess(row) }));
-        return { before, after };
-      })(),
-    );
-
+    const ids = targets.map(target => target.id);
+    const result = dbRun(() => access.replace(targets, grants));
     if (!result.success) {
       logger.warn(req, "user.bulk_access_update", {
         error: result.internalError || result.error,
@@ -163,13 +93,9 @@ export function registerUsersRoutes({
       return res.status(404).json({ code: "USER_NOT_FOUND", ids: result.result.missing });
     }
     if (result.result.nonOfficial) {
-      logger.warn(req, "user.bulk_access_update", {
-        reason: "official_only",
-        emails: result.result.nonOfficial,
-      });
-      return res
-        .status(409)
-        .json({ code: "OFFICIAL_ACCESS_ONLY", emails: result.result.nonOfficial });
+      const emails = result.result.nonOfficial.map(user => user.email);
+      logger.warn(req, "user.bulk_access_update", { reason: "official_only", emails });
+      return res.status(409).json({ code: "OFFICIAL_ACCESS_ONLY", emails });
     }
     if (result.result.stale) {
       logger.warn(req, "user.bulk_access_update", {
@@ -182,158 +108,91 @@ export function registerUsersRoutes({
       });
       return res.status(409).json({ code: "ACCESS_STALE_WRITE", stale: result.result.stale });
     }
-    logger.log(req, "user.bulk_access_update", {
-      grants: normalizedGrants,
-      before: result.result.before,
-      after: result.result.after,
-    });
-    res.json({ updated: result.result.after.length, users: result.result.after });
+    const { changes } = result.result;
+    const before = changes.map(({ email, before }) => ({ email, ...before }));
+    const after = changes.map(({ id, email, after }) => ({ id, email, ...after }));
+    logger.log(req, "user.bulk_access_update", { grants: result.result.grants, before, after });
+    res.json({ updated: after.length, users: after });
   });
 
   app.put("/api/users/:id/access", (req, res) => {
     const id = Number(req.params.id);
-    const { expectedRevision, grants } = req.body || {};
-    if (!Number.isInteger(expectedRevision) || !Array.isArray(grants)) {
-      logger.warn(
-        req,
-        "user.access_update",
-        { reason: "invalid_request", id },
-        String(req.params.id),
-      );
-      return res.status(400).json({ code: "INVALID_ACCESS_REQUEST" });
+    const { expectedRevision, grants } = req.body ?? {};
+    const targets = [{ id, expectedRevision }];
+    const code = access.validate(targets, grants);
+    if (code) {
+      logger.warn(req, "user.access_update", code === "INVALID_ACCESS_KEY"
+        ? { reason: "invalid_access_key", id, grants } : { reason: "invalid_request", id }, req.params.id);
+      return res.status(400).json({ code });
     }
-    if (
-      new Set(grants).size !== grants.length ||
-      grants.some((key) => !isAssignable(key))
-    ) {
-      logger.warn(
-        req,
-        "user.access_update",
-        {
-          reason: "invalid_access_key",
-          id,
-          grants,
-        },
-        String(req.params.id),
-      );
-      return res.status(400).json({ code: "INVALID_ACCESS_KEY" });
-    }
-    const normalizedGrants = normalizeAccessGrants(grants);
-
-    const beforeUser = db
-      .prepare("SELECT id, email, role, access_revision FROM users WHERE id = ?")
-      .get(id);
-    if (!beforeUser) {
-      logger.warn(req, "user.access_update", { reason: "not_found", id }, String(req.params.id));
-      return res.status(404).send("사용자를 찾을 수 없습니다.");
-    }
-    if (beforeUser.role !== "official") {
-      logger.warn(
-        req,
-        "user.access_update",
-        { reason: "official_only", role: beforeUser.role },
-        beforeUser.email,
-      );
-      return res.status(409).json({ code: "OFFICIAL_ACCESS_ONLY" });
-    }
-    const before = userAccess(beforeUser);
-
-    const result = dbRun(() =>
-      db.transaction(() => {
-        const current = db
-          .prepare("SELECT id, role, access_revision FROM users WHERE id = ?")
-          .get(id);
-        if (!current || current.role !== "official") return { roleChanged: true };
-        if (current.access_revision !== expectedRevision)
-          return { stale: true, current: userAccess(current) };
-        const kept = keptGrants(current);
-        db.prepare("DELETE FROM user_permission WHERE user_id = ?").run(id);
-        const insertPermission = db.prepare(
-          "INSERT INTO user_permission (user_id, permission_key) VALUES (?, ?)",
-        );
-        for (const key of [...normalizedGrants, ...kept]) insertPermission.run(id, key);
-        db.prepare("UPDATE users SET access_revision = access_revision + 1 WHERE id = ?").run(id);
-        return {
-          current: userAccess(
-            db.prepare("SELECT id, role, access_revision FROM users WHERE id = ?").get(id),
-          ),
-        };
-      })(),
-    );
-
+    const result = dbRun(() => access.replace(targets, grants));
     if (!result.success) {
-      logger.warn(
-        req,
-        "user.access_update",
-        { error: result.internalError || result.error },
-        beforeUser.email,
-      );
+      const target = dbRun(() => db.prepare("SELECT email FROM users WHERE id = ?").get(id));
+      logger.warn(req, "user.access_update", { error: result.internalError || result.error },
+        target.result?.email ?? req.params.id);
       return res.status(result.status).send(result.error);
     }
-    if (result.result.roleChanged) {
-      logger.warn(req, "user.access_update", { reason: "role_changed" }, beforeUser.email);
+    const { missing, nonOfficial, stale, changes } = result.result;
+    if (missing) {
+      logger.warn(req, "user.access_update", { reason: "not_found", id }, req.params.id);
+      return res.status(404).send("사용자를 찾을 수 없습니다.");
+    }
+    if (nonOfficial) {
+      const [{ role, email }] = nonOfficial;
+      logger.warn(req, "user.access_update", { reason: "official_only", role }, email);
       return res.status(409).json({ code: "OFFICIAL_ACCESS_ONLY" });
     }
-    if (result.result.stale) {
-      logger.warn(
-        req,
-        "user.access_update",
-        {
-          reason: "stale_write",
-          expected_revision: expectedRevision,
-          actual_revision: result.result.current.accessRevision,
-        },
-        beforeUser.email,
-      );
-      return res.status(409).json({ code: "ACCESS_STALE_WRITE", current: result.result.current });
+    if (stale) {
+      const [{ current, email }] = stale;
+      logger.warn(req, "user.access_update", {
+        reason: "stale_write", expected_revision: expectedRevision, actual_revision: current.accessRevision,
+      }, email);
+      return res.status(409).json({ code: "ACCESS_STALE_WRITE", current });
     }
-    logger.log(
-      req,
-      "user.access_update",
-      { before, after: result.result.current },
-      beforeUser.email,
-    );
-    res.json(result.result.current);
+    const [{ email, before, after }] = changes;
+    logger.log(req, "user.access_update", { before, after }, email);
+    res.json(after);
   });
 
   // POST /api/users - 사용자 추가
   app.post("/api/users", (req, res) => {
-    const { email, role } = req.body;
-    if (!email || !email.trim()) return res.status(400).send("이메일을 입력하세요.");
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()))
+    const { role } = req.body ?? {};
+    const email = accountEmail(req.body?.email);
+    if (!email) return res.status(400).send("이메일을 입력하세요.");
+    if (!validEmail(email))
       return res.status(400).send("올바르지 않은 이메일 형식입니다.");
     if (!VALID_ROLES.includes(role)) return res.status(400).send("올바르지 않은 역할입니다.");
 
     const result = dbRun(() =>
       db
         .prepare("INSERT INTO users (email, role) VALUES (?, ?)")
-        .run(email.trim().toLowerCase(), role),
+        .run(email, role),
     );
 
     if (!result.success) {
-      if (result.error.includes("UNIQUE")) {
-        logger.warn(req, "user.create", { error: "duplicate" }, email.trim().toLowerCase());
+      if (result.kind === "duplicate") {
+        logger.warn(req, "user.create", { error: "duplicate" }, email);
         return res.status(400).send("이미 등록된 이메일입니다.");
       }
       logger.warn(
         req,
         "user.create",
         { error: result.internalError || result.error },
-        email.trim().toLowerCase(),
+        email,
       );
       return res.status(result.status).send(result.error);
     }
 
-    logger.log(req, "user.create", { role }, email.trim().toLowerCase());
-    notifyNewUser(email.trim().toLowerCase());
+    logger.log(req, "user.create", { role }, email);
+    notifyNewUser(email);
     res
       .status(201)
-      .json({ id: result.result.lastInsertRowid, email: email.trim().toLowerCase(), role });
+      .json({ id: result.result.lastInsertRowid, email, role });
   });
 
   // POST /api/users/bulk - 벌크 사용자 추가
   app.post("/api/users/bulk", (req, res) => {
-    const { users: rows } = req.body;
+    const { users: rows } = req.body ?? {};
     if (!Array.isArray(rows) || rows.length === 0)
       return res.status(400).send("추가할 사용자 목록이 비어있습니다.");
 
@@ -350,18 +209,21 @@ export function registerUsersRoutes({
 
     const run = db.transaction(() => {
       for (const row of rows) {
-        const email = (row.email || "").trim().toLowerCase();
+        const email = accountEmail(row?.email);
         if (!email) {
           errors.push({ row, reason: "이메일 없음" });
           continue;
         }
-        // 단건 추가(POST /api/users)와 동일한 형식 검증 — 벌크만 우회해 잘못된 주소가
-        // 저장되면 이후 이메일 발송·로그인 매칭이 조용히 실패한다.
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        if (!validEmail(email)) {
           errors.push({ row, reason: "올바르지 않은 이메일 형식" });
           continue;
         }
 
+        if (!validProfileTypes(row) || (row.role !== undefined && typeof row.role !== "string")
+          || (row.grants !== undefined && !Array.isArray(row.grants))) {
+          errors.push({ row, reason: "올바르지 않은 사용자 정보 형식" });
+          continue;
+        }
         const role = VALID_ROLES.includes(row.role) ? row.role : "student";
         if (!VALID_ROLES.includes(row.role)) {
           errors.push({ row, reason: `알 수 없는 역할 "${row.role}", "student"로 설정됨` });
@@ -417,19 +279,17 @@ export function registerUsersRoutes({
 
   // PATCH /api/users/bulk - 벌크 활성/비활성
   app.patch("/api/users/bulk", (req, res) => {
-    const { ids, active } = req.body;
+    const { ids, active } = req.body ?? {};
     if (!Array.isArray(ids) || ids.length === 0)
       return res.status(400).send("사용자를 선택하세요.");
-    if (active === undefined) return res.status(400).send("active 값이 필요합니다.");
+    if (typeof active !== "boolean") return res.status(400).send("active(boolean) 값이 필요합니다.");
 
-    const numIds = ids.map(Number).filter((n) => Number.isInteger(n) && n > 0);
-    if (numIds.length === 0) return res.status(400).send("유효한 ID가 없습니다.");
-    if (numIds.length !== ids.length) return res.status(400).send("일부 ID가 올바르지 않습니다.");
+    if (!validSelection(ids)) return res.status(400).send("중복되지 않은 유효한 ID가 필요합니다.");
 
     // ADMIN_EMAIL 보호
     if (ADMIN_EMAIL && !active) {
       const protectedUser = db.prepare("SELECT id FROM users WHERE email = ?").get(ADMIN_EMAIL);
-      if (protectedUser && numIds.includes(protectedUser.id)) {
+      if (protectedUser && ids.includes(protectedUser.id)) {
         logger.warn(
           req,
           "user.bulk_toggle",
@@ -448,21 +308,21 @@ export function registerUsersRoutes({
         .prepare("SELECT id FROM users WHERE role = 'admin' AND active = 1")
         .all()
         .map((r) => r.id);
-      if (activeAdminIds.length > 0 && activeAdminIds.every((aid) => numIds.includes(aid))) {
+      if (activeAdminIds.length > 0 && activeAdminIds.every((aid) => ids.includes(aid))) {
         logger.warn(req, "user.bulk_toggle", { reason: "last_admin_deactivate" });
         return res.status(400).send("마지막 활성 관리자는 비활성화할 수 없습니다.");
       }
     }
 
-    const placeholders = numIds.map(() => "?").join(",");
+    const placeholders = ids.map(() => "?").join(",");
     const emails = db
       .prepare(`SELECT email FROM users WHERE id IN (${placeholders})`)
-      .all(...numIds)
+      .all(...ids)
       .map((r) => r.email);
     const stmt = db.prepare(
       `UPDATE users SET active = ?, access_revision = access_revision + 1 WHERE id IN (${placeholders})`,
     );
-    const run = db.transaction(() => stmt.run(active ? 1 : 0, ...numIds));
+    const run = db.transaction(() => stmt.run(active ? 1 : 0, ...ids));
 
     const txResult = dbRun(() => run());
     if (!txResult.success) {
@@ -476,18 +336,16 @@ export function registerUsersRoutes({
 
   // DELETE /api/users/bulk - 벌크 사용자 삭제
   app.delete("/api/users/bulk", (req, res) => {
-    const { ids } = req.body;
+    const { ids } = req.body ?? {};
     if (!Array.isArray(ids) || ids.length === 0)
       return res.status(400).send("삭제할 사용자를 선택하세요.");
 
-    const numIds = ids.map(Number).filter((n) => Number.isInteger(n) && n > 0);
-    if (numIds.length === 0) return res.status(400).send("유효한 ID가 없습니다.");
-    if (numIds.length !== ids.length) return res.status(400).send("일부 ID가 올바르지 않습니다.");
+    if (!validSelection(ids)) return res.status(400).send("중복되지 않은 유효한 ID가 필요합니다.");
 
     // ADMIN_EMAIL 보호
     if (ADMIN_EMAIL) {
       const protectedUser = db.prepare(`SELECT id FROM users WHERE email = ?`).get(ADMIN_EMAIL);
-      if (protectedUser && numIds.includes(protectedUser.id)) {
+      if (protectedUser && ids.includes(protectedUser.id)) {
         logger.warn(
           req,
           "user.bulk_delete",
@@ -498,7 +356,7 @@ export function registerUsersRoutes({
       }
     }
 
-    const placeholders = numIds.map(() => "?").join(",");
+    const placeholders = ids.map(() => "?").join(",");
 
     let denyReason = null;
     const txResult = dbRun(() =>
@@ -509,7 +367,7 @@ export function registerUsersRoutes({
           .prepare(
             `SELECT COUNT(*) as cnt FROM users WHERE role = 'admin' AND active = 1 AND id NOT IN (${placeholders})`,
           )
-          .get(...numIds).cnt;
+          .get(...ids).cnt;
         if (remainingActiveAdmins < 1) {
           denyReason = "last_admin";
           throw { status: 400, message: "마지막 관리자는 삭제할 수 없습니다." };
@@ -517,12 +375,12 @@ export function registerUsersRoutes({
 
         const emails = db
           .prepare(`SELECT email FROM users WHERE id IN (${placeholders})`)
-          .all(...numIds)
+          .all(...ids)
           .map((r) => r.email);
-        db.prepare(`DELETE FROM ops_display WHERE user_id IN (${placeholders})`).run(...numIds);
+        db.prepare(`DELETE FROM ops_display WHERE user_id IN (${placeholders})`).run(...ids);
         const delResult = db
           .prepare(`DELETE FROM users WHERE id IN (${placeholders})`)
-          .run(...numIds);
+          .run(...ids);
         return { changes: delResult.changes, emails };
       })(),
     );
@@ -531,7 +389,7 @@ export function registerUsersRoutes({
         req,
         "user.bulk_delete",
         denyReason
-          ? { error: txResult.internalError || txResult.error, reason: denyReason, ids: numIds }
+          ? { error: txResult.internalError || txResult.error, reason: denyReason, ids }
           : { error: txResult.internalError || txResult.error },
       );
       return res.status(txResult.status).send(txResult.error);
@@ -544,10 +402,13 @@ export function registerUsersRoutes({
   // PATCH /api/users/:id - 역할/실명/전화번호/활성 변경
   app.patch("/api/users/:id", (req, res) => {
     const id = Number(req.params.id);
-    const { role, realname, phone, affiliation, active } = req.body;
+    const { role, realname, phone, affiliation, active } = req.body ?? {};
 
     const user = db.prepare("SELECT * FROM users WHERE id = ?").get(id);
     if (!user) return res.status(404).send("사용자를 찾을 수 없습니다.");
+    if (!validProfileTypes(req.body ?? {}) || (active !== undefined && typeof active !== "boolean")) {
+      return res.status(400).send("올바르지 않은 사용자 정보 형식입니다.");
+    }
     const beforeAccess = userAccess(user);
 
     // 사전 검증

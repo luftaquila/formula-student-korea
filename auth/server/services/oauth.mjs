@@ -1,6 +1,8 @@
 import { verifyJWT } from "../../../shared/server/express-setup.mjs";
 
-export function createOAuthService({ logger, site }) {
+import { clientIp, createMinuteWindow } from "../../../shared/server/request-window.mjs";
+
+export function createOAuthService({ logger, site, now }) {
   // fsk_applicant 쿠키에서 구글 인증된 신청자 신원을 검증해 반환 (없거나 무효면 null).
   // role이 없는 별도 토큰이므로 어떤 admin/user API도 통과하지 못한다.
   function getApplicant(req) {
@@ -18,25 +20,13 @@ export function createOAuthService({ logger, site }) {
   /* ============================================
    OAuth Rate Limiter
    ============================================ */
-  const loginLimiter = new Map();
+  const loginLimiter = createMinuteWindow(now);
 
   function checkLoginRate(req, res) {
-    // Caddy가 세팅한 신뢰 X-Real-IP 우선(위조 불가), 없으면 X-Forwarded-For 최좌측 → req.ip 폴백.
-    const ip =
-      req.headers["x-real-ip"]?.trim() ||
-      req.headers["x-forwarded-for"]?.split(",")[0]?.trim() ||
-      req.ip;
-    const now = Date.now();
-    const entry = loginLimiter.get(ip) || { count: 0, resetAt: now + 60000 };
-    if (now > entry.resetAt) {
-      entry.count = 0;
-      entry.resetAt = now + 60000;
-    }
-    entry.count++;
-    loginLimiter.set(ip, entry);
-    if (entry.count > 20) {
-      // 무차별 대입 중 매 요청 warn을 남기면 초당 수십 행으로 뷰어가 침수된다 — 윈도우당 첫 위반만 기록.
-      if (entry.count === 21) logger.warn(req, "auth.rate_limit", { count: entry.count, ip });
+    const ip = clientIp(req);
+    const count = loginLimiter.count(ip);
+    if (count > 20) {
+      if (count === 21) logger.warn(req, "auth.rate_limit", { count, ip });
       res.redirect("/?login_error=rate_limit");
       return false;
     }
@@ -77,7 +67,7 @@ export function createOAuthService({ logger, site }) {
 
   return {
     getApplicant,
-    loginLimiter,
+    close: loginLimiter.close,
     checkLoginRate,
     getRedirectUri,
     sanitizeRedirect,

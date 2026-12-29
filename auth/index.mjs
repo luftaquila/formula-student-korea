@@ -25,6 +25,7 @@ import {
 } from "../shared/server/express-setup.mjs";
 import { access } from "../shared/common/access-control.js";
 import { parseSiteConfig } from "../shared/common/site-config.js";
+import { createBackgroundTasks } from "../shared/server/background-tasks.mjs";
 import { createLogger } from "../shared/server/logger.mjs";
 import { runIfDirect } from "../shared/server/service-bootstrap.mjs";
 
@@ -50,7 +51,9 @@ export function createAuthApp(options = {}) {
   const { warnAggThrottled, LOG_SERVICES, logFilterHash, encodeAggCursor, decodeAggCursor } =
     createLogAggregationService({ logger, site });
 
-  const { notifyNewUser } = createNotificationService({ logger, site });
+  const notifications = createNotificationService({ logger, site });
+  const tasks = createBackgroundTasks();
+  const notifyNewUser = emails => tasks.track(notifications.notifyNewUser(emails));
 
   // validateUserCacheTtl: 0 — auth의 검증기는 로컬 인덱스 SELECT라 캐시가 무익하고,
   // auth 자신의 사용자 관리 UI는 역할 변경이 즉시 반영되어야 한다.
@@ -93,15 +96,12 @@ export function createAuthApp(options = {}) {
   const isForwardAuthKey = createSecretChecker(process.env.INTERNAL_SECRET);
 
   const {
-    pairingLimiter,
-    pairingLimiterTimer,
-    requestIp,
+    countPairing,
+    close: closePairing,
     pairingCodeHash,
     issuePairingCode,
     deviceResponse,
-  } = createPairingService({ db });
-
-  pairingLimiterTimer.unref();
+  } = createPairingService({ db, now: options.now });
 
   /* ============================================
    DB 헬퍼
@@ -110,19 +110,12 @@ export function createAuthApp(options = {}) {
 
   const {
     getApplicant,
-    loginLimiter,
+    close: closeOAuth,
     checkLoginRate,
     getRedirectUri,
     sanitizeRedirect,
     isApplyRedirect,
-  } = createOAuthService({ logger, site });
-
-  setInterval(() => {
-    const now = Date.now();
-    for (const [ip, entry] of loginLimiter) {
-      if (now > entry.resetAt) loginLimiter.delete(ip);
-    }
-  }, 60000).unref();
+  } = createOAuthService({ logger, site, now: options.now });
 
   registerSessionRoutes({ app, logger, isForwardAuthKey, site });
 
@@ -134,8 +127,7 @@ export function createAuthApp(options = {}) {
     logger,
     issuePairingCode,
     validateDevice,
-    requestIp,
-    pairingLimiter,
+    countPairing,
     pairingCodeHash,
     tokenHash,
     site,
@@ -185,7 +177,12 @@ export function createAuthApp(options = {}) {
    ============================================ */
   app.get("/{*splat}", htmlPage("index.html", "./web/dist", { site }));
 
-  return { app, db };
+  function close() {
+    closeOAuth();
+    closePairing();
+    if (db.open) db.close();
+  }
+  return { app, db, close, drain: tasks.drain };
 }
 
 // auth는 골격(createServiceSkeleton)을 쓰지 않는다 — 검증기를 자기 DB 함수로 주입하고

@@ -94,6 +94,10 @@ enabled features; browsers also hide pages of disabled features from Admins.
 
 ### User Management
 
+Bulk account and application selections require a nonempty list of distinct positive integer IDs.
+Activation accepts JSON booleans. Activation, deletion and approval process matching IDs only.
+Grant replacement requires every target to exist, with a nonnegative integer revision, or the entire edit fails.
+
 | Method | Path | Role | Request | Response | Description |
 |--------|------|------|---------|----------|-------------|
 | GET | `/api/access/catalog` | admin | — | `{ roles, permissions, accessControls }` | List the enabled features' permissions and their tiered or single-toggle controls; access edits with grants outside this catalog return `400 INVALID_ACCESS_KEY` |
@@ -102,7 +106,7 @@ enabled features; browsers also hide pages of disabled features from Admins.
 | POST | `/api/users/bulk` | admin | `{ users: [{ email, role, realname, phone, affiliation, grants? }] }` | `{ added, skipped, errors }` | Bulk create users; grants apply only to newly created Officials. Grants of disabled features are dropped and reported in `errors`; an unknown grant rejects its row |
 | PATCH | `/api/users/bulk` | admin | `{ ids: [int], active: bool }` | `{ updated }` | Bulk activate/deactivate users |
 | DELETE | `/api/users/bulk` | admin | `{ ids: [int] }` | `{ deleted }` | Bulk delete users (protects last admin) |
-| PATCH | `/api/users/:id` | admin | `{ role?, realname?, phone?, active? }` | 200 | Update user role/realname/phone/active status |
+| PATCH | `/api/users/:id` | admin | `{ role?, realname?, phone?, affiliation?, active? }` | 200 | Update user role/realname/phone/active status |
 | DELETE | `/api/users/:id` | admin | — | 200 | Delete single user (protects last admin, ADMIN_EMAIL) |
 | PUT | `/api/users/:id/access` | admin | `{ expectedRevision, grants }` | `{ grants, permissions, accessRevision }` | Replace an Official's grants of enabled features, keeping stored grants of disabled features; stale revision returns `409 ACCESS_STALE_WRITE` |
 | PUT | `/api/users/bulk/access` | admin | `{ users: [{ id, expectedRevision }], grants }` | `{ updated, users: [{ id, email, grants, permissions, accessRevision }] }` | Replace several Officials' grants of enabled features with one list in a single transaction, keeping each one's stored grants of disabled features; any stale target returns `409 ACCESS_STALE_WRITE` with `stale`, a non-Official target `409 OFFICIAL_ACCESS_ONLY`, and nothing is written |
@@ -153,7 +157,14 @@ enabled features; browsers also hide pages of disabled features from Admins.
 
 | Method | Path | Role | Request | Response | Description |
 |--------|------|------|---------|----------|-------------|
-| GET | `/api/admin/logs` | admin | `?service=&limit=&offset=&level=&action=&actor=&from=&to=&search=` | `{ logs, total, services }` | Aggregated logs from all services (local auth + remote via the shared service registry) |
+| GET | `/api/admin/logs` | admin | `?service=&limit=&cursor=&level=&action=&actor=&from=&to=&search=` | `{ logs, total, services, nextCursor, hasMore }` | Aggregated logs from all services (local auth + remote via the shared service registry) |
+
+Pass the opaque `nextCursor` as `cursor` with unchanged filters. Invalid or mismatched
+cursors return 400. Rows sort by descending timestamp and ID, then service name.
+A failed service contributes no rows or total and keeps its previous position on
+the next page. The aggregate ignores `offset` and `before`. Per-service log routes accept
+`before=<timestamp>,<id>` and retain legacy `offset` only without a valid cursor.
+The default page size is 100 and the maximum is 500.
 
 ---
 

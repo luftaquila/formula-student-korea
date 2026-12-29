@@ -1,3 +1,4 @@
+import { clientIp } from "./request-window.mjs";
 import { runMigrationOnce, normalizeTimestampColumn, normalizeUtcTextTimestamp, rebuildTable, setupRowCapRetention } from "./db-setup.mjs";
 import { createSecretChecker } from "./express-setup.mjs";
 import { currentCompetitionYear } from "../common/competition-year.mjs";
@@ -143,8 +144,7 @@ function resolveAuditTeam(teamSource, reference) {
     }
     if (!team && reference.number && reference.year && typeof teamSource.getByNumber === "function") {
       team = teamSource.getByNumber(reference.year, reference.number, { includeInactive: true });
-    }
-    if (!team && reference.number && reference.year && typeof teamSource.moduleEntries === "function") {
+    } else if (!team && reference.number && reference.year && typeof teamSource.moduleEntries === "function") {
       const entries = teamSource.moduleEntries(reference.year, { includeInactive: true });
       team = entries?.[reference.number] ?? null;
     }
@@ -243,7 +243,42 @@ export function parseLogCursor(raw) {
   return Number.isInteger(id) ? { ts: s.slice(0, idx), id } : null;
 }
 
-export function createLogger(db, serviceName, maxRows = 50000, { teamSource } = {}) {
+export function logPageLimit(value) {
+  return Math.max(1, Math.min(Math.trunc(Number(value)) || 100, 500));
+}
+
+export function readLogPage(db, filters, { module = null, limit, before, offset = 0 }) {
+  const { where, params } = buildLogFilter(filters, { module });
+  const total = db.prepare(`SELECT COUNT(*) AS cnt FROM logs ${where}`).get(...params).cnt;
+  const cursor = parseLogCursor(before);
+  let condition = where;
+  if (cursor) {
+    condition += (where ? " AND" : "WHERE") + " (timestamp, id) < (?, ?)";
+    params.push(cursor.ts, cursor.id);
+  }
+  const skip = cursor ? 0 : Math.max(0, Math.trunc(Number(offset)) || 0);
+  const logs = db.prepare(`SELECT * FROM logs ${condition} ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?`)
+    .all(...params, limit + 1, skip);
+  const hasMore = logs.length > limit;
+  if (hasMore) logs.pop();
+  const last = logs.at(-1);
+  return { logs, total, hasMore, nextCursor: hasMore ? `${last.timestamp},${last.id}` : null };
+}
+
+const logSchemas = new WeakMap();
+function ensureLogSchema(db, serviceName, maxRows) {
+  const installed = logSchemas.get(db);
+  if (installed) {
+    const shared = installed.shared || installed.owner !== serviceName;
+    if (installed.maxRows !== maxRows) {
+      if (shared) throw new Error("Shared logs require a consistent retention limit");
+      // A standalone service may lower its own cap on the same connection.
+      setupRowCapRetention(db, "logs", maxRows, { partitionColumn: "module" });
+      installed.maxRows = maxRows;
+    }
+    installed.shared = shared;
+    return;
+  }
   db.exec(`CREATE TABLE IF NOT EXISTS logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     timestamp TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
@@ -303,11 +338,16 @@ export function createLogger(db, serviceName, maxRows = 50000, { teamSource } = 
     normalizeTimestampColumn(db, "logs", "timestamp");
   });
 
-  function getIP(req) {
-    // Caddy가 세팅한 신뢰 X-Real-IP 우선, 없으면 X-Forwarded-For 최좌측 → req.ip 폴백.
-    return req.headers["x-real-ip"]?.trim() || req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.ip;
-  }
+  // 보존은 다른 row-cap 테이블(queue_log, booth_log 등)과 같은 AFTER INSERT 트리거로
+  // 통일한다. 시간별 COUNT+DELETE sweep은 스윕 사이 무제한 초과를 허용했다. 통합 DB는
+  // module별 한도를 독립 적용하고 (module, id) 인덱스로 각 파티션의 오래된 꼬리만 찾는다.
+  setupRowCapRetention(db, "logs", maxRows, { partitionColumn: "module" });
 
+  logSchemas.set(db, { maxRows, owner: serviceName, shared: false });
+}
+
+export function createLogger(db, serviceName, maxRows = 50000, { teamSource } = {}) {
+  ensureLogSchema(db, serviceName, maxRows);
   function write(level, req, action, detail, target, actorOverride) {
     const actor = actorOverride || req?.user || {};
     const enrichedDetail = enrichTeamDetail(detail, target, teamSource);
@@ -317,16 +357,12 @@ export function createLogger(db, serviceName, maxRows = 50000, { teamSource } = 
     try {
       db.prepare(
         "INSERT INTO logs (module, level, action, actor_email, actor_name, actor_role, target, detail, ip) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
-      ).run(serviceName, level, action, actor.email || null, actor.name || null, actor.role || null, target || null, detailStr, req ? getIP(req) : null);
+      ).run(serviceName, level, action, actor.email || null, actor.name || null, actor.role || null, target || null, detailStr, req ? clientIp(req) : null);
     } catch (e) {
-      console.error(`[logger] write error: ${e.message}`);
+      // The audit store itself is unavailable. Keep the action and cause on stderr.
+      console.error("[logger] write error", { module: serviceName, action, target, error: e.message, cause: detail?.error });
     }
   }
-
-  // 보존은 다른 row-cap 테이블(queue_log, booth_log 등)과 같은 AFTER INSERT 트리거로
-  // 통일한다. 시간별 COUNT+DELETE sweep은 스윕 사이 무제한 초과를 허용했다. 통합 DB는
-  // module별 한도를 독립 적용하고 (module, id) 인덱스로 각 파티션의 오래된 꼬리만 찾는다.
-  setupRowCapRetention(db, "logs", maxRows, { partitionColumn: "module" });
 
   const isInternalSecret = createSecretChecker(process.env.INTERNAL_SECRET);
 
@@ -340,43 +376,34 @@ export function createLogger(db, serviceName, maxRows = 50000, { teamSource } = 
       return res.status(403).send("권한이 없습니다.");
     }
 
-    const limit = Math.max(1, Math.min(Number(req.query.limit) || 100, 500));
-    const cursor = parseLogCursor(req.query.before);
-
-    const { where, params } = buildLogFilter(req.query, { module: serviceName });
-
-    // 정렬 키는 (timestamp DESC, id DESC)로 통일한다 — auth 집계의 병합 정렬 키와 같아야
-    // keyset 커서가 페이지 경계에서 행을 빠뜨리거나 중복시키지 않는다. id는 rowid alias라
-    // idx_logs_timestamp가 사실상 (timestamp, rowid) 복합 인덱스로 동작한다.
-    const total = db.prepare(`SELECT COUNT(*) as cnt FROM logs ${where}`).get(...params).cnt;
-    // limit+1행을 가져와 초과분 존재 여부로 hasMore를 판정한다. logs.length === limit
-    // 휴리스틱은 "정확히 limit개 매칭"과 "다음 페이지 있음"을 구분하지 못해, 딱 limit개인
-    // 결과에서 다음 버튼이 열리고 빈 2페이지가 나온다.
-    let logs;
-    if (cursor) {
-      const cond = `${where ? `${where} AND` : "WHERE"} (timestamp, id) < (?, ?)`;
-      logs = db.prepare(`SELECT * FROM logs ${cond} ORDER BY timestamp DESC, id DESC LIMIT ?`)
-        .all(...params, cursor.ts, cursor.id, limit + 1);
-    } else {
-      // offset은 레거시 호환(내부 소비자 전환기)용. 커서가 오면 무시된다.
-      const offset = Number(req.query.offset) || 0;
-      logs = db.prepare(`SELECT * FROM logs ${where} ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?`)
-        .all(...params, limit + 1, offset);
+    try {
+      const page = readLogPage(db, req.query, {
+        module: serviceName, limit: logPageLimit(req.query.limit),
+        before: req.query.before, offset: req.query.offset,
+      });
+      return res.json({ ...page, service: serviceName });
+    } catch (error) {
+      write("warn", req, "logs.query_failed", { error: error.message }, serviceName);
+      return res.status(500).send("로그를 조회할 수 없습니다.");
     }
+  }
 
-    const hasMore = logs.length > limit;
-    if (hasMore) logs.length = limit;
-    const last = logs[logs.length - 1];
-    res.json({
-      logs, total, service: serviceName,
-      nextCursor: hasMore && last ? `${last.timestamp},${last.id}` : null,
-      hasMore,
-    });
+  const lastWarnings = new Map();
+  function dbFailure(req, res, result, action, target, detail = {}, { throttle = false } = {}) {
+    const now = Date.now();
+    if (!throttle || !lastWarnings.has(action) || now - lastWarnings.get(action) >= 60_000) {
+      if (throttle) lastWarnings.set(action, now);
+      write("warn", req, action, {
+        ...detail, error: result.internalError || result.error, code: result.code, kind: result.kind,
+      }, target);
+    }
+    return res.status(result.status).send(result.error);
   }
 
   return {
     log: (req, action, detail, target, actorOverride) => write("info", req, action, detail, target, actorOverride),
     warn: (req, action, detail, target, actorOverride) => write("warn", req, action, detail, target, actorOverride),
+    dbFailure,
     queryHandler,
   };
 }

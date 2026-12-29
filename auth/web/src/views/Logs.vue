@@ -162,12 +162,11 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted, onUnmounted } from "vue";
-import { createApiClient } from "@shared/browser/api-base.js";
+import { adminRequest } from "../admin-api.js";
 import { parseDbTimestamp } from "@shared/common/parse-timestamp.js";
 import { siteServiceNames } from "@shared/common/service-names.js";
 import { site } from "@shared/browser/site.js";
 
-const api = createApiClient("/auth");
 const PAGE_SIZE = 100;
 
 const selectedLog = ref(null);
@@ -301,8 +300,7 @@ async function fetchLogs(resetPage = false) {
     if (filters.to) params.set("to", new Date(filters.to).toISOString());
     if (filters.search) params.set("search", filters.search);
 
-    const res = await api.request(`/api/admin/logs?${params}`);
-    const data = await res.json();
+    const data = await adminRequest(`/admin/logs?${params}`);
     logs.value = data.logs || [];
     total.value = data.total || 0;
     nextCursor.value = data.nextCursor || null;

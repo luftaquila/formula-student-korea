@@ -1,4 +1,5 @@
-import { buildLogFilter, parseLogCursor } from "../../../shared/server/logger.mjs";
+import { fetchInternal } from "../../../shared/server/services.mjs";
+import { logPageLimit, readLogPage } from "../../../shared/server/logger.mjs";
 
 export function registerLogsRoutes({
   app,
@@ -16,8 +17,9 @@ export function registerLogsRoutes({
   // 경계에서 행이 어긋날 수 있었다. 커서는 페이지 깊이와 무관하게 서비스당 limit행만
   // 가져오고, 정렬 키를 (timestamp, id)로 양쪽에서 통일한다.
   app.get("/api/admin/logs", async (req, res) => {
-    const { service, limit: qLimit, cursor: qCursor, offset: _qOffset, ...filters } = req.query;
-    const limit = Math.max(1, Math.min(Number(qLimit) || 100, 500));
+    const { service, limit: qLimit, cursor: qCursor, offset: _offset, before: _before, ...filters } = req.query;
+    const limit = logPageLimit(qLimit);
+    if (service != null && typeof service !== "string") return res.status(400).send("올바르지 않은 service입니다.");
     const filterHash = logFilterHash(service, filters);
 
     let cursors = {};
@@ -38,7 +40,7 @@ export function registerLogsRoutes({
             .filter(Boolean)
             // 모르는 이름을 거른다. 안 거르면 url이 undefined인 채로 아래 템플릿에 들어가
             // "undefined/api/logs"로 fetch 한다(documents에서 고친 것과 같은 패턴).
-            .filter((name) => name === "auth" || LOG_SERVICES[name])
+            .filter((name) => name === "auth" || Object.hasOwn(LOG_SERVICES, name))
             .map((name) => [name, name === "auth" ? null : LOG_SERVICES[name]]),
         )
       : { auth: null, ...LOG_SERVICES };
@@ -46,26 +48,9 @@ export function registerLogsRoutes({
     const fetches = Object.entries(targetServices).map(async ([name, url]) => {
       const before = typeof cursors[name] === "string" ? cursors[name] : null;
       if (name === "auth") {
-        // Local query (no HTTP) — 원격 queryHandler와 동일한 keyset SQL.
-        // limit+1행으로 hasMore를 판정한다(정확히 limit개 매칭 ≠ 다음 페이지 있음).
         try {
-          const { where, params } = buildLogFilter(filters);
-          const total = db.prepare(`SELECT COUNT(*) as cnt FROM logs ${where}`).get(...params).cnt;
-          const parsed = parseLogCursor(before);
-          let logs;
-          if (parsed) {
-            const cond = `${where ? `${where} AND` : "WHERE"} (timestamp, id) < (?, ?)`;
-            logs = db
-              .prepare(`SELECT * FROM logs ${cond} ORDER BY timestamp DESC, id DESC LIMIT ?`)
-              .all(...params, parsed.ts, parsed.id, limit + 1);
-          } else {
-            logs = db
-              .prepare(`SELECT * FROM logs ${where} ORDER BY timestamp DESC, id DESC LIMIT ?`)
-              .all(...params, limit + 1);
-          }
-          const hasMore = logs.length > limit;
-          if (hasMore) logs.length = limit;
-          return { name, logs: logs.map((l) => ({ ...l, _service: name })), total, hasMore };
+          const { logs, total, hasMore } = readLogPage(db, filters, { before, limit });
+          return { name, logs: logs.map(row => ({ ...row, _service: name })), total, hasMore };
         } catch (e) {
           logger.warn(null, "logs.query_failed", { error: e.message }, "auth");
           return { name, logs: [], total: 0, hasMore: false, failed: true };
@@ -79,11 +64,11 @@ export function registerLogsRoutes({
         for (const [k, v] of Object.entries(filters)) {
           if (v) qs.set(k, v);
         }
-        const fetchRes = await fetch(`${url}?${qs}`, {
-          headers: { "X-Internal-Service": process.env.INTERNAL_SECRET || "" },
+        const fetchRes = await fetchInternal(`${url}?${qs}`, {
           signal: AbortSignal.timeout(5000),
         });
-        if (!fetchRes.ok) {
+        if (fetchRes.status !== 200) {
+          await fetchRes.body?.cancel();
           warnAggThrottled(
             "logs.aggregate_failed",
             { service: name, status: fetchRes.status },

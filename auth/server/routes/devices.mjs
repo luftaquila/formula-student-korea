@@ -1,4 +1,5 @@
 import { enabledDeviceScopes } from "../../../shared/common/access-control.js";
+import { clientIp } from "../../../shared/server/request-window.mjs";
 import crypto from "crypto";
 import { isSecureConnection, formatCookieOpts } from "../../../shared/server/express-setup.mjs";
 
@@ -10,8 +11,7 @@ export function registerDevicesRoutes({
   logger,
   issuePairingCode,
   validateDevice,
-  requestIp,
-  pairingLimiter,
+  countPairing,
   pairingCodeHash,
   tokenHash,
   site,
@@ -23,7 +23,7 @@ export function registerDevicesRoutes({
     const result = dbRun(() =>
       db.prepare("SELECT * FROM kiosk_device ORDER BY created_at DESC, id").all(),
     );
-    if (!result.success) return res.status(result.status).send(result.error);
+    if (!result.success) return logger.dbFailure(req, res, result, "device.list", "all");
     res.json(result.result.map(deviceResponse));
   });
 
@@ -116,14 +116,10 @@ export function registerDevicesRoutes({
   });
 
   app.post("/api/device/pair", (req, res) => {
-    const ip = requestIp(req);
-    const now = Date.now();
-    const limit = pairingLimiter.get(ip) || { count: 0, resetAt: now + 60_000 };
-    if (limit.resetAt <= now) Object.assign(limit, { count: 0, resetAt: now + 60_000 });
-    limit.count += 1;
-    pairingLimiter.set(ip, limit);
-    if (limit.count > 10) {
-      if (limit.count === 11) logger.warn(req, "device.pair_rate_limit", { ip });
+    const ip = clientIp(req);
+    const count = countPairing(ip);
+    if (count > 10) {
+      if (count === 11) logger.warn(req, "device.pair_rate_limit", { ip });
       return res.status(429).json({ code: "PAIRING_RATE_LIMITED" });
     }
 

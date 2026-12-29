@@ -1,44 +1,23 @@
 <script setup>
-import { ref, computed, onMounted } from "vue";
+import { ref, onMounted } from "vue";
 import { useNotification } from "@shared/browser/useNotification.js";
 import { parseDbTimestamp } from "@shared/common/parse-timestamp.js";
-import { isAdmin } from "@shared/browser/officialsStore.js";
+import { useAccountTable } from "../useAccountTable.js";
+import { adminRequest } from "../admin-api.js";
 
-const BASE_URL = import.meta.env.PROD ? "/auth" : "";
 const { success, error } = useNotification();
-
-if (!isAdmin.value) {
-  window.location.href = "/";
-}
-
 const applications = ref([]);
 const loading = ref(true);
-const selectedIds = ref(new Set());
 const approveRole = ref("student");
 const applicationsOpen = ref(false);
 
-const allSelected = computed(
-  () => applications.value.length > 0 && applications.value.every((a) => selectedIds.value.has(a.id)),
-);
-
-function toggleAll() {
-  selectedIds.value = allSelected.value ? new Set() : new Set(applications.value.map((a) => a.id));
-}
-
-function toggleOne(id) {
-  const s = new Set(selectedIds.value);
-  if (s.has(id)) s.delete(id);
-  else s.add(id);
-  selectedIds.value = s;
-}
+const { selectedIds, allSelected, toggleAll, toggleOne, sorted: sortedApplications, handleSort, getSortIcon } =
+  useAccountTable(applications);
 
 async function fetchApplications(showLoading = false) {
   if (showLoading) loading.value = true;
   try {
-    const res = await fetch(`${BASE_URL}/api/applications`);
-    if (res.status === 401) { window.location.href = "/"; return; }
-    if (!res.ok) throw new Error(await res.text());
-    applications.value = await res.json();
+    applications.value = await adminRequest("/applications");
     selectedIds.value = new Set();
   } catch (e) {
     error(e.message);
@@ -49,20 +28,14 @@ async function fetchApplications(showLoading = false) {
 
 async function fetchConfig() {
   try {
-    const res = await fetch(`${BASE_URL}/api/apply/config`);
-    if (res.ok) applicationsOpen.value = (await res.json()).open;
-  } catch { /* noop */ }
+    applicationsOpen.value = (await adminRequest("/apply/config")).open;
+  } catch (e) { error(e.message); }
 }
 
 async function toggleOpen() {
   const next = !applicationsOpen.value;
   try {
-    const res = await fetch(`${BASE_URL}/api/applications/config`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ open: next }),
-    });
-    if (!res.ok) throw new Error(await res.text());
+    await adminRequest("/applications/config", "PATCH", { open: next });
     applicationsOpen.value = next;
     success(next ? "신청을 받습니다." : "신청을 받지 않습니다.");
   } catch (e) {
@@ -75,13 +48,7 @@ async function approveSelected() {
   if (ids.length === 0) return;
   if (!confirm(`선택한 ${ids.length}건을 ${approveRole.value} 권한으로 계정에 추가할까요?`)) return;
   try {
-    const res = await fetch(`${BASE_URL}/api/applications/approve`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ids, role: approveRole.value }),
-    });
-    if (!res.ok) throw new Error(await res.text());
-    const data = await res.json();
+    const data = await adminRequest("/applications/approve", "POST", { ids, role: approveRole.value });
     let msg = `${data.added}건을 계정에 추가했습니다.`;
     if (data.skipped > 0) msg += ` · ${data.skipped}건은 이미 등록`;
     success(msg);
@@ -96,13 +63,7 @@ async function deleteSelected() {
   if (ids.length === 0) return;
   if (!confirm(`선택한 ${ids.length}건의 신청을 삭제할까요?`)) return;
   try {
-    const res = await fetch(`${BASE_URL}/api/applications`, {
-      method: "DELETE",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ids }),
-    });
-    if (!res.ok) throw new Error(await res.text());
-    const data = await res.json();
+    const data = await adminRequest("/applications", "DELETE", { ids });
     success(`${data.deleted}건을 삭제했습니다.`);
     await fetchApplications();
   } catch (e) {
@@ -114,36 +75,6 @@ function fmtDate(s) {
   const d = parseDbTimestamp(s);
   return d ? d.toLocaleString("ko-KR") : "-";
 }
-
-// Sorting (mirrors Manage.vue). 전화번호/학교·팀은 정렬 비활성화라 그 헤더는
-// handleSort를 호출하지 않는다. 초기엔 정렬 없이 API 순서(id) 그대로.
-const sortKey = ref("");
-const sortOrder = ref("asc");
-
-function handleSort(key) {
-  if (sortKey.value === key) {
-    sortOrder.value = sortOrder.value === "asc" ? "desc" : "asc";
-  } else {
-    sortKey.value = key;
-    sortOrder.value = "asc";
-  }
-}
-
-function getSortIcon(key) {
-  if (sortKey.value !== key) return "↕";
-  return sortOrder.value === "asc" ? "↑" : "↓";
-}
-
-const sortedApplications = computed(() => {
-  if (!sortKey.value) return applications.value;
-  const k = sortKey.value;
-  const dir = sortOrder.value === "asc" ? 1 : -1;
-  return [...applications.value].sort((a, b) => {
-    const va = (a[k] || "").toString().toLowerCase();
-    const vb = (b[k] || "").toString().toLowerCase();
-    return va < vb ? -dir : va > vb ? dir : 0;
-  });
-});
 
 onMounted(() => {
   fetchApplications(true);

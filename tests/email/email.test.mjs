@@ -36,6 +36,7 @@ function createMockAuthServer() {
     if (!user) return res.status(404).json({ error: 'not found' });
     res.json({
       id: MOCK_USERS.indexOf(user) + 1,
+      realname: user.realname || "",
       role: user.role,
       permissions: user.permissions || [],
       accessRevision: 0,
