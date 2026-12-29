@@ -5,6 +5,7 @@ import { currentCompetitionYear } from "@shared/common/competition-year.mjs";
 import { displayPhone } from "@shared/common/format-phone.js";
 import { permissionComputed } from "@shared/browser/officialsStore.js";
 import { useNotification } from "@shared/browser/useNotification.js";
+import { createLatestRequest } from "@shared/browser/latest-request.js";
 import * as api from "../api.js";
 import { useRegistrationSSE } from "../composables/useSSE.js";
 
@@ -19,22 +20,22 @@ const loading = ref(true);
 const loadError = ref("");
 const busyIds = ref(new Set());
 const settingsBusy = ref(false);
-let refreshSequence = 0;
+const queueRequest = createLatestRequest();
 
 const waiting = computed(() => board.value?.waiting || []);
 
 async function refresh() {
-  const sequence = ++refreshSequence;
+  const current = queueRequest.begin();
   try {
     const result = await api.fetchQueue(year);
-    if (sequence !== refreshSequence) return;
+    if (!current()) return;
     board.value = result;
     loadError.value = "";
   } catch (requestError) {
-    if (sequence !== refreshSequence) return;
+    if (!current()) return;
     loadError.value = api.errorMessage(requestError);
   } finally {
-    if (sequence === refreshSequence) loading.value = false;
+    if (current()) loading.value = false;
   }
 }
 

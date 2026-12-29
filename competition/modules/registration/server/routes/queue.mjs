@@ -5,8 +5,11 @@ import {
 
 export function registerQueueRoutes({
   app,
+  write,
   db,
   settingsForYear,
+  waitingList,
+  waitingPosition,
   logger,
   sendError,
   kioskRegisterRateLimit,
@@ -16,24 +19,12 @@ export function registerQueueRoutes({
   auditTeam,
   broadcastChange,
   transition,
-  ACTIVE_STATUS,
 }) {
   app.get("/api/queue", (req, res) => {
     let year;
     try {
       year = parseCompetitionYear(req.query.year);
-      const waiting = db
-        .prepare(
-          `
-        SELECT q.id, q.team_id AS teamId, t.num AS number, t.univ AS university, t.name,
-               q.phone, q.registered_at AS registeredAt, q.notified
-        FROM registration_queue q JOIN competition_team t ON t.id = q.team_id
-        WHERE t.year = ? AND q.status = 'waiting'
-        ORDER BY q.id
-      `,
-        )
-        .all(year)
-        .map((row, index) => ({ ...row, position: index + 1 }));
+      const waiting = waitingList(year);
       const today = db
         .prepare(
           `
@@ -64,7 +55,7 @@ export function registerQueueRoutes({
     }
   });
 
-  app.post("/api/queue", kioskRegisterRateLimit, (req, res) => {
+  app.post("/api/queue", write.team, kioskRegisterRateLimit, (req, res) => {
     let team;
     let phone;
     try {
@@ -163,24 +154,7 @@ export function registerQueueRoutes({
         throw insertError;
       }
       const id = Number(inserted.lastInsertRowid);
-      const position = db
-        .prepare(
-          `
-        SELECT COUNT(*) AS count
-        FROM registration_queue q JOIN competition_team t ON t.id = q.team_id
-        WHERE t.year = ? AND q.status = 'waiting' AND q.id <= ?
-      `,
-        )
-        .get(team.year, id).count;
-      const waitingTotal = db
-        .prepare(
-          `
-        SELECT COUNT(*) AS count
-        FROM registration_queue q JOIN competition_team t ON t.id = q.team_id
-        WHERE t.year = ? AND q.status = 'waiting'
-      `,
-        )
-        .get(team.year).count;
+      const { position, waitingTotal } = waitingPosition(team.year, id);
 
       logger.log(
         req,
@@ -218,21 +192,11 @@ export function registerQueueRoutes({
     }
   });
 
-  app.post("/api/queue/:id/done", (req, res) =>
-    transition(req, res, {
-      from: [ACTIVE_STATUS],
-      to: "done",
-      timestampColumn: "finished_at",
-      action: "registration.done",
-    }),
+  app.post("/api/queue/:id/done", write.transition, (req, res) =>
+    transition(req, res, { to: "done", action: "registration.done" }),
   );
 
-  app.post("/api/queue/:id/cancel", (req, res) =>
-    transition(req, res, {
-      from: [ACTIVE_STATUS],
-      to: "canceled",
-      timestampColumn: "finished_at",
-      action: "registration.cancel",
-    }),
+  app.post("/api/queue/:id/cancel", write.transition, (req, res) =>
+    transition(req, res, { to: "canceled", action: "registration.cancel" }),
   );
 }

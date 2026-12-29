@@ -1,15 +1,17 @@
 <script setup>
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { currentCompetitionYear } from "@shared/common/competition-year.mjs";
 import { formatPhone } from "@shared/common/format-phone.js";
 import { useNotification } from "@shared/browser/useNotification.js";
+import { createRegistrationState } from "../composables/registration-state.js";
 import * as api from "../api.js";
 import { useRegistrationSSE } from "../composables/useSSE.js";
 
 const { success } = useNotification();
-const year = ref(currentCompetitionYear());
-const { status, entriesRevision, reconnected } = useRegistrationSSE();
-const teams = ref({});
+const { statusEvent, entriesRevision, reconnected } = useRegistrationSSE();
+const {
+  status, teams, statusError, teamsError, loadStatus, receiveStatus, loadTeams, recoverRoster, stop,
+} = createRegistrationState(currentCompetitionYear(), api);
 const number = ref("");
 const phone = ref("010");
 const agreed = ref(false);
@@ -17,20 +19,6 @@ const error = ref("");
 const busy = ref(false);
 
 const team = computed(() => teams.value[String(number.value).trim()] || null);
-
-async function loadStatus() {
-  if (!year.value) return;
-  try { status.value = await api.fetchStatus(year.value); }
-  catch { status.value = null; }
-}
-
-async function loadTeams() {
-  try {
-    teams.value = await api.fetchTeams(year.value);
-  } catch (requestError) {
-    error.value = api.errorMessage(requestError);
-  }
-}
 
 function onPhoneInput(event) {
   phone.value = formatPhone(event.target.value);
@@ -45,7 +33,7 @@ function reset() {
 }
 
 async function submit() {
-  if (busy.value) return;
+  if (busy.value || !status.value?.open) return;
   if (!team.value) {
     error.value = "활성 엔트리 번호를 입력하세요.";
     return;
@@ -73,14 +61,14 @@ async function submit() {
   }
 }
 
+watch(statusEvent, receiveStatus, { flush: "sync" });
 watch(entriesRevision, loadTeams);
-watch(reconnected, loadTeams);
-
-onMounted(async () => {
-  // 공용 SSE 연결은 mount와 함께 독립적으로 시작한다. 초기 HTTP 조회가 실패해도
-  // init/entries 이벤트와 재연결이 접수 상태와 로스터를 복구한다.
-  await Promise.allSettled([loadTeams(), loadStatus()]);
+watch(reconnected, recoverRoster);
+onMounted(() => {
+  void loadTeams();
+  void loadStatus();
 });
+onUnmounted(stop);
 </script>
 
 <template>
@@ -89,7 +77,11 @@ onMounted(async () => {
       <section class="card queue-overview">
         <div class="card-header"><h3>🛎️ 등록 대기열</h3></div>
         <div class="card-body overview-body">
-          <div v-if="status" class="queue-state">
+          <p v-if="statusError" class="error-text" role="alert">
+            {{ statusError }}
+            <button type="button" class="btn btn-ghost" @click="loadStatus">다시 조회</button>
+          </p>
+          <div v-else-if="status" class="queue-state">
             <span class="badge" :class="status.open ? 'badge-success' : 'badge-danger'">
               {{ status.open ? "접수 중" : "접수 마감" }}
             </span>
@@ -164,10 +156,14 @@ onMounted(async () => {
           </button>
         </div>
 
-        <p v-if="error" class="error-text form-error">{{ error }}</p>
+        <p v-if="teamsError" class="error-text form-error" role="alert">
+          {{ teamsError }}
+          <button type="button" class="btn btn-ghost" @click="loadTeams">명단 다시 조회</button>
+        </p>
+        <p v-else-if="error" class="error-text form-error">{{ error }}</p>
         <div class="submit-group">
           <button class="reset-button" type="button" :disabled="busy" @click="reset">초기화</button>
-          <button class="submit-button" type="submit" :disabled="busy || !status?.open">
+          <button class="submit-button" type="submit" :disabled="busy || !status?.open || !!teamsError">
             {{ busy ? "등록 중…" : "대기 등록" }}
           </button>
         </div>

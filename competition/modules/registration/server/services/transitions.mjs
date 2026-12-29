@@ -13,7 +13,7 @@ export function createRegistrationTransitions({
   broadcastChange,
   sendError,
 }) {
-  function transition(req, res, { from, to, timestampColumn, action }) {
+  function transition(req, res, { to, action }) {
     let row;
     try {
       const id = parsePositiveInteger(req.params.id, "대기 ID");
@@ -34,7 +34,7 @@ export function createRegistrationTransitions({
           .json({ code: "REGISTRATION_NOT_FOUND", message: "대기 내역을 찾을 수 없습니다." });
       }
       assertCurrentCompetitionYear(row.year);
-      if (!from.includes(row.status)) {
+      if (row.status !== "waiting") {
         logger.warn(
           req,
           action,
@@ -54,23 +54,19 @@ export function createRegistrationTransitions({
           });
       }
 
-      // from.includes(row.status) above already proved the row is still waiting.
       const previousAdvanceTargetId = advanceTarget(
         row.year,
         settingsForYear(row.year).notifyRank,
       )?.id;
 
-      const placeholders = from.map(() => "?").join(",");
       const result = dbRun(() =>
         db
-          .prepare(
-            `
-        UPDATE registration_queue
-        SET status = ?, ${timestampColumn} = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-        WHERE id = ? AND status IN (${placeholders})
-      `,
-          )
-          .run(to, row.id, ...from),
+          .prepare(`
+            UPDATE registration_queue
+            SET status = ?, finished_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+            WHERE id = ? AND status = 'waiting'
+          `)
+          .run(to, row.id),
       );
       if (!result.success) {
         logger.warn(

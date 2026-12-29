@@ -1,6 +1,3 @@
-// 대기열에 남아 있는 유일한 상태. 'called' 는 운영 흐름에서 제거됐다(완료/취소만 쓴다).
-export const ACTIVE_STATUS = "waiting";
-
 // 신규 생성과 레거시 재작성이 같은 문장을 쓰도록 한 곳에 둔다 — 스키마 계약은 이
 // DDL 텍스트를 해시하므로 두 경로가 갈리면 배포 검증이 실패한다.
 export const QUEUE_TABLE_SQL = `CREATE TABLE IF NOT EXISTS registration_queue (

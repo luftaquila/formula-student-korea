@@ -1,3 +1,4 @@
+import { createBackgroundTasks } from "../../../../../shared/server/background-tasks.mjs";
 import { createThrottledSkipWarning } from "../../../../../shared/server/sms-client.mjs";
 import { registrationQueueRankSms } from "../../../../../shared/common/sms-template.mjs";
 
@@ -11,16 +12,7 @@ export function createRegistrationSms({
   settingsForYear,
   advanceTarget,
 }) {
-  const pendingTasks = new Set();
-
-  const track = (promise) => {
-    pendingTasks.add(promise);
-    promise.then(
-      () => pendingTasks.delete(promise),
-      () => pendingTasks.delete(promise),
-    );
-    return promise;
-  };
+  const { track, drain, hasPendingTasks } = createBackgroundTasks();
 
   function finishAdvanceNotification(id, team, sent, claimToken) {
     const result = dbRun(() =>
@@ -176,5 +168,5 @@ export function createRegistrationSms({
     }
   }
 
-  return { pendingTasks, notifyUpcoming };
+  return { drain, hasPendingTasks, notifyUpcoming };
 }

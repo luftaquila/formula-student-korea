@@ -1,4 +1,5 @@
 import { ref } from "vue";
+import { validStatus } from "./registration-state.js";
 import { currentCompetitionYear } from "@shared/common/competition-year.mjs";
 import { createServiceSSE, parseSSEData } from "@shared/browser/useSSE.js";
 
@@ -11,16 +12,17 @@ const {
 } = createServiceSSE(
   "/competition/api/v1/registration",
   `/api/events?year=${encodeURIComponent(year)}`,
+  data => validStatus(data, year),
 );
 
-const status = ref(null);
+const statusEvent = ref(null);
 const registrationRevision = ref(0);
 const entriesRevision = ref(0);
 
 function updateStatus(event) {
   const data = parseSSEData(event);
   if (!data || data.year !== year) return null;
-  if (typeof data.open === "boolean" && Number.isInteger(data.waiting)) status.value = data;
+  statusEvent.value = data;
   return data;
 }
 
@@ -38,7 +40,7 @@ on("entries", (event) => {
 export function useRegistrationSSE() {
   useConnection();
   return {
-    status,
+    statusEvent,
     registrationRevision,
     entriesRevision,
     connected,

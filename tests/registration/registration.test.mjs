@@ -1,3 +1,4 @@
+import { openSse } from "../helpers/sse.mjs";
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -13,9 +14,8 @@ import {
   TRUST_JWT,
   TEST_SITE_ENV,
 } from "../helpers/test-utils.mjs";
-import { currentCompetitionYear } from "../../shared/common/competition-year.mjs";
+import { assertCurrentCompetitionYear, currentCompetitionYear } from "../../shared/common/competition-year.mjs";
 import { createRegistrationApp } from "../../competition/modules/registration/index.mjs";
-import { createModuleYearGuard } from "../../competition/lib/year-guard.mjs";
 import { ensureCompetitionTeamSchema, TeamStore } from "../../competition/lib/team-store.mjs";
 
 setupTestEnv();
@@ -91,7 +91,6 @@ async function fixture() {
   ensureCompetitionTeamSchema(db);
   const teamStore = new TeamStore(db);
   const smsClient = fakeSmsClient();
-  const guard = createModuleYearGuard({ module: "registration", db });
   const registration = createRegistrationApp({
     db,
     teamStore,
@@ -100,7 +99,7 @@ async function fixture() {
     validateDevice,
     validateUserCacheTtl: 0,
     skipSpaFallback: true,
-    mutationGuard: guard,
+    assertWriteYear: assertCurrentCompetitionYear,
   });
   const started = await startServer(registration.app);
   const created = {
@@ -108,7 +107,6 @@ async function fixture() {
     db,
     teamStore,
     smsClient,
-    guard,
     registration,
     server: started.server,
     client: createClient(started.baseUrl),
@@ -140,37 +138,6 @@ async function register(f, team, phone = "01012345678") {
   });
   await assertStatus(response, 201);
   return response.json();
-}
-
-async function openSse(url) {
-  const controller = new AbortController();
-  const response = await fetch(url, { signal: controller.signal });
-  await assertStatus(response, 200);
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  return {
-    async next(expected) {
-      for (;;) {
-        const boundary = buffer.indexOf("\n\n");
-        if (boundary >= 0) {
-          const frame = buffer.slice(0, boundary);
-          buffer = buffer.slice(boundary + 2);
-          const event = frame.match(/^event: (.+)$/m)?.[1];
-          if (event !== expected) continue;
-          const data = frame.match(/^data: (.+)$/m)?.[1];
-          return data ? JSON.parse(data) : null;
-        }
-        const chunk = await reader.read();
-        if (chunk.done) throw new Error(`SSE ended before ${expected}`);
-        buffer += decoder.decode(chunk.value, { stream: true });
-      }
-    },
-    async close() {
-      await reader.cancel();
-      controller.abort();
-    },
-  };
 }
 
 afterEach(async () => {
@@ -438,22 +405,14 @@ describe("Registration queue", () => {
     assert.equal(response.status, 409);
   });
 
-  it("lets the retired POST lookup fall through and fails closed for unknown mutations", async () => {
+  it("leaves retired lookup, call and unknown mutations unmounted", async () => {
     const f = await fixture();
-    for (const path of ["/api/lookup", "/api/lookup/", "/API/LOOKUP/"]) {
-      assert.deepEqual(f.guard({ path, body: { year: YEAR - 1 } }), {
-        module: "registration",
-        years: [],
+    for (const path of ["/api/lookup", "/api/lookup/", "/API/LOOKUP/", "/api/queue/1/call", "/api/future-mutation"]) {
+      const retired = await f.client.post(path, {
+        cookie: cookies.admin, body: { year: YEAR - 1, num: 1, phone: "01012345678" },
       });
+      assert.equal(retired.status, 404, path);
     }
-    const retiredLookup = await f.client.post("/api/lookup", {
-      body: { year: YEAR, num: 1, phone: "01012345678" },
-    });
-    assert.equal(retiredLookup.status, 404);
-    assert.throws(
-      () => f.guard({ path: "/api/future-mutation", body: { year: YEAR } }),
-      (error) => error.code === "UNKNOWN_REGISTRATION_MUTATION" && error.status === 500,
-    );
   });
 
   it("redirects the retired public registration root to the unified queue view", async () => {
@@ -481,6 +440,35 @@ describe("Registration queue", () => {
       ORDER BY id DESC LIMIT 1
     `).get();
     assert.ok(conflict);
+  });
+
+  it("keeps waiting positions consistent after cancellations, re-entry and deactivation", async () => {
+    const f = await fixture();
+    const old = f.db.prepare("INSERT INTO competition_team (year, num, univ, name) VALUES (?, 1, 'Past', 'Old')")
+      .run(YEAR - 1);
+    f.db.prepare("INSERT INTO registration_queue (team_id, phone) VALUES (?, ?)").run(old.lastInsertRowid, "01000000000");
+    await openQueue(f);
+    const [one, two, three, four] = [1, 2, 3, 4].map(n => f.team(n));
+    const first = await register(f, one);
+    const second = await register(f, two);
+    await register(f, three);
+    await register(f, four);
+    await assertStatus(await f.client.post(`/api/queue/${second.id}/cancel`, { cookie: cookies.official }), 200);
+    await assertStatus(await f.client.post(`/api/queue/${first.id}/done`, { cookie: cookies.official }), 200);
+    f.teamStore.updateTeam(three.id, { active: false });
+    const again = await register(f, two);
+    assert.equal(again.position, 2);
+    assert.equal(again.waitingTotal, 2);
+    const queue = await (await f.client.get("/api/queue", { cookie: cookies.official })).json();
+    assert.deepEqual(queue.waiting.map(({ number, position }) => [number, position]), [[4, 1], [2, 2]]);
+    const status = await (await f.client.get("/api/status")).json();
+    assert.equal(status.waiting, 2);
+    for (const row of queue.waiting) {
+      const lookup = await (await f.client.get(`/api/lookup/${row.number}`)).json();
+      assert.equal(lookup.position, row.position);
+      assert.equal(lookup.waitingTotal, status.waiting);
+      assert.ok(!("phone" in lookup));
+    }
   });
 
   it("matches Queue exact-rank SMS targeting when a registration is completed", async () => {

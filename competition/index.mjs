@@ -8,7 +8,7 @@ import express from "express";
 import Database from "better-sqlite3";
 import { createDatabase } from "../shared/server/db-setup.mjs";
 import { createCachedValidator, createRemoteUserValidator, ensureDataDir } from "../shared/server/express-setup.mjs";
-import { assertCompetitionTeamWriteYear, currentCompetitionYear } from "../shared/common/competition-year.mjs";
+import { assertCurrentCompetitionYear, assertCompetitionTeamWriteYear, currentCompetitionYear } from "../shared/common/competition-year.mjs";
 import { parseSiteConfig } from "../shared/common/site-config.js";
 import { createQueueApp } from "./modules/queue/index.mjs";
 import { createRegistrationApp } from "./modules/registration/index.mjs";
@@ -130,7 +130,7 @@ export function createCompetitionApp(options = {}) {
     smsClient: queue.smsClient,
     // Registration's guard lets the retired POST /lookup fall through to 404 and
     // resolves every supported mutation from its explicit or stored team year.
-    mutationGuard: guarded("registration"),
+    assertWriteYear: assertCurrentCompetitionYear,
     smsRequest: options.smsRequest,
     smsConfig: options.smsConfig,
     fetchImpl: options.fetchImpl,

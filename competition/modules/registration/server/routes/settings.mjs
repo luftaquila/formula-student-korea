@@ -5,6 +5,7 @@ import {
 
 export function registerSettingsRoutes({
   app,
+  write,
   settingsForYear,
   logger,
   sendError,
@@ -25,7 +26,7 @@ export function registerSettingsRoutes({
     }
   });
 
-  app.patch("/api/settings", (req, res) => {
+  app.patch("/api/settings", write.body, (req, res) => {
     let year;
     try {
       year = assertCurrentCompetitionYear(req.body?.year);

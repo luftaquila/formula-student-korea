@@ -1,5 +1,7 @@
+import { registrationWriteYears } from "./server/write-years.mjs";
+import { createWriteYears } from "../../lib/year-guard.mjs";
 import { parsePositiveInteger, normalizePhone, auditTeam, sendError } from "./server/input.mjs";
-import { ACTIVE_STATUS, QUEUE_TABLE_SQL, DEFAULT_SETTINGS } from "./server/constants.mjs";
+import { QUEUE_TABLE_SQL, DEFAULT_SETTINGS } from "./server/constants.mjs";
 import { createSmsClient } from "../../../shared/server/sms-client.mjs";
 import { createRegistrationTransitions } from "./server/services/transitions.mjs";
 import { createRegistrationSms } from "./server/services/sms.mjs";
@@ -73,11 +75,12 @@ export function createRegistrationApp(options = {}) {
       fetchImpl: options.fetchImpl,
     });
 
-  const { settingsForYear, registrationRow, publicStatus, advanceTarget } = createRegistrationStore(
-    { db, DEFAULT_SETTINGS, smsClient, site },
-  );
+  const {
+    settingsForYear, registrationRow, publicStatus, advanceTarget,
+    waitingList, waitingByNumber, waitingPosition,
+  } = createRegistrationStore({ db, DEFAULT_SETTINGS, smsClient, site });
 
-  const { pendingTasks, notifyUpcoming } = createRegistrationSms({
+  const { drain, hasPendingTasks, notifyUpcoming } = createRegistrationSms({
     site,
     smsClient,
     logger,
@@ -105,6 +108,8 @@ export function createRegistrationApp(options = {}) {
     sendError,
   });
 
+  const write = registrationWriteYears(createWriteYears({ db, logger, check: options.assertWriteYear }));
+
   registerEventsRoutes({ app, parseEventYear, sseHandler, publicStatus });
 
   registerPublicRoutes({
@@ -114,12 +119,15 @@ export function createRegistrationApp(options = {}) {
     sendError,
     lookupRateLimit,
     parsePositiveInteger,
-    db,
+    waitingByNumber,
   });
 
   registerQueueRoutes({
     app,
+    write,
     db,
+    waitingList,
+    waitingPosition,
     settingsForYear,
     logger,
     sendError,
@@ -130,11 +138,11 @@ export function createRegistrationApp(options = {}) {
     auditTeam,
     broadcastChange,
     transition,
-    ACTIVE_STATUS,
   });
 
   registerSettingsRoutes({
     app,
+    write,
     settingsForYear,
     logger,
     sendError,
@@ -153,8 +161,8 @@ export function createRegistrationApp(options = {}) {
     loadSmsConfig: (ownsSmsClient && smsClient.loadConfig) || (async () => smsClient.isAvailable()),
     closeSse,
     sourceEvent,
-    drain: () => Promise.allSettled([...pendingTasks]),
-    hasPendingTasks: () => pendingTasks.size > 0,
+    drain,
+    hasPendingTasks,
     closeRateLimits,
     closeSms: ownsSmsClient ? smsClient.close : undefined,
   };
