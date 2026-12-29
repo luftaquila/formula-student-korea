@@ -42,7 +42,7 @@ describe("Competition modular monolith", () => {
   const fixtures = [];
   after(() => fixtures.forEach(({ root }) => fs.rmSync(root, { recursive: true, force: true })));
 
-  async function exerciseSubmissionRace(mutate) {
+  async function exerciseSubmissionRace(mutate, { accepted = false } = {}) {
     const fixture = fixtureRoot();
     fixtures.push(fixture);
     let runMutation = () => {};
@@ -71,6 +71,7 @@ describe("Competition modular monolith", () => {
     created.db.prepare(`
       INSERT INTO session_team (session_id, team_num, team_id) VALUES (?, 71, ?)
     `).run(sessionId, team.id);
+    created.db.prepare("UPDATE session SET allowed_extensions = 'pdf,docx' WHERE id = ?").run(sessionId);
     let mutated = false;
     runMutation = () => {
       assert.equal(mutated, false, "the controlled race must run exactly once");
@@ -96,8 +97,15 @@ describe("Competition modular monolith", () => {
           body: form,
         },
       );
-      assert.equal(response.status, 409, await response.text());
+      assert.equal(response.status, accepted ? 200 : 409, await response.text());
       assert.equal(mutated, true);
+      if (accepted) {
+        assert.equal(created.db.prepare("SELECT COUNT(*) n FROM submission").get().n, 1);
+        const file = created.db.prepare("SELECT storage_dir, stored_name FROM submission JOIN submission_file ON submission_id = submission.id").get();
+        assert.equal(fs.readFileSync(path.join(fixture.uploadRoot, file.storage_dir, file.stored_name), "utf8"), "race payload");
+        assert.deepEqual(fs.readdirSync(path.join(fixture.uploadRoot, "_tmp")), []);
+        return;
+      }
       assert.equal(created.db.prepare("SELECT COUNT(*) AS count FROM submission").get().count, 0);
       assert.equal(created.db.prepare("SELECT COUNT(*) AS count FROM submission_file").get().count, 0);
       assert.deepEqual(fs.readdirSync(path.join(fixture.uploadRoot, "_tmp")), []);
@@ -119,6 +127,21 @@ describe("Competition modular monolith", () => {
       await created.close();
     }
   }
+
+  it("rechecks size and extension policies in the same transaction as the metadata", async () => {
+    for (const [field, value] of [["max_file_size", 4], ["allowed_extensions", "docx"]]) {
+      const audit = await exerciseSubmissionRace(({ created, sessionId }) => {
+        created.db.prepare(`UPDATE session SET ${field} = ? WHERE id = ?`).run(value, sessionId);
+      });
+      assert.notDeepEqual(audit.expected.session[field], audit.current.session[field]);
+    }
+  });
+
+  it("accepts equivalent file policies after trimming, case folding and deduplication", async () => {
+    await exerciseSubmissionRace(({ created, sessionId }) => {
+      created.db.prepare("UPDATE session SET allowed_extensions = ' .DOCX, PDF ,pdf' WHERE id = ?").run(sessionId);
+    }, { accepted: true });
+  });
 
   it("rejects an upload when its stable student-team mapping is removed while streaming", async () => {
     const audit = await exerciseSubmissionRace(({ created }) => {
@@ -1068,7 +1091,7 @@ describe("Competition modular monolith", () => {
     }
   });
 
-  it("removes temp and unreferenced managed uploads at startup but preserves referenced files", () => {
+  it("cleans up orphans at startup and isolates size mismatches to affected downloads", async () => {
     const fixture = fixtureRoot();
     fixtures.push(fixture);
     const options = {
@@ -1085,11 +1108,13 @@ describe("Competition modular monolith", () => {
       INSERT INTO submission (session_id, team_num, submitted_by, submitted_at, storage_dir)
       VALUES (?, 1, 'student', '2026-01-01', ?)
     `).run(sessionId, `${sessionId}/team-${team.id}/1`).lastInsertRowid);
-    first.db.prepare(`
+    const addFile = first.db.prepare(`
       INSERT INTO submission_file (submission_id, original_name, stored_name, size)
-      VALUES (?, 'kept.pdf', 'kept.pdf', 4)
-    `).run(submissionId);
-    first.close();
+      VALUES (?, ?, ?, 4)
+    `);
+    const goodId = addFile.run(submissionId, "kept.pdf", "kept.pdf").lastInsertRowid;
+    const shortId = addFile.run(submissionId, "short.pdf", "short.pdf").lastInsertRowid;
+    await first.close();
 
     const kept = path.join(fixture.uploadRoot, String(sessionId), `team-${team.id}`, "1", "kept.pdf");
     const orphan = path.join(fixture.uploadRoot, "orphan", "lost.pdf");
@@ -1098,16 +1123,32 @@ describe("Competition modular monolith", () => {
     fs.mkdirSync(path.dirname(orphan), { recursive: true });
     fs.mkdirSync(path.dirname(temp), { recursive: true });
     fs.writeFileSync(kept, "kept");
+    const short = path.join(path.dirname(kept), "short.pdf");
+    fs.writeFileSync(short, "abc");
     fs.writeFileSync(orphan, "orphan");
     fs.writeFileSync(temp, "temp");
 
     const second = createCompetitionApp(options);
-    assert.equal(fs.existsSync(kept), true);
-    assert.equal(fs.existsSync(orphan), false);
-    assert.equal(fs.existsSync(temp), false);
-    const log = second.db.prepare("SELECT detail FROM logs WHERE action = 'file.startup_cleanup' ORDER BY id DESC LIMIT 1").get();
-    assert.equal(JSON.parse(log.detail).deletedCount, 2);
-    second.close();
+    const { server, baseUrl } = await startServer(second.app);
+    try {
+      assert.equal(fs.readFileSync(short, "utf8"), "abc");
+      assert.equal(fs.existsSync(orphan), false);
+      assert.equal(fs.existsSync(temp), false);
+      const log = second.db.prepare("SELECT detail FROM logs WHERE action = 'file.startup_cleanup' ORDER BY id DESC LIMIT 1").get();
+      assert.equal(JSON.parse(log.detail).deletedCount, 2);
+      const warning = second.db.prepare("SELECT detail FROM logs WHERE action = 'file.size_mismatch' AND level = 'warn'").get();
+      const detail = JSON.parse(warning.detail);
+      assert.deepEqual([detail.submission_id, detail.file_id, detail.expected, detail.actual], [submissionId, shortId, 4, 3]);
+      const client = createClient(baseUrl);
+      const cookie = makeAuthCookie({ email: "admin@test.invalid", name: "Admin", role: "admin" });
+      const get = suffix => client.get(`/competition/api/v1/documents/admin/submissions/${submissionId}/${suffix}`, { cookie });
+      assert.equal(await (await get("files/" + goodId)).text(), "kept");
+      assert.equal((await get("files/" + shortId)).status, 500);
+      assert.equal((await get("zip")).status, 500);
+    } finally {
+      await stopServer(server);
+      await second.close();
+    }
   });
 
   it("drains an in-flight Documents scheduler send before closing the shared database", async () => {

@@ -1,3 +1,4 @@
+import { uploadDirectory, uploadFile, checkUploadDirectory, checkUploadSize } from "../../../../lib/upload-paths.mjs";
 import fs from "fs";
 import path from "path";
 
@@ -15,11 +16,6 @@ export function createUploadStorage({ options, logger, db }) {
   function safeExt(filename) {
     const ext = path.extname(filename || "").toLowerCase();
     return /^\.[a-z0-9]{1,10}$/.test(ext) ? ext : "";
-  }
-
-  // zip 엔트리/아카이브 폴더명에서 경로 구분자·금지 문자를 "_"로 치환.
-  function sanitize(s) {
-    return s.replace(/[/\\:*?"<>|]/g, "_");
   }
 
   function rmDir(dir, { logFailure = true, req = null } = {}) {
@@ -48,40 +44,23 @@ export function createUploadStorage({ options, logger, db }) {
     );
   }
 
-  function teamUploadDir(sessionId, teamNum) {
-    return path.join(UPLOADS_DIR, String(sessionId), String(teamNum));
-  }
-
-  function submissionRelativeDir(submission) {
-    const storageDir = submission?.storage_dir;
-    if (typeof storageDir !== "string" || !storageDir.trim()) {
-      throw new Error(`submission ${submission?.id ?? "?"} has no canonical storage directory`);
-    }
-    if (path.isAbsolute(storageDir)) {
-      throw new Error(`submission ${submission?.id ?? "?"} has an absolute storage directory`);
-    }
-    return storageDir;
-  }
-
   function submissionUploadDir(submission) {
-    const root = UPLOADS_REAL_DIR;
-    if (!root) throw new Error("managed uploads directory is not initialized");
-    const target = path.resolve(root, submissionRelativeDir(submission));
-    if (target === root || !target.startsWith(`${root}${path.sep}`)) {
-      throw new Error("submission storage path escapes the uploads directory");
-    }
-    return target;
+    if (!UPLOADS_REAL_DIR) throw new Error("managed uploads directory is not initialized");
+    return uploadDirectory(UPLOADS_REAL_DIR, submission);
   }
 
-  function submissionFilePath(submission, storedName) {
-    if (typeof storedName !== "string" || !storedName || path.basename(storedName) !== storedName) {
-      throw new Error(`submission_file has an invalid stored name: ${String(storedName)}`);
-    }
-    const directory = submissionUploadDir(submission);
-    const target = path.resolve(directory, storedName);
-    if (!target.startsWith(`${directory}${path.sep}`)) {
-      throw new Error("submission file path escapes its storage directory");
-    }
+  function inspectSubmissionFile(submission, file) {
+    const directory = checkUploadDirectory(UPLOADS_REAL_DIR, submission);
+    const target = uploadFile(directory, file.stored_name);
+    const stat = fs.lstatSync(target);
+    if (stat.isSymbolicLink()) throw new Error("referenced upload path contains a symbolic link: " + target);
+    if (!stat.isFile()) throw new Error("referenced upload is not a regular file: " + target);
+    return { target, size: stat.size };
+  }
+
+  function checkedSubmissionFile(submission, file) {
+    const { target, size } = inspectSubmissionFile(submission, file);
+    checkUploadSize(file, size);
     return target;
   }
 
@@ -107,14 +86,10 @@ export function createUploadStorage({ options, logger, db }) {
   function cleanupManagedUploads() {
     const configuredRoot = path.resolve(UPLOADS_DIR);
     let root = configuredRoot;
-    const referencedRows = db
-      .prepare(
-        `
-    SELECT s.id, s.session_id, s.team_num, s.storage_dir, f.stored_name
-    FROM submission_file f JOIN submission s ON s.id = f.submission_id
-  `,
-      )
-      .all();
+    const referencedRows = db.prepare(`
+      SELECT s.id AS submission_id, s.storage_dir, f.id, f.stored_name, f.size
+      FROM submission_file f JOIN submission s ON s.id = f.submission_id
+    `).all();
     const submissions = db.prepare("SELECT id, storage_dir FROM submission").all();
     const referenced = new Set();
     const deleted = [];
@@ -130,25 +105,19 @@ export function createUploadStorage({ options, logger, db }) {
       if (root === path.parse(root).root)
         throw new Error("filesystem root cannot be used as the uploads directory");
       UPLOADS_REAL_DIR = root;
-      for (const submission of submissions) submissionUploadDir(submission);
+      for (const submission of submissions) checkUploadDirectory(root, submission);
       TMP_DIR = path.join(root, "_tmp");
       fs.mkdirSync(TMP_DIR, { recursive: true });
       for (const file of referencedRows) {
-        const target = submissionFilePath(file, file.stored_name);
-        const relative = path.relative(root, target);
-        let cursor = root;
-        let stat;
-        for (const component of relative.split(path.sep)) {
-          cursor = path.join(cursor, component);
-          stat = fs.lstatSync(cursor);
-          if (stat.isSymbolicLink()) {
-            throw new Error(`referenced upload path contains a symbolic link: ${relative}`);
-          }
-        }
-        if (!stat.isFile() || stat.isSymbolicLink()) {
-          throw new Error(`referenced upload is not a regular file: ${relative}`);
-        }
+        const submission = { id: file.submission_id, storage_dir: file.storage_dir };
+        const { target, size } = inspectSubmissionFile(submission, file);
         referenced.add(target);
+        if (file.size !== size) {
+          logger.warn(null, "file.size_mismatch", {
+            error: "upload_size_mismatch", submission_id: submission.id, file_id: file.id,
+            expected: file.size, actual: size,
+          }, String(file.id));
+        }
       }
       const walk = (directory) => {
         for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
@@ -189,11 +158,10 @@ export function createUploadStorage({ options, logger, db }) {
     UPLOADS_DIR,
     readTMP_DIR: () => TMP_DIR,
     safeExt,
-    sanitize,
     rmDir,
     logCleanupFailures,
     submissionUploadDir,
-    submissionFilePath,
+    checkedSubmissionFile,
     cleanupManagedUploads,
   };
 }

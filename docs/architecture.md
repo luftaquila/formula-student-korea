@@ -217,6 +217,10 @@ Catalog schema, reference mutations, and failure recovery:
 
 The database and Documents upload tree are one consistency unit. Documents rejects symbolic links in every existing component of the configured upload-root path before creating or cleaning directories, then synchronously removes `_tmp` contents, unreferenced files and symlinks, and empty directories before the process becomes ready. Cleanup errors fail startup. Missing database-referenced files and metadata that does not match the runtime path-shape rules are audited and rejected by migration, backup, and restore validation.
 
+A file size mismatch logs `file.size_mismatch` at startup and leaves the file in
+place. Individual downloads and archives containing that file fail. Migration,
+backup and restore validation reject mismatched sizes.
+
 The one-shot legacy migrator copies only files referenced by `submission_file` metadata. Files absent from metadata are legacy orphans and are deliberately ignored. There is no background file-delete job.
 
 ## Migration, backup, and rollback
@@ -248,7 +252,9 @@ grants; assign access explicitly after migration.
 
 `X-Internal-Service` creates a distinct internal principal, not an Admin. It is valid
 only for routes that explicitly require internal authentication. Caddy removes
-externally supplied internal-auth headers.
+externally supplied internal-auth headers. Internal HTTP clients send the secret
+only to the configured endpoint and reject redirects. SMS configuration and log
+aggregation consume only HTTP `200` responses.
 
 Kiosk devices have one revocable scope and use a one-time pairing code to obtain
 an HttpOnly, SameSite=Strict token; Auth stores only its hash. Each device can submit

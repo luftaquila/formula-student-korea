@@ -21,7 +21,20 @@ other module tables use the prefix above (Queue `/health` means
 Former standalone, nested `/{module}/api/*`, lifecycle, finalize, snapshot, and version routes are not compatibility APIs and return `404`.
 Modules of disabled [site features](architecture.md#site-configuration) serve no API or UI and also return `404`.
 
-Competition years use `Asia/Seoul`. Reads may select any valid year. Team, vehicle-type, Inspection, and Documents mutations may select the current or next KST year; Queue, Registration, Traffic, and Score mutations remain limited to the current KST year. A year outside the applicable write window returns `409 YEAR_READ_ONLY`. There is no draft/finalize state.
+Competition years use `Asia/Seoul` and range from 2000 through 2099. Repeated,
+fractional or malformed years return 400. Reads also accept integral decimal
+notation such as `2026.0`.
+
+- An omitted or empty year selects the current year for Teams, Queue statistics,
+  Registration and Documents entries. Documents admin session and student-team
+  lists return all years in either case.
+- Student sessions use the latest mapping when the year is omitted and reject
+  an empty year. Score, Inspection and Documents session summaries require an
+  explicit year for year-specific reads.
+- Write targets supplied as strings require four digits. Team, vehicle-type,
+  Inspection and Documents mutations may select the current or next KST year.
+  Queue, Registration, Traffic and Score writes require the current KST year.
+  A year outside the write window returns `409 YEAR_READ_ONLY`.
 
 Competition process health is separate from module compatibility health:
 
@@ -538,6 +551,7 @@ remain ordinary inspection columns.
 | Method | Path | Role | Request | Response | Description |
 |--------|------|------|---------|----------|-------------|
 | GET | `/admin/entries` | `documents.operate` | `?year=` | `{ num: { univ, team, type, active } }` | 계정 할당·제출 대상 선택을 위한 전체 엔트리 목록. 비활성 팀도 포함 |
+| GET | `/admin/sessions/summary` | `documents.operate` | `?year=` (required) | `[{ id, name, end_at, late_end_at, teams }]` | Only target team numbers are keys. Values are null for missing submissions or the latest `{ submitted_at, is_late }` |
 | GET | `/admin/sessions` | `documents.operate` | `?year=` | `[{ id, name, notice, start_at, end_at, ... }]` | All sessions |
 | POST | `/admin/sessions` | `documents.manage` | `{ name, notice?, start_at, end_at, late_end_at?, max_file_size?, allowed_extensions?, year, teams: [int] }` | `{ id }` | Create session |
 | PUT | `/admin/sessions/:id` | `documents.manage` | `{ name, notice?, start_at, end_at, late_end_at?, max_file_size?, allowed_extensions?, teams: [int] }` | 200 | Update session (cleans up removed teams' submissions) |
@@ -550,8 +564,21 @@ remain ordinary inspection columns.
 | DELETE | `/admin/years/:year/files` | `documents.manage` | — | `{ sessions, files }` | 연도별 파일 데이터 삭제 (제출 기록은 유지) |
 | GET | `/admin/students` | `documents.operate` | — | `[{ email, name, realname, phone }]` | Active student users (fetched from auth service) |
 | GET | `/admin/student-teams` | `documents.operate` | `?year=` | `[{ email, team_num, year }]` | Student-team mappings |
+| PUT | `/admin/student-teams` | `documents.manage` | `{ year, team_id, team_num, expected_email, email }` | `{ year, team_id, team_num, email }` | Atomically set, replace or clear. Use null for no owner. Stale ownership or duplicate assignment returns 409. Notify the new student after commit |
 | POST | `/admin/student-teams` | `documents.manage` | `{ email, team_num, year }` | `{ email, team_num, year }` | Add student-team mapping |
 | DELETE | `/admin/student-teams/:email/:year` | `documents.manage` | — | 200 | Remove student-team mapping |
+
+The total upload byte limit is inclusive. Changes to the effective extension set,
+size limit, window or team binding during transmission return 409 before commit.
+Individual downloads return 404 for missing files and 500 for links, non-regular
+files or size mismatches. Only completed initial requests log a successful download.
+ZIPs require all referenced files. No metadata after a purge returns 404.
+Missing or inconsistent bytes return 500 before streaming. A stream interrupted
+after headers is terminated and audited. Same-name files receive numbered suffixes.
+
+Notification progress is retained by session for opening notices and by reminder
+type and scheduled time for deadlines. The three-hour reminder includes all
+targets. The one-hour reminder excludes teams that have submitted.
 
 ## Email Service (port 9900)
 

@@ -1,8 +1,10 @@
 import { validateYear } from "../../../../../shared/common/validation.mjs";
 import path from "path";
+import { sessionPolicy } from "../services/session-policy.mjs";
 
 export function registerAdminSessionsRoutes({
   app,
+  write,
   db,
   normalizeTimestamp,
   dbRun,
@@ -20,44 +22,48 @@ export function registerAdminSessionsRoutes({
 
   // GET /api/admin/sessions - 전체 세션 목록
   app.get("/api/admin/sessions", (req, res) => {
-    const year = req.query.year ? Number(req.query.year) : null;
+    const filter = req.query.year ? validateYear(req.query.year) : null;
+    if (filter && !filter.valid) return res.status(400).send(filter.error);
+    const year = filter?.value;
     const sessions = year
       ? db.prepare("SELECT * FROM session WHERE year = ? ORDER BY created_at DESC").all(year)
       : db.prepare("SELECT * FROM session ORDER BY created_at DESC").all();
     res.json(sessions);
   });
 
+  // Membership is explicit. A null submission is different from an absent team.
+  app.get("/api/admin/sessions/summary", (req, res) => {
+    const year = validateYear(req.query.year);
+    if (!year.valid) return res.status(400).send(year.error);
+    const rows = db.prepare(`
+      SELECT s.id, s.name, s.end_at, s.late_end_at, t.team_num, sub.submitted_at, sub.is_late
+      FROM session s
+      LEFT JOIN session_team t ON t.session_id = s.id
+      LEFT JOIN submission sub ON sub.id = (
+        SELECT id FROM submission WHERE session_id = s.id AND team_num = t.team_num
+        ORDER BY id DESC LIMIT 1
+      )
+      WHERE s.year = ?
+      ORDER BY s.created_at DESC, s.id, t.team_num
+    `).all(year.value);
+    const summaries = new Map();
+    for (const { team_num, submitted_at, is_late, ...session } of rows) {
+      if (!summaries.has(session.id)) summaries.set(session.id, { ...session, teams: {} });
+      if (team_num != null) {
+        summaries.get(session.id).teams[team_num] = submitted_at == null ? null : { submitted_at, is_late };
+      }
+    }
+    res.json([...summaries.values()]);
+  });
+
   // POST /api/admin/sessions - 세션 생성
-  app.post("/api/admin/sessions", (req, res) => {
-    const { name, notice, start_at, end_at, max_file_size, allowed_extensions, year, teams } =
-      req.body;
-    const rawLateEnd = req.body.late_end_at || "";
-    if (!name?.trim()) return res.status(400).send("세션 이름을 입력하세요.");
-    if (!start_at || !end_at) return res.status(400).send("시간을 모두 입력하세요.");
-    const nStart = normalizeTimestamp(start_at);
-    const nEnd = normalizeTimestamp(end_at);
-    if (!nStart || !nEnd) return res.status(400).send("날짜 형식이 올바르지 않습니다.");
-    const nLateEnd = rawLateEnd ? normalizeTimestamp(rawLateEnd) : "";
-    if (rawLateEnd && !nLateEnd)
-      return res.status(400).send("지연 제출 마감 날짜 형식이 올바르지 않습니다.");
-    if (nEnd <= nStart) return res.status(400).send("제출 마감은 시작 이후여야 합니다.");
-    if (nLateEnd && nLateEnd < nEnd)
-      return res.status(400).send("지각 마감은 제출 마감 이후여야 합니다.");
-    const yearCheck = validateYear(year);
+  app.post("/api/admin/sessions", write.body, (req, res) => {
+    const policy = sessionPolicy(req.body, normalizeTimestamp);
+    if (policy.error) return res.status(400).send(policy.error);
+    const { name, notice, start: nStart, end: nEnd, late: nLateEnd, teams, maxSize, exts } = policy;
+    const yearCheck = validateYear(req.body.year);
     if (!yearCheck.valid) return res.status(400).send(yearCheck.error);
     const numYear = yearCheck.value;
-    if (!Array.isArray(teams) || teams.length === 0)
-      return res.status(400).send("대상 팀을 선택하세요.");
-
-    const maxSize = max_file_size ? Number(max_file_size) : 52428800;
-    if (!Number.isFinite(maxSize) || maxSize <= 0 || maxSize > 524288000)
-      return res.status(400).send("올바르지 않은 파일 크기 제한입니다 (최대 500MB).");
-    const exts = allowed_extensions || "";
-
-    for (const t of teams) {
-      if (!Number.isInteger(t) || t < 1)
-        return res.status(400).send("올바르지 않은 팀 번호가 포함되어 있습니다.");
-    }
 
     const txResult = dbRun(() => {
       const tx = db.transaction(() => {
@@ -66,8 +72,8 @@ export function registerAdminSessionsRoutes({
             "INSERT INTO session (name, notice, start_at, end_at, late_end_at, max_file_size, allowed_extensions, created_by, year) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
           )
           .run(
-            name.trim(),
-            notice || "",
+            name,
+            notice,
             nStart,
             nEnd,
             nLateEnd,
@@ -82,6 +88,7 @@ export function registerAdminSessionsRoutes({
           "INSERT INTO session_team (session_id, team_num) VALUES (?, ?)",
         );
         for (const t of teams) teamStmt.run(sessionId, t);
+        scheduleSessionNotifications(sessionId, nStart, nEnd);
 
         return { id: sessionId };
       });
@@ -93,7 +100,7 @@ export function registerAdminSessionsRoutes({
         req,
         "session.create",
         { error: txResult.internalError || txResult.error },
-        name.trim(),
+        name,
       );
       return res.status(txResult.status).send(txResult.error);
     }
@@ -109,24 +116,14 @@ export function registerAdminSessionsRoutes({
         allowed_extensions: exts,
         teams: teams.length,
       },
-      name.trim(),
+      name,
     );
     res.status(201).json(txResult.result);
-
-    // 예약 알림 등록 (세션 시작 시, 마감 3시간 전, 마감 1시간 전)
-    try {
-      scheduleSessionNotifications(txResult.result.id, nStart, nEnd);
-    } catch (e) {
-      logger.warn(req, "schedule.register", { error: e.message, session_id: txResult.result.id });
-    }
   });
 
   // PUT /api/admin/sessions/:id - 세션 수정
-  app.put("/api/admin/sessions/:id", (req, res) => {
+  app.put("/api/admin/sessions/:id", write.stored("session"), (req, res) => {
     const id = Number(req.params.id);
-    const { name, notice, start_at, end_at, max_file_size, allowed_extensions, teams } = req.body;
-    const rawLateEnd = req.body.late_end_at || "";
-
     const preflight = auditedLookup(req, res, {
       action: "session.update",
       target: `session:${id}`,
@@ -160,36 +157,16 @@ export function registerAdminSessionsRoutes({
       return res.status(404).send("세션을 찾을 수 없습니다.");
     }
 
-    if (!name?.trim()) return res.status(400).send("세션 이름을 입력하세요.");
-    if (!start_at || !end_at) return res.status(400).send("시간을 모두 입력하세요.");
-    const nStart = normalizeTimestamp(start_at);
-    const nEnd = normalizeTimestamp(end_at);
-    if (!nStart || !nEnd) return res.status(400).send("날짜 형식이 올바르지 않습니다.");
-    const nLateEnd = rawLateEnd ? normalizeTimestamp(rawLateEnd) : "";
-    if (rawLateEnd && !nLateEnd)
-      return res.status(400).send("지연 제출 마감 날짜 형식이 올바르지 않습니다.");
-    if (nEnd <= nStart) return res.status(400).send("제출 마감은 시작 이후여야 합니다.");
-    if (nLateEnd && nLateEnd < nEnd)
-      return res.status(400).send("지각 마감은 제출 마감 이후여야 합니다.");
-    if (!Array.isArray(teams) || teams.length === 0)
-      return res.status(400).send("대상 팀을 선택하세요.");
-
-    const maxSize = max_file_size ? Number(max_file_size) : 52428800;
-    if (!Number.isFinite(maxSize) || maxSize <= 0 || maxSize > 524288000)
-      return res.status(400).send("올바르지 않은 파일 크기 제한입니다 (최대 500MB).");
-    const exts = allowed_extensions || "";
-
-    for (const t of teams) {
-      if (!Number.isInteger(t) || t < 1)
-        return res.status(400).send("올바르지 않은 팀 번호가 포함되어 있습니다.");
-    }
+    const policy = sessionPolicy(req.body, normalizeTimestamp);
+    if (policy.error) return res.status(400).send(policy.error);
+    const { name, notice, start: nStart, end: nEnd, late: nLateEnd, teams, maxSize, exts } = policy;
 
     const removedSubmissions = [];
     const txResult = dbRun(() => {
       const tx = db.transaction(() => {
         db.prepare(
           "UPDATE session SET name = ?, notice = ?, start_at = ?, end_at = ?, late_end_at = ?, max_file_size = ?, allowed_extensions = ? WHERE id = ?",
-        ).run(name.trim(), notice || "", nStart, nEnd, nLateEnd, maxSize, exts, id);
+        ).run(name, notice, nStart, nEnd, nLateEnd, maxSize, exts, id);
 
         const newTeamsSet = new Set(teams);
 
@@ -215,6 +192,7 @@ export function registerAdminSessionsRoutes({
           "INSERT INTO session_team (session_id, team_num) VALUES (?, ?)",
         );
         for (const t of teams) teamStmt.run(id, t);
+        scheduleSessionNotifications(id, nStart, nEnd);
       });
       return tx();
     });
@@ -224,7 +202,7 @@ export function registerAdminSessionsRoutes({
         req,
         "session.update",
         { error: txResult.internalError || txResult.error },
-        name.trim(),
+        name,
       );
       return res.status(txResult.status).send(txResult.error);
     }
@@ -252,11 +230,11 @@ export function registerAdminSessionsRoutes({
       })),
       file_cleanup: cleanup,
     };
-    logger.log(req, "session.update", auditDetail, name.trim());
+    logger.log(req, "session.update", auditDetail, name);
     logCleanupFailures(
       req,
       "session.update",
-      name.trim(),
+      name,
       {
         session_id: id,
         year: session.year,
@@ -266,17 +244,10 @@ export function registerAdminSessionsRoutes({
       cleanup,
     );
     res.status(200).send();
-
-    // 예약 알림 재등록 (날짜 변경 반영)
-    try {
-      scheduleSessionNotifications(id, nStart, nEnd);
-    } catch (e) {
-      logger.warn(req, "schedule.register", { error: e.message, session_id: id });
-    }
   });
 
   // DELETE /api/admin/sessions/:id - 세션 삭제
-  app.delete("/api/admin/sessions/:id", (req, res) => {
+  app.delete("/api/admin/sessions/:id", write.stored("session"), (req, res) => {
     const id = Number(req.params.id);
     const preflight = auditedLookup(req, res, {
       action: "session.delete",

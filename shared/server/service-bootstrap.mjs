@@ -40,29 +40,6 @@ export function createServiceSkeleton({
   app.locals.staticRoot = options.staticRoot || "./web/dist";
   app.get("/api/logs", logger.queryHandler);
   app.get("/api/health", (req, res) => res.send("ok"));
-  if (options.mutationGuard) {
-    app.use((req, res, next) => {
-      if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return next();
-      try {
-        options.mutationGuard(req);
-        return next();
-      } catch (error) {
-        const status = Number(error?.status) || 500;
-        logger.warn(req, "competition_year.write_rejected", {
-          error: error?.message || String(error),
-          code: error?.code,
-          year: error?.year,
-          method: req.method,
-          path: req.path,
-        }, error?.year == null ? req.path : String(error.year));
-        return res.status(status).json({
-          code: error?.code || "MUTATION_GUARD_FAILED",
-          message: status >= 500 ? "대회 연도 쓰기 조건을 확인할 수 없습니다." : error.message,
-          ...(error?.year ? { year: error.year } : {}),
-        });
-      }
-    });
-  }
   return { app, db, logger, dbRun: createDbRun(), ownsDb, site: app.locals.site };
 }
 

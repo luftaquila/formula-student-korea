@@ -1,16 +1,16 @@
 <script setup>
 import { ref, watch, onMounted, onUnmounted, computed } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { useRouter } from "vue-router";
+import { uploadSubmission } from "../uploadSubmission.js";
+import { useSessionRoute } from "../useSessionRoute.js";
 import { useNotification } from "@shared/browser/useNotification.js";
-import { request } from "../api.js";
+import { BASE_URL, request } from "../api.js";
 import { parseDbTimestamp } from "@shared/common/parse-timestamp.js";
 import { formatDate, formatSize } from "@shared/common/format-date.js";
 
-const route = useRoute();
+const { sessionId, isCurrent } = useSessionRoute();
 const router = useRouter();
 const { notyf } = useNotification();
-
-const BASE_URL = "/competition/api/v1/documents";
 
 const loading = ref(true);
 const uploading = ref(false);
@@ -25,14 +25,14 @@ const dragOver = ref(false);
 async function fetchSession() {
   loading.value = true;
   try {
-    const res = await request(`/api/sessions/${route.params.id}`);
+    const res = await request(`/api/sessions/${sessionId}`);
     const data = await res.json();
     session.value = data.session;
     teamNum.value = data.team_num;
     submission.value = data.submission;
     existingFiles.value = data.files;
   } catch {
-    router.push("/");
+    if (isCurrent()) router.push("/");
   } finally {
     loading.value = false;
   }
@@ -100,6 +100,7 @@ function removeFile(index) {
 }
 
 async function submit() {
+  if (!isCurrent() || uploading.value || !session.value) return;
   if (selectedFiles.value.length === 0) {
     notyf.error("파일을 선택하세요.");
     return;
@@ -124,33 +125,15 @@ async function submit() {
   }
 
   try {
-    const xhr = new XMLHttpRequest();
-    const result = await new Promise((resolve, reject) => {
-      xhr.upload.onprogress = (e) => {
-        if (e.lengthComputable) uploadProgress.value = Math.round((e.loaded / e.total) * 100);
-      };
-      xhr.onload = () => {
-        if (xhr.status === 401) {
-          window.location.href = `/auth/api/login?redirect=${encodeURIComponent(window.location.pathname)}`;
-          reject(new Error("인증이 필요합니다."));
-          return;
-        }
-        if (xhr.status >= 400) {
-          reject(new Error(xhr.responseText || `업로드 실패 (${xhr.status})`));
-          return;
-        }
-        resolve(JSON.parse(xhr.responseText));
-      };
-      xhr.onerror = () => reject(new Error("네트워크 오류"));
-      xhr.open("POST", `${BASE_URL}/sessions/${route.params.id}/submit`);
-      xhr.send(formData);
+    await uploadSubmission(`${BASE_URL}/sessions/${sessionId}/submit`, formData, progress => {
+      uploadProgress.value = progress;
     });
-
+    if (!isCurrent()) return;
     notyf.success("제출 완료");
     selectedFiles.value = [];
     await fetchSession();
   } catch (e) {
-    notyf.error(e.message);
+    if (isCurrent()) notyf.error(e.message);
   } finally {
     uploading.value = false;
     uploadProgress.value = 0;

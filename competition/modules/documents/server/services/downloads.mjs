@@ -1,7 +1,7 @@
 import path from "path";
 import fs from "fs";
 
-export function createDownloadService({ db, logger }) {
+export function createDownloadService({ db, logger, checkedSubmissionFile }) {
   // 브라우저에서 안전하게 인라인으로 표시 가능한 MIME/확장자 화이트리스트.
   // SVG·HTML은 same-origin XSS 위험이 있어 제외한다.
   const INLINE_MIME = new Set([
@@ -166,10 +166,39 @@ export function createDownloadService({ db, logger }) {
     return !range || range.startsWith("bytes=0-");
   }
 
-  return {
-    inlineDisposition,
-    createTextCharsetDetector,
-    setFileResponseHeaders,
-    isInitialDownload,
-  };
+  async function sendSubmissionFile(req, res, sub, { admin = false } = {}) {
+    const file = db.prepare("SELECT * FROM submission_file WHERE id = ? AND submission_id = ?")
+      .get(Number(req.params.fileId), sub.id);
+    if (!file) return res.status(404).send("파일을 찾을 수 없습니다.");
+
+    const action = admin ? "file.admin_download" : "file.download";
+    const target = `#${sub.team_num}`;
+    const detail = {
+      session_name: sub.session_name, year: sub.session_year, team_num: sub.team_num,
+      submission_id: sub.id, file_id: file.id, file: file.original_name,
+    };
+    let filePath;
+    try {
+      filePath = checkedSubmissionFile(sub, file);
+    } catch (error) {
+      logger.warn(req, action, { ...detail, error: error.message, phase: "file_preflight" }, target);
+      if (error.code === "ENOENT") return res.status(404).send("파일이 존재하지 않습니다.");
+      return res.status(500).send("제출 파일을 확인할 수 없습니다.");
+    }
+
+    await setFileResponseHeaders(res, file, filePath);
+    res.once("finish", () => {
+      if (res.statusCode >= 400) {
+        logger.warn(req, action, { ...detail, error: "file_send_failed", status: res.statusCode }, target);
+      } else if ((res.statusCode === 200 || res.statusCode === 206) && isInitialDownload(req)) {
+        logger.log(req, action, detail, target);
+      }
+    });
+    res.once("close", () => {
+      if (!res.writableFinished) logger.warn(req, action, { ...detail, error: "file_interrupted" }, target);
+    });
+    res.sendFile(filePath);
+  }
+
+  return { inlineDisposition, createTextCharsetDetector, sendSubmissionFile };
 }

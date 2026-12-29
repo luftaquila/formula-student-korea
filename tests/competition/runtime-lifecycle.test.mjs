@@ -181,6 +181,63 @@ test("public read failures are audited once per operation without SQL in respons
   }
 });
 
+test("read routes distinguish missing years from invalid values without losing historical access", async t => {
+  const app = runtime(t);
+  const { server, baseUrl } = await startServer(app.app);
+  const client = createClient(baseUrl);
+  const student = makeAuthCookie({ email: "student@example.com", name: "Student", role: "student" });
+  const checks = [
+    ["teams", 200], ["vehicle-types", 200],
+    ["score/score", 400], ["score/score/endurance", 400], ["score/score/publication", 400],
+    ["documents/admin/sessions", 200], ["documents/admin/sessions/summary", 400], ["documents/admin/student-teams", 200], ["documents/admin/entries", 200],
+    ["documents/entries", 200, student], ["documents/sessions", 200, student, 400],
+    ["queue/admin/stats/timerange", 200], ["registration/status", 200],
+    ["inspection/sheet/summary", 400], ["inspection/sheet/template", 400],
+    ["inspection/sheet/bulk-answers?item_ids=1", 400],
+  ];
+  try {
+    const failures = [];
+    for (const [path, omitted, user = cookie, empty = omitted] of checks) {
+      for (const [value, expected] of [
+        [undefined, omitted], ["", empty], ["2000", 200], ["2099", 200], ["2026.0", 200],
+        ["bad", 400], ["2001.5", 400], ["1999", 400], ["2100", 400], ["2000&year=2099", 400],
+      ]) {
+        const query = value === undefined ? "" : (path.includes("?") ? "&" : "?") + "year=" + value;
+        const res = await client.get("/competition/api/v1/" + path + query, { cookie: user });
+        if (res.status !== expected) failures.push([path, value, res.status, expected]);
+        await res.text();
+      }
+    }
+    assert.deepEqual(failures, []);
+    for (const target of [year, year + 1]) {
+      app.teams.createTeam(target, { number: 5, name: String(target), university: "U" });
+    }
+    for (const [value, target] of [["", year], [`${year + 1}.00`, year + 1]]) {
+      const res = await client.get("/competition/api/v1/teams?year=" + value);
+      assert.deepEqual((await res.json()).map(team => team.year), [target]);
+    }
+  } finally {
+    await stopServer(server);
+  }
+});
+
+test("every registered Competition mutation carries an explicit year policy before its handler", t => {
+  const created = runtime(t);
+  const unclassified = [];
+  const counts = {};
+  for (const [name, module] of Object.entries(created.modules)) {
+    counts[name] = 0;
+    for (const { route } of module.app.router.stack) {
+      if (!route || !Object.keys(route.methods).some(method => !["get", "head", "options"].includes(method))) continue;
+      counts[name]++;
+      const policy = route.stack[0].handle.writeYear;
+      if (!policy?.source || typeof policy.check !== "function") unclassified.push(name + route.path);
+    }
+  }
+  assert.deepEqual(unclassified, []);
+  assert.deepEqual(counts, { teams: 6, queue: 18, registration: 4, inspection: 13, traffic: 18, score: 5, documents: 8 });
+});
+
 test("Score uses one year-specific active roster, even with a matching number in another year", async t => {
   const { app, teams } = runtime(t);
   const started = await startServer(app);

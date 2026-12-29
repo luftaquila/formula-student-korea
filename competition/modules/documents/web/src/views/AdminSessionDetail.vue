@@ -1,15 +1,18 @@
 <script setup>
+import { teamLabel, compareTeamRows } from "@shared/browser/team-table.js";
+import TeamSummary from "@shared/browser/TeamSummary.vue";
 import { ref, computed, onMounted } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { useRouter } from "vue-router";
+import { useSessionRoute } from "../useSessionRoute.js";
 import { useNotification } from "@shared/browser/useNotification.js";
-import { request, fetchAdminEntries, fetchVehicleTypes } from "../api.js";
+import { BASE_URL, request, fetchAdminEntries, fetchVehicleTypes } from "../api.js";
 import { usePersistentTypeFilters } from "@shared/browser/usePersistentTypeFilters.js";
 import { useTableHeadBand } from "@shared/browser/useTableHeadBand.js";
 import { formatDate, formatDateLines, formatSize } from "@shared/common/format-date.js";
 import { permissionComputed } from "@shared/browser/officialsStore.js";
 import { isCompetitionPreparationYear } from "@shared/common/competition-year.mjs";
 
-const route = useRoute();
+const { sessionId, isCurrent } = useSessionRoute();
 const router = useRouter();
 const { notyf } = useNotification();
 const canManage = permissionComputed("documents.manage");
@@ -18,8 +21,6 @@ const tableRef = ref(null);
 const tableScrollerRef = ref(null);
 const headBandRef = ref(null);
 useTableHeadBand({ tableRef, scrollerRef: tableScrollerRef, bandRef: headBandRef });
-
-const BASE_URL = "/competition/api/v1/documents";
 
 const loading = ref(true);
 const session = ref(null);
@@ -80,16 +81,10 @@ const sortedStatus = computed(() => {
   const dir = sortOrder.value === "asc" ? 1 : -1;
   return [...filteredStatus.value].sort((a, b) => {
     let aVal, bVal;
-    if (key === "num") { aVal = a.team_num; bVal = b.team_num; }
-    else if (key === "team") {
-      const ea = entries.value[a.team_num] || {};
-      const eb = entries.value[b.team_num] || {};
-      aVal = `${ea.univ || ""} ${ea.team || ""}`.toLowerCase();
-      bVal = `${eb.univ || ""} ${eb.team || ""}`.toLowerCase();
-    } else if (key === "type") {
-      aVal = (entries.value[a.team_num]?.type || "").toLowerCase();
-      bVal = (entries.value[b.team_num]?.type || "").toLowerCase();
-    } else if (key === "status") {
+    if (["num", "team", "type"].includes(key)) {
+      return compareTeamRows(a, b, key, sortOrder.value, entries.value);
+    }
+    if (key === "status") {
       // 제출(0) < 지각(1) < 미제출(2)
       aVal = a.submission ? (a.submission.is_late ? 1 : 0) : 2;
       bVal = b.submission ? (b.submission.is_late ? 1 : 0) : 2;
@@ -119,7 +114,7 @@ const totalCount = computed(() => filteredStatus.value.length);
 async function loadStatus() {
   loading.value = true;
   try {
-    const res = await request(`/api/admin/sessions/${route.params.id}/status`);
+    const res = await request(`/api/admin/sessions/${sessionId}/status`);
     const data = await res.json();
     session.value = data.session;
     status.value = data.status;
@@ -134,7 +129,7 @@ async function loadStatus() {
       typeColorMap.value = Object.fromEntries(vtList.map(v => [v.name, v.color]));
     } catch { /* 색상 로드 실패 시 기본값 사용 */ }
   } catch {
-    router.push("/admin");
+    if (isCurrent()) router.push("/admin");
   } finally {
     loading.value = false;
   }
@@ -154,7 +149,7 @@ function downloadZip(subId) {
 }
 
 function downloadSessionArchive() {
-  window.open(`${BASE_URL}/admin/sessions/${route.params.id}/archive`, "_blank");
+  window.open(`${BASE_URL}/admin/sessions/${sessionId}/archive`, "_blank");
 }
 
 function toggleExpand(teamNum) {
@@ -163,14 +158,15 @@ function toggleExpand(teamNum) {
 }
 
 async function deleteSession() {
-  if (!canEdit.value) return;
+  if (!canEdit.value || !isCurrent()) return;
   if (!confirm("이 세션을 삭제하시겠습니까? 모든 제출 파일도 삭제됩니다.")) return;
   try {
-    await request(`/api/admin/sessions/${route.params.id}`, { method: "DELETE" });
+    await request(`/api/admin/sessions/${sessionId}`, { method: "DELETE" });
+    if (!isCurrent()) return;
     notyf.success("세션을 삭제했습니다.");
     router.push("/admin");
   } catch (e) {
-    notyf.error(e.message);
+    if (isCurrent()) notyf.error(e.message);
   }
 }
 
@@ -269,16 +265,9 @@ onMounted(loadStatus);
                 <template v-for="t in sortedStatus" :key="t.team_num">
                   <tr :class="{ 'row-none': !t.submission }">
                     <td class="col-num">
-                      <div class="team-entry-summary">
-                        <div class="team-entry-summary-top">
-                          <span class="entry-num">{{ t.team_num }}</span>
-                          <span v-if="entries[t.team_num]?.type" class="badge team-mobile-entry-type" :class="'badge-type-' + getTypeColor(entries[t.team_num].type)">{{ entries[t.team_num].type }}</span>
-                        </div>
-                        <span class="team-mobile-entry-univ">{{ entries[t.team_num]?.univ }}</span>
-                        <span class="team-mobile-entry-name">{{ entries[t.team_num]?.team }}</span>
-                      </div>
+                      <TeamSummary :number="t.team_num" :entry="entries[t.team_num]" :color="getTypeColor(entries[t.team_num]?.type)" />
                     </td>
-                    <td class="col-team"><span class="entry-name">{{ entries[t.team_num]?.univ }} {{ entries[t.team_num]?.team }}</span></td>
+                    <td class="col-team"><span class="entry-name">{{ teamLabel(entries[t.team_num]) }}</span></td>
                     <td class="col-type">
                       <span v-if="entries[t.team_num]?.type" class="badge" :class="'badge-type-' + getTypeColor(entries[t.team_num].type)">{{ entries[t.team_num].type }}</span>
                     </td>
@@ -373,16 +362,6 @@ onMounted(loadStatus);
 
 .back-btn {
   align-self: flex-start;
-}
-
-.readonly-banner {
-  background: rgba(245, 158, 11, 0.15);
-  color: var(--accent-warning);
-  padding: 0.75rem 1rem;
-  border-radius: 8px;
-  font-weight: 600;
-  font-size: 0.875rem;
-  text-align: center;
 }
 
 /* 세션 정보 카드 */

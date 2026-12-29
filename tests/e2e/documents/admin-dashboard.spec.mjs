@@ -165,7 +165,7 @@ test.describe("Documents admin dashboard", () => {
       const mappedRow = table.locator("tbody tr").filter({ hasText: TEAM_UNIV });
       await expect(mappedRow.locator(".selected-email")).toContainText(EMAIL);
 
-      // Click the clear button; clearStudent() DELETEs then re-fetches the
+      // Clearing the assignment conditionally updates and re-fetches the
       // mappings, so wait on that GET for a deterministic cleared state.
       const mappingsReloaded = page.waitForResponse(
         (r) => r.url().includes("/competition/api/v1/documents/admin/student-teams") && r.request().method() === "GET" && r.ok(),

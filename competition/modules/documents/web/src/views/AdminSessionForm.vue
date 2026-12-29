@@ -1,23 +1,34 @@
 <script setup>
-import { ref, onMounted, computed, watch } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { useDocumentYear } from "../useDocumentYear.js";
+import { ref, onMounted, onUnmounted, computed, watch } from "vue";
+import { useRouter } from "vue-router";
+import { useSessionRoute } from "../useSessionRoute.js";
 import { useNotification } from "@shared/browser/useNotification.js";
 import { request, fetchEntryYears, fetchAdminEntries, fetchVehicleTypes } from "../api.js";
 import { parseDbTimestamp } from "@shared/common/parse-timestamp.js";
 import { currentCompetitionYear, isCompetitionPreparationYear } from "@shared/common/competition-year.mjs";
 
-const route = useRoute();
+const { sessionId, isCurrent } = useSessionRoute();
 const router = useRouter();
 const { notyf } = useNotification();
 
-const isEdit = computed(() => !!route.params.id && route.path.endsWith("/edit"));
+const isEdit = !!sessionId;
 const loading = ref(true);
 const saving = ref(false);
 
 const years = ref([]);
 const selectedYear = ref(null);
 const isReadOnly = computed(() => selectedYear.value != null && !isCompetitionPreparationYear(selectedYear.value));
-const entries = ref([]);
+const roster = useDocumentYear(async year => {
+  if (!year) return null;
+  const [entries, types] = await Promise.all([
+    fetchAdminEntries(year), fetchVehicleTypes(year).catch(() => []),
+  ]);
+  return { year, entries, colors: Object.fromEntries(types.map(t => [t.name, t.color])) };
+});
+const entries = computed(() => roster.data.value?.entries ?? {});
+const rosterFailure = roster.failure;
+onUnmounted(roster.invalidate);
 
 const form = ref({
   name: "",
@@ -44,23 +55,24 @@ async function loadYears() {
       ? currentYear
       : (years.value[0] ?? null);
   } catch (e) {
-    notyf.error(e.message);
+    if (isCurrent()) notyf.error(e.message);
   }
 }
 
 async function loadEntries() {
-  if (!selectedYear.value) return;
-  try {
-    entries.value = await fetchAdminEntries(selectedYear.value);
-    // 유형 필터 초기화 (전체 활성)
-    const types = [...new Set(Object.values(entries.value).map((e) => e.type).filter(Boolean))];
-    typeFilters.value = Object.fromEntries(types.map((t) => [t, true]));
-  } catch (e) {
-    notyf.error(e.message);
+  await roster.load(selectedYear.value);
+  if (roster.data.value) {
+    const types = Object.values(roster.data.value.entries).map(e => e.type).filter(Boolean);
+    typeFilters.value = Object.fromEntries(types.map(type => [type, true]));
   }
 }
 
-watch(selectedYear, () => { loadEntries(); loadTypeColors(); });
+watch(selectedYear, () => {
+  if (loading.value) return;
+  form.value.teams = [];
+  typeFilters.value = {};
+  loadEntries();
+}, { flush: "sync" });
 
 const entryList = computed(() =>
   Object.entries(entries.value)
@@ -75,7 +87,7 @@ const filteredEntryList = computed(() =>
 const vehicleTypes = computed(() => Object.keys(typeFilters.value).sort());
 
 // 유형 색상 (엔트리 서비스에서 가져옴)
-const typeColorMap = ref({});
+const typeColorMap = computed(() => roster.data.value?.colors ?? {});
 function getTypeColor(type) {
   if (!type) return "blue";
   return typeColorMap.value[type] || "blue";
@@ -119,9 +131,9 @@ function localToUTC(datetimeLocal) {
 }
 
 async function loadSession() {
-  if (!isEdit.value) { loading.value = false; return; }
+  if (!isEdit) return;
   try {
-    const res = await request(`/api/admin/sessions/${route.params.id}/status`);
+    const res = await request(`/api/admin/sessions/${sessionId}/status`);
     const data = await res.json();
     const s = data.session;
     selectedYear.value = s.year;
@@ -139,14 +151,12 @@ async function loadSession() {
       data.status.filter((t) => t.submission).map((t) => t.team_num),
     );
   } catch {
-    router.push("/admin");
-  } finally {
-    loading.value = false;
+    if (isCurrent()) router.push("/admin");
   }
 }
 
 async function save() {
-  if (isReadOnly.value) return;
+  if (!isCurrent() || isReadOnly.value || roster.data.value?.year !== selectedYear.value || saving.value) return;
   if (!form.value.name.trim()) { notyf.error("세션 이름을 입력하세요."); return; }
   if (!form.value.start || !form.value.end) { notyf.error("시간을 모두 입력하세요."); return; }
   if (form.value.teams.length === 0) { notyf.error("대상 팀을 선택하세요."); return; }
@@ -173,7 +183,7 @@ async function save() {
       teams: form.value.teams,
     };
 
-    if (isEdit.value) {
+    if (isEdit) {
       // 제출물이 있는 팀이 제거되는 경우 확인
       const removedWithSubs = [...originalTeamsWithSubmissions.value].filter(
         (n) => !form.value.teams.includes(n),
@@ -185,40 +195,37 @@ async function save() {
         }
       }
 
-      await request(`/api/admin/sessions/${route.params.id}`, {
+      await request(`/api/admin/sessions/${sessionId}`, {
         method: "PUT",
         body: JSON.stringify(body),
       });
+      if (!isCurrent()) return;
       notyf.success("세션을 수정했습니다.");
-      router.push(`/admin/session/${route.params.id}`);
+      router.push(`/admin/session/${sessionId}`);
     } else {
       const res = await request("/api/admin/sessions", {
         method: "POST",
         body: JSON.stringify(body),
       });
       const { id } = await res.json();
+      if (!isCurrent()) return;
       notyf.success("세션을 생성했습니다.");
       router.push(`/admin/session/${id}`);
     }
   } catch (e) {
-    notyf.error(e.message);
+    if (isCurrent()) notyf.error(e.message);
   } finally {
     saving.value = false;
   }
 }
 
-async function loadTypeColors() {
-  if (!selectedYear.value) return;
-  try {
-    const vtList = await fetchVehicleTypes(selectedYear.value);
-    typeColorMap.value = Object.fromEntries(vtList.map(v => [v.name, v.color]));
-  } catch { /* 색상 로드 실패 시 기본값 사용 */ }
-}
-
 onMounted(async () => {
   await loadYears();
-  await Promise.all([loadEntries(), loadTypeColors()]);
+  if (!isCurrent()) return;
   await loadSession();
+  if (!isCurrent()) return;
+  await loadEntries();
+  loading.value = false;
 });
 </script>
 
@@ -231,6 +238,10 @@ onMounted(async () => {
     </div>
 
     <template v-else>
+      <div v-if="rosterFailure" role="alert" class="card card-body">
+        {{ rosterFailure }}
+        <button class="btn btn-ghost" @click="loadEntries">다시 시도</button>
+      </div>
       <div v-if="isReadOnly" class="readonly-banner">읽기 전용 모드</div>
 
       <div class="card">
@@ -241,7 +252,7 @@ onMounted(async () => {
           <form @submit.prevent="save" class="session-form">
             <div class="form-group">
               <label>연도</label>
-              <select v-model="selectedYear" class="form-select" :disabled="isEdit">
+              <select v-model="selectedYear" class="form-select" :disabled="isEdit || saving">
                 <option v-for="y in years" :key="y" :value="y">{{ y }}</option>
               </select>
             </div>
@@ -305,7 +316,7 @@ onMounted(async () => {
               </div>
             </div>
 
-            <button type="submit" class="btn btn-primary" :disabled="saving || isReadOnly">
+            <button type="submit" class="btn btn-primary" :disabled="saving || isReadOnly || roster.data.value?.year !== selectedYear">
               {{ saving ? "저장 중..." : isEdit ? "수정" : "생성" }}
             </button>
           </form>
@@ -327,16 +338,6 @@ onMounted(async () => {
 
 .back-btn {
   align-self: flex-start;
-}
-
-.readonly-banner {
-  background: rgba(245, 158, 11, 0.15);
-  color: var(--accent-warning);
-  padding: 0.75rem 1rem;
-  border-radius: 8px;
-  font-weight: 600;
-  font-size: 0.875rem;
-  text-align: center;
 }
 
 .session-form {

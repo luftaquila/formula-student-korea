@@ -1,8 +1,5 @@
-import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
 import { storageStatePath, waitForPageReady, expectNotification } from "../helpers/utils.mjs";
-
-const YEAR = currentCompetitionYear();
 
 test.describe("Documents session CRUD", () => {
   test.use({ storageState: storageStatePath("operationsManager") });

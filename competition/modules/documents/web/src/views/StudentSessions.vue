@@ -1,5 +1,6 @@
 <script setup>
-import { ref, onMounted, computed, watch } from "vue";
+import { ref, onUnmounted, computed, watch } from "vue";
+import { useDocumentYear, sessionsForStudent } from "../useDocumentYear.js";
 import { useRoute, useRouter } from "vue-router";
 import { request, fetchEntries } from "../api.js";
 import { parseDbTimestamp } from "@shared/common/parse-timestamp.js";
@@ -7,41 +8,23 @@ import { formatDate } from "@shared/common/format-date.js";
 
 const route = useRoute();
 const router = useRouter();
-const loading = ref(true);
-const team = ref(null);
+const view = useDocumentYear(year => sessionsForStudent(year, { request, fetchEntries }));
+const { data, loading, failure } = view;
+const team = computed(() => data.value?.team ?? null);
+const sessions = computed(() => data.value?.sessions ?? []);
+const teamEntry = computed(() => data.value?.entries[team.value?.team_num] ?? null);
 const years = ref([]);
-const sessions = ref([]);
-const entries = ref({});
 
-// The list year lives in the URL so returning from a session keeps it.
-function requestedYear() {
-  const year = Number(route.query.year);
-  return Number.isInteger(year) ? year : null;
-}
-
+// Keep the selected year in the URL across navigation to a submission.
 const selectedYear = computed({
-  get: () => team.value?.year ?? requestedYear(),
-  set: (year) => router.replace({ query: { year } }),
+  get: () => route.query.year != null ? Number(route.query.year) : team.value?.year,
+  set: year => router.replace({ query: { year } }),
 });
 
 async function load() {
-  loading.value = true;
-  try {
-    const year = requestedYear();
-    const res = await request(year == null ? "/api/sessions" : `/api/sessions?year=${year}`);
-    const data = await res.json();
-    team.value = data.team;
-    years.value = data.years;
-    sessions.value = data.sessions;
-    entries.value = team.value ? await fetchEntries(team.value.year) : {};
-  } catch { /* redirect handled by api */ }
-  finally { loading.value = false; }
+  await view.load(route.query.year);
+  if (data.value) years.value = data.value.years;
 }
-
-const teamEntry = computed(() => {
-  if (!team.value) return null;
-  return entries.value[team.value.team_num] || null;
-});
 
 function getStatuses(s) {
   const now = Date.now();
@@ -79,8 +62,8 @@ function timestampMs(value) {
   return parseDbTimestamp(value)?.getTime() ?? 0;
 }
 
-watch(() => route.query.year, load);
-onMounted(load);
+watch(() => route.query.year, load, { immediate: true, flush: "sync" });
+onUnmounted(view.invalidate);
 </script>
 
 <template>
@@ -101,6 +84,10 @@ onMounted(load);
       <div class="loading-spinner"></div>
     </div>
 
+    <div v-else-if="failure" class="card card-body" role="alert">
+      {{ failure }}
+      <button class="btn btn-ghost" @click="load">다시 시도</button>
+    </div>
     <template v-else>
       <!-- 팀 정보 -->
       <div v-if="team && teamEntry" class="card">

@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady, expectNotification } from "../helpers/utils.mjs";
+import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
 import { getAuthCookie, BASE_URL } from "../helpers/auth.mjs";
 
 const YEAR = currentCompetitionYear();
@@ -20,13 +20,6 @@ async function apiDeleteSession(id) {
     method: "DELETE",
     headers: { Cookie: getAuthCookie("operationsManager") },
   });
-}
-
-async function apiGetSessions() {
-  const res = await fetch(`${BASE_URL}/competition/api/v1/documents/sessions`, {
-    headers: { Cookie: getAuthCookie("student") },
-  });
-  return res.json();
 }
 
 test.describe("Documents deadline enforcement", () => {

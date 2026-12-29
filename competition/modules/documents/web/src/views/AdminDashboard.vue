@@ -1,7 +1,11 @@
 <script setup>
+import { teamRows, teamLabel, teamMatches, compareTeamRows } from "@shared/browser/team-table.js";
+import TeamSummary from "@shared/browser/TeamSummary.vue";
 import { ref, onMounted, onUnmounted, computed, watch } from "vue";
+import { createLatestRequest } from "@shared/browser/latest-request.js";
+import { useDocumentYear, dashboardForYear } from "../useDocumentYear.js";
 import { useNotification } from "@shared/browser/useNotification.js";
-import { request, fetchEntryYears, fetchAdminEntries, fetchVehicleTypes } from "../api.js";
+import { BASE_URL, request, fetchEntryYears, fetchAdminEntries, fetchVehicleTypes } from "../api.js";
 import { usePersistentTypeFilters } from "@shared/browser/usePersistentTypeFilters.js";
 import { useTableHeadBand } from "@shared/browser/useTableHeadBand.js";
 import { parseDbTimestamp } from "@shared/common/parse-timestamp.js";
@@ -17,16 +21,18 @@ const tableScrollerRef = ref(null);
 const headBandRef = ref(null);
 useTableHeadBand({ tableRef, scrollerRef: tableScrollerRef, bandRef: headBandRef });
 
-const BASE_URL = "/competition/api/v1/documents";
-const loading = ref(true);
+const view = useDocumentYear(year => dashboardForYear(year, { request, fetchAdminEntries, fetchVehicleTypes }));
+const { data, loading, failure } = view;
+const mappings = createLatestRequest();
+const selections = createLatestRequest();
 const years = ref([]);
 const selectedYear = ref(null);
 const isReadOnly = computed(() => selectedYear.value != null && !isCompetitionPreparationYear(selectedYear.value));
 const canEdit = computed(() => canManage.value && !isReadOnly.value);
-const sessions = ref([]);
-const entries = ref({});
-const studentTeams = ref([]);
-const students = ref([]);
+const sessions = computed(() => data.value?.sessions ?? []);
+const entries = computed(() => data.value?.entries ?? {});
+const studentTeams = computed(() => data.value?.studentTeams ?? []);
+const students = computed(() => data.value?.students ?? []);
 const searchQuery = ref("");
 const showAccount = ref(localStorage.getItem("documents-show-account") !== "false");
 watch(showAccount, (v) => localStorage.setItem("documents-show-account", v));
@@ -53,53 +59,41 @@ const vehicleTypes = computed(() => {
 const typeFilters = usePersistentTypeFilters("documents-admin-type-filter", vehicleTypes);
 
 // 유형 색상 (엔트리 서비스에서 가져옴)
-const typeColorMap = ref({});
+const typeColorMap = computed(() => data.value?.typeColors ?? {});
 function getTypeColor(type) {
   if (!type) return "blue";
   return typeColorMap.value[type] || "blue";
 }
 
 async function loadYears() {
-  try {
-    years.value = await fetchEntryYears();
-    const currentYear = currentCompetitionYear();
-    selectedYear.value = years.value.includes(currentYear)
-      ? currentYear
-      : (years.value[0] ?? null);
-  } catch (e) { notyf.error(e.message); }
-}
-
-async function loadData() {
-  if (!selectedYear.value) { loading.value = false; return; }
+  const current = selections.begin();
   loading.value = true;
   try {
-    const [sessRes, entryData, teamRes, studRes] = await Promise.all([
-      request(`/api/admin/sessions?year=${selectedYear.value}`),
-      fetchAdminEntries(selectedYear.value),
-      request(`/api/admin/student-teams?year=${selectedYear.value}`),
-      request("/api/admin/students"),
-    ]);
-    sessions.value = await sessRes.json();
-    entries.value = entryData;
-    studentTeams.value = await teamRes.json();
-    students.value = await studRes.json();
-
-    await Promise.all(sessions.value.map(async (s) => {
-      try {
-        const res = await request(`/api/admin/sessions/${s.id}/status`);
-        s._status = (await res.json()).status;
-      } catch { s._status = []; }
-    }));
-  } catch (e) { notyf.error(e.message); }
-  finally { loading.value = false; }
+    const list = await fetchEntryYears();
+    if (!current()) return;
+    years.value = list;
+    const thisYear = currentCompetitionYear();
+    const year = list.includes(thisYear) ? thisYear : (list[0] ?? null);
+    if (year === selectedYear.value) await view.load(year);
+    else selectedYear.value = year;
+  } catch (e) {
+    if (!current()) return;
+    failure.value = e.message || "연도를 가져올 수 없습니다.";
+    loading.value = false;
+  }
 }
 
-watch(selectedYear, () => { loadData(); loadTypeColors(); });
+watch(selectedYear, year => {
+  selections.invalidate();
+  mappings.invalidate();
+  closeAllDropdowns();
+  purging.value = false;
+  view.load(year);
+}, { flush: "sync" });
 
 // 엔트리 리스트 (필터 + 검색 + 정렬)
 const entryList = computed(() => {
-  let list = Object.entries(entries.value)
-    .map(([num, e]) => ({ num: Number(num), ...e }));
+  let list = teamRows(entries.value);
 
   // 유형 필터
   if (vehicleTypes.value.length > 0) {
@@ -108,29 +102,12 @@ const entryList = computed(() => {
 
   // 검색
   if (searchQuery.value) {
-    const q = searchQuery.value.toLowerCase();
-    list = list.filter((e) =>
-      String(e.num).includes(q) ||
-      (e.univ || "").toLowerCase().includes(q) ||
-      (e.team || "").toLowerCase().includes(q),
-    );
+    list = list.filter(teamMatches(searchQuery.value));
   }
 
   // 정렬
   if (!sortKey.value) return list.sort((a, b) => a.num - b.num);
-  return [...list].sort((a, b) => {
-    let aVal, bVal;
-    if (sortKey.value === "num") { aVal = a.num; bVal = b.num; }
-    else if (sortKey.value === "team") {
-      aVal = `${a.univ || ""} ${a.team || ""}`.toLowerCase();
-      bVal = `${b.univ || ""} ${b.team || ""}`.toLowerCase();
-    } else if (sortKey.value === "type") {
-      aVal = (a.type || "").toLowerCase();
-      bVal = (b.type || "").toLowerCase();
-    } else { aVal = a.num; bVal = b.num; }
-    const dir = sortOrder.value === "asc" ? 1 : -1;
-    return aVal < bVal ? -dir : aVal > bVal ? dir : 0;
-  });
+  return list.sort((a, b) => compareTeamRows(a, b, sortKey.value, sortOrder.value));
 });
 
 // 팀별 매핑
@@ -187,42 +164,39 @@ function closeAllDropdowns() {
   dropdownOpen.value = {};
 }
 
-async function reloadStudentTeams() {
-  const res = await request(`/api/admin/student-teams?year=${selectedYear.value}`);
-  studentTeams.value = await res.json();
-}
-
 async function assignStudent(teamNum, email) {
   dropdownOpen.value[teamNum] = false;
-  const current = teamStudentMap.value[teamNum];
-  if (current === email) return;
+  const model = data.value;
+  const expected = teamStudentMap.value[teamNum] ?? null;
+  if (!model || !canEdit.value || expected === email) return;
+  const assignment = {
+    year: model.year, team_num: teamNum, team_id: model.entries[teamNum].id,
+    expected_email: expected, email,
+  };
   try {
-    if (current) await request(`/api/admin/student-teams/${encodeURIComponent(current)}/${selectedYear.value}`, { method: "DELETE" });
-    if (email) await request("/api/admin/student-teams", {
-      method: "POST",
-      body: JSON.stringify({ email, team_num: teamNum, year: selectedYear.value }),
+    await request("/api/admin/student-teams", {
+      method: "PUT", body: JSON.stringify(assignment),
     });
-    await reloadStudentTeams();
-  } catch (e) { notyf.error(e.message); }
-}
-
-async function clearStudent(teamNum) {
-  const current = teamStudentMap.value[teamNum];
-  if (!current) return;
+  } catch (e) {
+    if (model === data.value) notyf.error(e.message);
+  }
+  if (model !== data.value) return;
+  const current = mappings.begin();
   try {
-    await request(`/api/admin/student-teams/${encodeURIComponent(current)}/${selectedYear.value}`, { method: "DELETE" });
-    await reloadStudentTeams();
-  } catch (e) { notyf.error(e.message); }
+    const res = await request(`/api/admin/student-teams?year=${model.year}`);
+    const rows = await res.json();
+    if (current() && model === data.value) model.studentTeams = rows;
+  } catch (e) {
+    if (current() && model === data.value) failure.value = e.message || "담당자 목록을 다시 불러오세요.";
+  }
 }
 
 function isTargetTeam(session, teamNum) {
-  if (!session._status) return false;
-  return session._status.some((s) => s.team_num === teamNum);
+  return Object.hasOwn(session.teams, teamNum);
 }
 
 function getSubmissionForTeam(session, teamNum) {
-  if (!session._status) return null;
-  return session._status.find((s) => s.team_num === teamNum)?.submission || null;
+  return session.teams[teamNum];
 }
 
 function isSessionClosed(s) {
@@ -237,27 +211,26 @@ function submissionCellClass(session, sub) {
   return "cell-none";
 }
 
-async function loadTypeColors() {
-  if (!selectedYear.value) return;
-  try {
-    const vtList = await fetchVehicleTypes(selectedYear.value);
-    typeColorMap.value = Object.fromEntries(vtList.map(v => [v.name, v.color]));
-  } catch { /* 색상 로드 실패 시 기본값 사용 */ }
-}
-
 const purging = ref(false);
 
 async function purgeYearFiles() {
-  if (!selectedYear.value) return;
+  const model = data.value;
+  if (!model || purging.value) return;
   if (!confirm(`${selectedYear.value}년도의 모든 제출 파일을 삭제합니다. 제출 기록은 유지됩니다. 계속하시겠습니까?`)) return;
   purging.value = true;
   try {
-    const res = await request(`/api/admin/years/${selectedYear.value}/files`, { method: "DELETE" });
-    const data = await res.json();
-    notyf.success(`파일 데이터를 삭제했습니다. (세션 ${data.sessions}개, 파일 ${data.files}건)`);
-    await loadData();
-  } catch (e) { notyf.error(e.message); }
-  finally { purging.value = false; }
+    const res = await request(`/api/admin/years/${model.year}/files`, { method: "DELETE" });
+    const result = await res.json();
+    if (model !== data.value) return;
+    notyf.success(`파일 데이터를 삭제했습니다. (세션 ${result.sessions}개, 파일 ${result.files}건)`);
+    purging.value = false;
+    await view.load(model.year);
+  } catch (e) {
+    if (model === data.value) {
+      notyf.error(e.message);
+      purging.value = false;
+    }
+  }
 }
 
 function downloadYearArchive() {
@@ -265,12 +238,15 @@ function downloadYearArchive() {
   window.open(`${BASE_URL}/admin/years/${selectedYear.value}/archive`, "_blank");
 }
 
-onMounted(async () => {
-  await loadYears();
-  await loadTypeColors();
+onMounted(() => {
+  loadYears();
   document.addEventListener("click", closeAllDropdowns);
 });
 onUnmounted(() => {
+  view.invalidate();
+  mappings.invalidate();
+  selections.invalidate();
+  data.value = null;
   document.removeEventListener("click", closeAllDropdowns);
 });
 </script>
@@ -321,6 +297,10 @@ onUnmounted(() => {
       <div class="loading-spinner"></div>
     </div>
 
+    <div v-else-if="failure" role="alert" class="card card-body">
+      {{ failure }}
+      <button class="btn btn-ghost" @click="selectedYear ? view.load(selectedYear) : loadYears()">다시 시도</button>
+    </div>
     <template v-else>
       <div class="card team-table-card">
         <div class="card-header header-row">
@@ -349,16 +329,9 @@ onUnmounted(() => {
               <tbody>
                 <tr v-for="e in entryList" :key="e.num">
                   <td class="col-num">
-                    <div class="team-entry-summary">
-                      <div class="team-entry-summary-top">
-                        <span class="entry-num">{{ e.num }}</span>
-                        <span v-if="e.type" class="badge team-mobile-entry-type" :class="'badge-type-' + getTypeColor(e.type)">{{ e.type }}</span>
-                      </div>
-                      <span class="team-mobile-entry-univ">{{ e.univ }}</span>
-                      <span class="team-mobile-entry-name">{{ e.team }}</span>
-                    </div>
+                    <TeamSummary :number="e.num" :entry="e" :color="getTypeColor(e?.type)" />
                   </td>
-                  <td class="col-team"><span class="entry-name">{{ e.univ }} {{ e.team }}</span></td>
+                  <td class="col-team"><span class="entry-name">{{ teamLabel(e) }}</span></td>
                   <td class="col-type">
                     <span v-if="e.type" class="badge" :class="'badge-type-' + getTypeColor(e.type)">{{ e.type }}</span>
                   </td>
@@ -367,7 +340,7 @@ onUnmounted(() => {
                       <div class="select-display" @click.stop="openDropdown(e.num, $event)">
                         <span v-if="teamStudentMap[e.num]" class="selected-email">{{ studentDisplayName(teamStudentMap[e.num]) }}</span>
                         <span v-else class="select-placeholder">-</span>
-                        <button v-if="teamStudentMap[e.num]" class="clear-btn" @click.stop="clearStudent(e.num)" title="해제">&times;</button>
+                        <button v-if="teamStudentMap[e.num]" class="clear-btn" @click.stop="assignStudent(e.num, null)" title="해제">&times;</button>
                       </div>
                       <div v-if="dropdownOpen[e.num]" class="select-dropdown" :style="dropdownStyle" @click.stop>
                         <input
@@ -446,16 +419,6 @@ onUnmounted(() => {
   gap: 1rem;
 }
 
-.readonly-banner {
-  background: rgba(245, 158, 11, 0.15);
-  color: var(--accent-warning);
-  padding: 0.75rem 1rem;
-  border-radius: 8px;
-  font-weight: 600;
-  font-size: 0.875rem;
-  text-align: center;
-}
-
 /* 필터 바 (성적표 동일) */
 .top-row {
   display: flex;
@@ -475,34 +438,6 @@ onUnmounted(() => {
   align-content: center;
   flex-wrap: wrap;
   flex: 1;
-}
-
-.filter-group {
-  display: flex;
-  flex-direction: column;
-  gap: 0.375rem;
-}
-
-.filter-label {
-  font-size: 0.75rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-tertiary);
-}
-
-.filter-input {
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  font-size: 0.875rem;
-  background: var(--bg-input);
-  color: var(--text-primary);
-}
-
-.filter-input:focus {
-  outline: none;
-  border-color: var(--accent-primary);
 }
 
 .type-filter-gap {

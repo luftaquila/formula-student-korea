@@ -1,7 +1,9 @@
+import { createWriteYears } from "../../lib/year-guard.mjs";
 import { createDocumentEntries } from "./server/services/entries.mjs";
 import { createNotificationSchedule } from "./server/services/notification-schedule.mjs";
 import { createDocumentNotifications } from "./server/services/notifications.mjs";
 import { createDocumentPreflight } from "./server/services/preflight.mjs";
+import { createDocumentArchives } from "./server/services/archives.mjs";
 import { createDownloadService } from "./server/services/downloads.mjs";
 import { createUploadStorage } from "./server/services/uploads.mjs";
 import { createDocumentDates } from "./server/services/dates.mjs";
@@ -53,11 +55,10 @@ export function createDocumentsApp(options = {}) {
     UPLOADS_DIR,
     readTMP_DIR,
     safeExt,
-    sanitize,
     rmDir,
     logCleanupFailures,
     submissionUploadDir,
-    submissionFilePath,
+    checkedSubmissionFile,
     cleanupManagedUploads,
   } = createUploadStorage({ options, logger, db });
 
@@ -83,9 +84,10 @@ export function createDocumentsApp(options = {}) {
   const {
     inlineDisposition,
     createTextCharsetDetector,
-    setFileResponseHeaders,
-    isInitialDownload,
-  } = createDownloadService({ db, logger });
+    sendSubmissionFile,
+  } = createDownloadService({ db, logger, checkedSubmissionFile });
+
+  const write = createWriteYears({ db, logger, check: options.assertWriteYear });
 
   registerEntriesRoutes({ app, db, fetchEntries });
 
@@ -93,6 +95,7 @@ export function createDocumentsApp(options = {}) {
 
   registerSubmissionsRoutes({
     app,
+    write,
     auditedLookup,
     db,
     logger,
@@ -107,19 +110,12 @@ export function createDocumentsApp(options = {}) {
     submissionUploadDir,
   });
 
-  registerDownloadsRoutes({
-    app,
-    db,
-    logger,
-    submissionFilePath,
-    isInitialDownload,
-    setFileResponseHeaders,
-    sanitize,
-    createArchive,
-  });
+  const archives = createDocumentArchives({ db, logger, checkedSubmissionFile, createArchive, fetchEntries });
+  registerDownloadsRoutes({ app, db, logger, sendSubmissionFile, archives });
 
   registerAdminSessionsRoutes({
     app,
+    write,
     db,
     normalizeTimestamp,
     dbRun,
@@ -132,22 +128,15 @@ export function createDocumentsApp(options = {}) {
     UPLOADS_DIR,
   });
 
-  registerAdminDownloadsRoutes({
-    app,
-    db,
-    fetchEntries,
-    sanitize,
-    submissionFilePath,
-    createArchive,
-    logger,
-    isInitialDownload,
-    setFileResponseHeaders,
-  });
+  registerAdminDownloadsRoutes({ app, db, sendSubmissionFile, archives });
 
-  registerStudentsRoutes({ app, logger, db, dbRun, launchOpenSessionNotification });
+  registerStudentsRoutes({
+    app, write, logger, db, dbRun, teamStore: options.teamStore, launchOpenSessionNotification,
+  });
 
   registerYearsRoutes({
     app,
+    write,
     site,
     dbRun,
     db,
@@ -155,10 +144,7 @@ export function createDocumentsApp(options = {}) {
     UPLOADS_DIR,
     rmDir,
     logCleanupFailures,
-    fetchEntries,
-    submissionFilePath,
-    sanitize,
-    createArchive,
+    archives,
   });
 
   if (!options.skipSpaFallback) addSpaFallback(app);

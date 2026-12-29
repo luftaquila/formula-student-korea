@@ -16,7 +16,6 @@ import { createInspectionApp } from "./modules/inspection/index.mjs";
 import { createTrafficApp } from "./modules/traffic/index.mjs";
 import { createScoreApp } from "./modules/score/index.mjs";
 import { createDocumentsApp } from "./modules/documents/index.mjs";
-import { createModuleYearGuard } from "./lib/year-guard.mjs";
 import { installCanonicalTeamReferences } from "./lib/team-references.mjs";
 import { ensureCompetitionTeamSchema } from "./lib/team-store.mjs";
 import { createTeamsModule } from "./modules/teams/index.mjs";
@@ -111,7 +110,6 @@ export function createCompetitionApp(options = {}) {
     subscribers,
     assertWriteYear: assertCompetitionTeamWriteYear,
   });
-  const guarded = (module) => createModuleYearGuard({ module, db });
   const queue = createQueueApp({
     ...common,
     staticRoot: staticRoots.queue,
@@ -175,7 +173,7 @@ export function createCompetitionApp(options = {}) {
     staticRoot: staticRoots.documents,
     uploadsDir: uploadRoot,
     teamStore: teams.store,
-    mutationGuard: guarded("documents"),
+    assertWriteYear: assertCompetitionPreparationYear,
     enableNotificationScheduler: enabled.documents ? options.enableNotificationScheduler : false,
     sendNotificationEmail: options.sendNotificationEmail,
     beforeSubmissionMetadataCommit: options.beforeSubmissionMetadataCommit,
