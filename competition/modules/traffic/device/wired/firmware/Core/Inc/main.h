@@ -75,29 +75,6 @@ void Error_Handler(void);
 #define false (0)
 
 /*******************************************************************************
- * USB CDC command from the host system
- ******************************************************************************/
-typedef enum {
-  CMD_HELLO, // greetings
-  CMD_GREEN, // green on, red off
-  CMD_RED,   // green off, red on
-  CMD_OFF,   // both off
-  CMD_RESET, // reset controller
-} usb_cmd_type_t;
-
-#define USB_Command(CMD) \
-  (strncmp((const char *)UserRxBufferFS, usb_cmd[CMD], 2) == 0)
-
-#define USB_Transmit(buf)                                                      \
-  {                                                                            \
-    volatile uint8_t usb_ret;                                                  \
-    do {                                                                       \
-      usb_ret = CDC_Transmit_FS((uint8_t *)buf, strlen((const char *)buf));    \
-    } while (usb_ret == USBD_BUSY);                                            \
-  }
-
-
-/*******************************************************************************
  * traffic light control
  ******************************************************************************/
 #define RED(POWER) \

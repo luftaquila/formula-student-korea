@@ -114,6 +114,7 @@
  * is an accuracy gate, unlike EVENT_FRESH_MS (transport/replay age). Seven
  * seconds covers the 5 s STATUS cadence without a healthy-link dead band and,
  * at the design's worst-case 80 ppm relative drift, contributes <=0.56 ms. */
+#define TICKS_PER_MS 16000u /* TIMER1 is 16 MHz */
 #define SYNC_TTL_MS 7000u
 
 /* Reliable event handoff is finite-buffered and fail-closed. The sensor keeps a

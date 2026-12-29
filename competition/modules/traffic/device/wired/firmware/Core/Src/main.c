@@ -24,6 +24,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "usbd_cdc_if.h"
+#include "controller_io.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -44,21 +45,6 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-/* USB buffer and flag */
-volatile uint32_t usb_rcv_flag = false;
-extern uint8_t UserRxBufferFS[];
-extern uint8_t UserTxBufferFS[];
-
-volatile uint32_t sensor_flag = false;
-uint32_t sensor_tick[2];
-
-const char usb_cmd[][3] = {
-  "$H", // HELLO
-  "$G", // GREEN
-  "$R", // RED
-  "$X", // OFF
-  "$R", // RESET
-};
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -69,25 +55,20 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
-  uint32_t tick = HAL_GetTick();
+void HAL_GPIO_EXTI_Callback(uint16_t pin) {
+  if (pin == SENS1_Pin) controller_capture(1, HAL_GetTick());
+  if (pin == SENS2_Pin) controller_capture(2, HAL_GetTick());
+}
 
-  switch (GPIO_Pin) {
-    case SENS1_Pin:
-      if (tick - sensor_tick[0] > 200) {
-        sensor_flag |= 1 << 0;
-        sensor_tick[0] = tick;
-      }
-      break;
-    case SENS2_Pin:
-      if (tick - sensor_tick[1] > 200) {
-        sensor_flag |= 1 << 1;
-        sensor_tick[1] = HAL_GetTick();
-      }
-      break;
-    default:
-      break;
-  }
+void controller_light(int green, int red) {
+  GREEN(green);
+  RED(red);
+}
+
+controller_tx_t controller_send(const char *line, uint16_t length) {
+  uint8_t result = CDC_Transmit_FS((uint8_t *)line, length);
+  if (result == USBD_BUSY) return TX_BUSY;
+  return result == USBD_OK ? TX_ACCEPTED : TX_UNAVAILABLE;
 }
 /* USER CODE END 0 */
 
@@ -137,45 +118,7 @@ int main(void)
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (true) {
-    if (sensor_flag) {
-      if (sensor_flag & (1 << 0)) {
-        sprintf((char *)UserTxBufferFS, "$S 1 %lu!\n", sensor_tick[0]);
-        USB_Transmit(UserTxBufferFS);
-        sensor_flag &= ~(1 << 0);
-      }
-
-      if (sensor_flag & (1 << 1)) {
-        sprintf((char *)UserTxBufferFS, "$S 2 %lu!\n", sensor_tick[1]);
-        USB_Transmit(UserTxBufferFS);
-        sensor_flag &= ~(1 << 1);
-      }
-    }
-
-    if (usb_rcv_flag) {
-      if (USB_Command(CMD_GREEN)) {
-        GREEN(true);
-        RED(false);
-        sprintf((char *)UserTxBufferFS, "$OK G %lu!\n", HAL_GetTick());
-        USB_Transmit(UserTxBufferFS);
-      } else if (USB_Command(CMD_RED)) {
-        GREEN(false);
-        RED(true);
-        USB_Transmit("$OK R!\n");
-      } else if (USB_Command(CMD_OFF)) {
-        GREEN(false);
-        RED(false);
-        USB_Transmit("$OK X!\n");
-      } else if (USB_Command(CMD_RESET)) {
-        HAL_NVIC_SystemReset();
-      } else if (USB_Command(CMD_HELLO)) {
-        USB_Transmit("$HI!\n");
-      } else {
-        USB_Transmit("$E!\n");
-      }
-
-      usb_rcv_flag = false;
-      HAL_GPIO_WritePin(LED_GPIO_Port, LED_Pin, GPIO_PIN_SET);
-    }
+    controller_poll(HAL_GetTick());
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */

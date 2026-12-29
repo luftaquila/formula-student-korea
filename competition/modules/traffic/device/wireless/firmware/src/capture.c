@@ -70,8 +70,8 @@ void capture_init(void)
         ((uint32_t)DIO1_PRT                       << GPIOTE_CONFIG_PORT_Pos)     |
         ((uint32_t)GPIOTE_CONFIG_POLARITY_LoToHi  << GPIOTE_CONFIG_POLARITY_Pos);
     NRF_GPIOTE->EVENTS_IN[CAP_GPIOTE_DIO1] = 0;
-    NRF_PPI->CH[CAP_PPI_DIO1].EEP = (uint32_t)&NRF_GPIOTE->EVENTS_IN[CAP_GPIOTE_DIO1];
-    NRF_PPI->CH[CAP_PPI_DIO1].TEP = (uint32_t)&NRF_TIMER1->TASKS_CAPTURE[CAP_CC_DIO1];
+    NRF_PPI->CH[CAP_PPI_DIO1].EEP = (uintptr_t)&NRF_GPIOTE->EVENTS_IN[CAP_GPIOTE_DIO1];
+    NRF_PPI->CH[CAP_PPI_DIO1].TEP = (uintptr_t)&NRF_TIMER1->TASKS_CAPTURE[CAP_CC_DIO1];
 
     /* SENSOR (event) — falling edge (NPN open-collector); needs the pull-up. */
     gpio_cfg_input_pullup(PIN_SENSOR_IN);
@@ -81,8 +81,8 @@ void capture_init(void)
         ((uint32_t)SENS_PRT                       << GPIOTE_CONFIG_PORT_Pos)     |
         ((uint32_t)GPIOTE_CONFIG_POLARITY_HiToLo  << GPIOTE_CONFIG_POLARITY_Pos);
     NRF_GPIOTE->EVENTS_IN[CAP_GPIOTE_SENS] = 0;
-    NRF_PPI->CH[CAP_PPI_SENS].EEP = (uint32_t)&NRF_GPIOTE->EVENTS_IN[CAP_GPIOTE_SENS];
-    NRF_PPI->CH[CAP_PPI_SENS].TEP = (uint32_t)&NRF_TIMER1->TASKS_CAPTURE[CAP_CC_SENS];
+    NRF_PPI->CH[CAP_PPI_SENS].EEP = (uintptr_t)&NRF_GPIOTE->EVENTS_IN[CAP_GPIOTE_SENS];
+    NRF_PPI->CH[CAP_PPI_SENS].TEP = (uintptr_t)&NRF_TIMER1->TASKS_CAPTURE[CAP_CC_SENS];
 
     NRF_PPI->CHENSET = (1UL << CAP_PPI_DIO1) | (1UL << CAP_PPI_SENS);
 
@@ -172,8 +172,8 @@ uint16_t capture_sensor_overflow(void)
 
 void capture_usb_sof_enable(void)
 {
-    NRF_PPI->CH[CAP_PPI_USB_SOF].EEP = (uint32_t)&NRF_USBD->EVENTS_SOF;
-    NRF_PPI->CH[CAP_PPI_USB_SOF].TEP = (uint32_t)&NRF_TIMER1->TASKS_CAPTURE[CAP_CC_USB_SOF];
+    NRF_PPI->CH[CAP_PPI_USB_SOF].EEP = (uintptr_t)&NRF_USBD->EVENTS_SOF;
+    NRF_PPI->CH[CAP_PPI_USB_SOF].TEP = (uintptr_t)&NRF_TIMER1->TASKS_CAPTURE[CAP_CC_USB_SOF];
     NRF_PPI->CHENSET = (1UL << CAP_PPI_USB_SOF);
 }
 

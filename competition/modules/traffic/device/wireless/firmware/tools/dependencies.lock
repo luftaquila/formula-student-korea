@@ -1,0 +1,5 @@
+nrfx v4.3.0 0883a272c34004697dd56dfa44f6e2d0f8705689 NordicSemiconductor/nrfx
+CMSIS_5 5.9.0 2b7495b8535bdcb306dac29b9ded4cfb679d7e5c ARM-software/CMSIS_5
+RadioLib 7.7.1 034126ef3b5305394d1e4e14a5049482ec10c1c4 jgromes/RadioLib
+tinyusb 0.20.0 3af1bec1a9161ee8dec29487831f7ac7ade9e189 hathach/tinyusb
+monocypher 4.0.2 0d85f98c9d9b0227e42cf795cb527dff372b40a4 LoupVaillant/Monocypher

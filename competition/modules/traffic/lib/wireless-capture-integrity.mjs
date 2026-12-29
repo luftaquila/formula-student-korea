@@ -1,11 +1,12 @@
 // Radio v9 uses the existing reliable EVENT delivery for capture-loss ranges
 // and checkpoints. A checkpoint covers only captures already handed off ahead
 // of it. Latest-value diagnostics cannot establish this completeness contract.
-export const CAPTURE_HEALTH = 15;
-export const CAPTURE_LOSS = 16;
-export const CAPTURE_CHECKPOINT = 32;
-export const CAPTURE_TIME_UNKNOWN = 64;
-export const WIRELESS_PROTOCOL_VERSION = 9;
+import {
+  CAPTURE_LOSS, CAPTURE_CHECKPOINT, CAPTURE_TIME_UNKNOWN, healthyCapture, healthyCheckpoint,
+} from "./wireless-protocol.mjs";
+export {
+  CAPTURE_LOSS, CAPTURE_HEALTH, CAPTURE_CHECKPOINT, CAPTURE_TIME_UNKNOWN, WIRELESS_PROTOCOL_VERSION,
+} from "./wireless-protocol.mjs";
 const distance = (seq, baseline) => (seq - baseline) >>> 0;
 const tick = row => BigInt(row.master_tick);
 
@@ -46,7 +47,7 @@ export function verifyCaptures(run, rows) {
       const seq = distance(row.capture_seq, source.seq);
       const at = tick(row);
       if (row.flags & CAPTURE_CHECKPOINT) {
-        if (seq === next - 1 && (row.flags & CAPTURE_HEALTH) === CAPTURE_HEALTH && row.sync_age_ms <= 7000) {
+        if (seq === next - 1 && healthyCheckpoint(row)) {
           if (at > confirmed) confirmed = at;
           if (pendingFault != null) fail(node, pendingFault, `${node} 센서 캡처가 유실되었거나 캡처 시각을 검증할 수 없습니다.`);
         }
@@ -60,14 +61,14 @@ export function verifyCaptures(run, rows) {
       if (!loss) seen.add(seq);
       const covered = loss && new Set(delivered.filter(item => {
         const position = distance(item.capture_seq, source.seq);
-        return position >= seq && position <= last && item.flags === CAPTURE_HEALTH && item.sync_age_ms <= 7000;
+        return position >= seq && position <= last && healthyCapture(item);
       }).map(item => item.capture_seq)).size === last - seq + 1;
       if (loss && covered) continue;
       const backwards = !loss && previousTick != null && at <= previousTick;
       // A reversed timestamp cannot classify its own fault as pre-START.
       const reversalAffectsRun = backwards && previousTick >= boundary;
       if (!loss) previousTick = at;
-      if (loss || (row.flags & CAPTURE_HEALTH) !== CAPTURE_HEALTH || row.sync_age_ms > 7000 || backwards) {
+      if (loss || !healthyCapture(row) || backwards) {
         const unknown = !!(row.flags & CAPTURE_TIME_UNKNOWN);
         if (unknown || reversalAffectsRun || BigInt(row.end_tick) >= boundary) {
           const from = unknown ? (confirmed > boundary ? confirmed : boundary) : at < boundary ? boundary : at;

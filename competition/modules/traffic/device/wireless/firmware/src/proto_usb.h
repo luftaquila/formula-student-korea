@@ -12,7 +12,7 @@
  *       <lat_ms> <temp_c10> <batt_mv> <sec_drop> <provisioned> <sync_valid>
  *       <skew_valid> <XTAL|RC> <sync_age_ms> <capture_overflow> <event_drop>
  *       <queue_depth> <queue_busy> <usb_ref_valid> <usb_ref_ppm> <sensor_boot_id> <master_boot_id>
- *       (<node> is the sensor's 16-hex chip id; the master's own self-report D line
+ *       (<node> is the sensor's 8-hex chip id; the master's own self-report D line
  *        uses the literal "0" so the PC can tell the master apart from sensors)
  *       (node 0 = master self-report: temp + charge-rail batt_mv; LoRa fields 0;
  *        sec_drop = security drops — for node 0 the master's AEAD-verify failures
@@ -47,16 +47,28 @@ void pu_emit_heartbeat(uint64_t now_tick, uint32_t uptime_ms, uint8_t beacon_seq
 int pu_emit_event(uint32_t node_id, const event_pl_t *event, uint32_t sensor_boot_id, float rssi, float snr);
 /* is_master=1 emits the literal "0" node token (master self-report); otherwise the
  * sensor's 32-bit id as 8 hex chars. */
-void pu_emit_diag(uint32_t node_id, int is_master,
-                  int state, int64_t offset_tick, int32_t skew_ppm,
-                  uint16_t rx_miss, uint16_t beacon_gap, uint32_t last_seen_ms,
-                  float rssi, float snr, uint32_t lat_ms,
-                  int16_t temp_c10, uint16_t batt_mv,
-                  uint32_t sec_drop, int provisioned,
-                  int sync_valid, int skew_valid, int clock_xtal, uint16_t sync_age_ms,
-                  uint16_t capture_overflow, uint16_t event_drop,
-                  uint16_t queue_depth, uint16_t queue_overflow,
-                  int usb_ref_valid, int32_t usb_ref_ppm, uint32_t sensor_boot_id, uint32_t master_boot_id);
+typedef struct {
+    uint32_t node_id;
+    int is_master;
+    int state;
+    int64_t offset_tick;
+    int32_t skew_ppm;
+    uint16_t rx_miss, beacon_gap;
+    uint32_t last_seen_ms;
+    float rssi, snr;
+    uint32_t lat_ms;
+    int16_t temp_c10;
+    uint16_t batt_mv;
+    uint32_t sec_drop;
+    int provisioned, sync_valid, skew_valid, clock_xtal;
+    uint16_t sync_age_ms, capture_overflow, event_drop;
+    uint16_t queue_depth, queue_overflow;
+    int usb_ref_valid;
+    int32_t usb_ref_ppm;
+    uint32_t sensor_boot_id, master_boot_id;
+} pu_diag_t;
+
+void pu_emit_diag(const pu_diag_t *diag);
 void pu_emit_clock(const char *token, uint64_t tick, uint32_t master_boot_id);
 void pu_emit_ack(const char *cmd);
 void pu_emit_err(const char *reason);

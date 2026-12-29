@@ -91,6 +91,14 @@ add_executable(${ELF}
     "${MDK_DIR}/gcc_startup_nrf52840.S"
     "${MDK_DIR}/system_nrf52840.c"
     src/main.c
+    src/role_usb.c
+    src/master_role.c
+    src/master_nodes.c
+    src/master_queue.c
+    src/master_clock.c
+    src/sensor_role.c
+    src/sensor_clock.c
+    src/sensor_queue.c
     src/board.c
     src/sensor.c
     src/meas.c

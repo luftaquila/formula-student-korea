@@ -34,13 +34,13 @@ static void lb_u64(lb_t *b, uint64_t v)
 
 static void lb_i64(lb_t *b, int64_t v)
 {
-    if (v < 0) { lb_ch(b, '-'); lb_u64(b, (uint64_t)(-v)); }
+    if (v < 0) { lb_ch(b, '-'); lb_u64(b, 0u - (uint64_t)v); }
     else { lb_u64(b, (uint64_t)v); }
 }
 
 static void lb_i32(lb_t *b, int32_t v)
 {
-    if (v < 0) { lb_ch(b, '-'); lb_u32(b, (uint32_t)(-v)); }
+    if (v < 0) { lb_ch(b, '-'); lb_u32(b, 0u - (uint32_t)v); }
     else { lb_u32(b, (uint32_t)v); }
 }
 
@@ -86,7 +86,7 @@ void pu_emit_identity(uint32_t devid_hi, uint32_t devid_lo)
     lb_ch(&b, ' '); lb_f2(&b, LORA_FREQ_MHZ);
     lb_ch(&b, ' '); lb_u32(&b, (uint32_t)LORA_SF);
     lb_ch(&b, ' '); lb_f2(&b, LORA_BW_KHZ);
-    lb_str(&b, " 16000");
+    lb_ch(&b, ' '); lb_u32(&b, TICKS_PER_MS);
     lb_finish(&b);
     usb_write(line);
 }
@@ -124,47 +124,38 @@ int pu_emit_event(uint32_t node_id, const event_pl_t *event, uint32_t sensor_boo
     return usb_write(line);
 }
 
-void pu_emit_diag(uint32_t node_id, int is_master,
-                  int state, int64_t offset_tick, int32_t skew_ppm,
-                  uint16_t rx_miss, uint16_t beacon_gap, uint32_t last_seen_ms,
-                  float rssi, float snr, uint32_t lat_ms,
-                  int16_t temp_c10, uint16_t batt_mv,
-                  uint32_t sec_drop, int provisioned,
-                  int sync_valid, int skew_valid, int clock_xtal, uint16_t sync_age_ms,
-                  uint16_t capture_overflow, uint16_t event_drop,
-                  uint16_t queue_depth, uint16_t queue_overflow,
-                  int usb_ref_valid, int32_t usb_ref_ppm, uint32_t sensor_boot_id, uint32_t master_boot_id)
+void pu_emit_diag(const pu_diag_t *diag)
 {
-    const char *st = state == PU_STATE_OK ? "OK" : (state == PU_STATE_STALE ? "STALE" : "LOST");
+    const char *st = diag->state == PU_STATE_OK ? "OK" : (diag->state == PU_STATE_STALE ? "STALE" : "LOST");
     char line[240];
     lb_t b; lb_init(&b, line, sizeof(line));
     lb_str(&b, "D ");
-    lb_node(&b, node_id, is_master);
+    lb_node(&b, diag->node_id, diag->is_master);
     lb_ch(&b, ' '); lb_str(&b, st);
-    lb_ch(&b, ' '); lb_i64(&b, offset_tick);
-    lb_ch(&b, ' '); lb_i32(&b, skew_ppm);
-    lb_ch(&b, ' '); lb_u32(&b, rx_miss);
-    lb_ch(&b, ' '); lb_u32(&b, beacon_gap);
-    lb_ch(&b, ' '); lb_u32(&b, last_seen_ms);
-    lb_ch(&b, ' '); lb_f2(&b, rssi);
-    lb_ch(&b, ' '); lb_f2(&b, snr);
-    lb_ch(&b, ' '); lb_u32(&b, lat_ms);
-    lb_ch(&b, ' '); lb_i32(&b, temp_c10);
-    lb_ch(&b, ' '); lb_u32(&b, batt_mv);
-    lb_ch(&b, ' '); lb_u32(&b, sec_drop);          /* security drops (node 0 = master AEAD fails) */
-    lb_ch(&b, ' '); lb_u32(&b, (uint32_t)(provisioned ? 1u : 0u));
-    lb_ch(&b, ' '); lb_u32(&b, (uint32_t)(sync_valid ? 1u : 0u));
-    lb_ch(&b, ' '); lb_u32(&b, (uint32_t)(skew_valid ? 1u : 0u));
-    lb_ch(&b, ' '); lb_str(&b, clock_xtal ? "XTAL" : "RC");
-    lb_ch(&b, ' '); lb_u32(&b, sync_age_ms);
-    lb_ch(&b, ' '); lb_u32(&b, capture_overflow);
-    lb_ch(&b, ' '); lb_u32(&b, event_drop);
-    lb_ch(&b, ' '); lb_u32(&b, queue_depth);
-    lb_ch(&b, ' '); lb_u32(&b, queue_overflow);
-    lb_ch(&b, ' '); lb_u32(&b, (uint32_t)(usb_ref_valid ? 1u : 0u));
-    lb_ch(&b, ' '); lb_i32(&b, usb_ref_ppm);
-    lb_ch(&b, ' '); lb_u32(&b, sensor_boot_id);
-    lb_ch(&b, ' '); lb_u32(&b, master_boot_id);
+    lb_ch(&b, ' '); lb_i64(&b, diag->offset_tick);
+    lb_ch(&b, ' '); lb_i32(&b, diag->skew_ppm);
+    lb_ch(&b, ' '); lb_u32(&b, diag->rx_miss);
+    lb_ch(&b, ' '); lb_u32(&b, diag->beacon_gap);
+    lb_ch(&b, ' '); lb_u32(&b, diag->last_seen_ms);
+    lb_ch(&b, ' '); lb_f2(&b, diag->rssi);
+    lb_ch(&b, ' '); lb_f2(&b, diag->snr);
+    lb_ch(&b, ' '); lb_u32(&b, diag->lat_ms);
+    lb_ch(&b, ' '); lb_i32(&b, diag->temp_c10);
+    lb_ch(&b, ' '); lb_u32(&b, diag->batt_mv);
+    lb_ch(&b, ' '); lb_u32(&b, diag->sec_drop);          /* security drops (node 0 = master AEAD fails) */
+    lb_ch(&b, ' '); lb_u32(&b, (uint32_t)(diag->provisioned ? 1u : 0u));
+    lb_ch(&b, ' '); lb_u32(&b, (uint32_t)(diag->sync_valid ? 1u : 0u));
+    lb_ch(&b, ' '); lb_u32(&b, (uint32_t)(diag->skew_valid ? 1u : 0u));
+    lb_ch(&b, ' '); lb_str(&b, diag->clock_xtal ? "XTAL" : "RC");
+    lb_ch(&b, ' '); lb_u32(&b, diag->sync_age_ms);
+    lb_ch(&b, ' '); lb_u32(&b, diag->capture_overflow);
+    lb_ch(&b, ' '); lb_u32(&b, diag->event_drop);
+    lb_ch(&b, ' '); lb_u32(&b, diag->queue_depth);
+    lb_ch(&b, ' '); lb_u32(&b, diag->queue_overflow);
+    lb_ch(&b, ' '); lb_u32(&b, (uint32_t)(diag->usb_ref_valid ? 1u : 0u));
+    lb_ch(&b, ' '); lb_i32(&b, diag->usb_ref_ppm);
+    lb_ch(&b, ' '); lb_u32(&b, diag->sensor_boot_id);
+    lb_ch(&b, ' '); lb_u32(&b, diag->master_boot_id);
     lb_finish(&b);
     usb_write(line);
 }

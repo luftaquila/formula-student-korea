@@ -36,6 +36,7 @@ BUILD_DIR = build
 ######################################
 # C sources
 C_SOURCES =  \
+controller/controller_io.c \
 Core/Src/main.c \
 Core/Src/gpio.c \
 Core/Src/stm32f0xx_it.c \
@@ -128,6 +129,7 @@ AS_INCLUDES =
 
 # C includes
 C_INCLUDES =  \
+-Icontroller \
 -ICore/Inc \
 -IUSB_DEVICE/App \
 -IUSB_DEVICE/Target \

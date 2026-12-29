@@ -60,22 +60,13 @@ extern "C" int radio_lbt_clear(void)
 
 extern "C" int radio_receive(uint8_t *buf, int maxlen)
 {
-    /* DIO1 is mapped to RxDone (+ error/timeout) by startReceive(); we poll it
-     * since attachInterrupt is a stub in this stage. */
-    if (gpio_read(PIN_LORA_DIO1) == 0) {
-        return 0;
-    }
-    size_t len = radio.getPacketLength();
-    if (len > (size_t)maxlen) {
-        len = (size_t)maxlen;
-    }
-    int16_t state = radio.readData(buf, len);
-    radio.startReceive(); /* re-arm */
-    return (state == RADIOLIB_ERR_NONE) ? (int)len : -1;
+    return radio_receive_q(buf, maxlen, nullptr, nullptr);
 }
 
 extern "C" int radio_receive_q(uint8_t *buf, int maxlen, float *rssi, float *snr)
 {
+    /* DIO1 is mapped to RxDone (+ error/timeout) by startReceive(); we poll it
+     * since attachInterrupt is a stub in this stage. */
     if (gpio_read(PIN_LORA_DIO1) == 0) {
         return 0;
     }
