@@ -1,4 +1,6 @@
 <script setup>
+import { teamRows, teamMatches } from "@shared/browser/team-table.js";
+import { categoryAppliesTo } from "@shared/common/inspection-category.js";
 import { ref, onMounted, onBeforeUnmount, computed, watch, nextTick } from "vue";
 import { useRouter } from "vue-router";
 import { fetchEntries, fetchEntryYears, fetchSheetSummary, fetchVehicleTypes } from "../api";
@@ -66,12 +68,11 @@ const availableTypes = computed(() => {
 });
 
 const filteredEntries = computed(() => {
-  const list = Object.entries(entries.value).map(([num, e]) => ({ num: Number(num), ...e }));
+  const list = teamRows(entries.value);
   const typeFiltered = list.filter(entry => !entry.type || typeFilters.value[entry.type] !== false);
   if (!searchQuery.value) return typeFiltered.sort((a, b) => a.num - b.num);
-  const q = searchQuery.value.toLowerCase();
   return typeFiltered
-    .filter(e => String(e.num).includes(q) || (e.univ || "").toLowerCase().includes(q) || (e.team || "").toLowerCase().includes(q))
+    .filter(teamMatches(searchQuery.value))
     .sort((a, b) => a.num - b.num);
 });
 const categoryPassRates = computed(() => Object.fromEntries(
@@ -79,7 +80,7 @@ const categoryPassRates = computed(() => Object.fromEntries(
     let passed = 0;
     let total = 0;
     for (const entry of filteredEntries.value) {
-      if (!appliesToTeam(category, entry.type)) continue;
+      if (!categoryAppliesTo(category, entry.type)) continue;
       total += 1;
       if (getResult(entry.num, category.id) === "PASS") passed += 1;
     }
@@ -236,27 +237,9 @@ function getInspectors(num, catId) {
 
 // 카테고리 열은 여러 유형이 섞인 목록에서 공유되므로 열 자체는 남기고,
 // 해당 유형에 표시하지 않는 카테고리는 그 팀의 칸만 완전히 비운다.
-function appliesToTeam(cat, type) {
-  if (!type) return true;
-  return !(cat.excluded_types || []).includes(type);
-}
-
 // SSE로 카테고리 결과 실시간 반영
 watch(lastUpdate, (update) => {
   if (!update || update.year !== selectedYear.value) return;
-  if (update.deleted) {
-    delete summary.value.teams[update.team_num];
-    scheduleLifecycleRefresh();
-    return;
-  }
-  if (update.renumbered) {
-    if (summary.value.teams[update.prevNum]) {
-      summary.value.teams[update.team_num] = summary.value.teams[update.prevNum];
-      delete summary.value.teams[update.prevNum];
-    }
-    scheduleLifecycleRefresh();
-    return;
-  }
   const { team_num, category_id, result } = update;
   if (!summary.value.teams[team_num]) {
     summary.value.teams[team_num] = { inspectors: {}, results: {} };
@@ -267,19 +250,6 @@ watch(lastUpdate, (update) => {
 // 응답·메모 편집으로 자동 갱신된 검차관 목록을 실시간 반영
 watch(lastInspectorUpdate, (update) => {
   if (!update || update.year !== selectedYear.value) return;
-  if (update.deleted) {
-    delete summary.value.teams[update.team_num];
-    scheduleLifecycleRefresh();
-    return;
-  }
-  if (update.renumbered) {
-    if (summary.value.teams[update.prevNum]) {
-      summary.value.teams[update.team_num] = summary.value.teams[update.prevNum];
-      delete summary.value.teams[update.prevNum];
-    }
-    scheduleLifecycleRefresh();
-    return;
-  }
   const { team_num, category_id, inspectors } = update;
   if (!summary.value.teams[team_num]) {
     summary.value.teams[team_num] = { inspectors: {}, results: {} };
@@ -412,15 +382,15 @@ watch(lastEntriesUpdate, (update) => {
                 <template v-for="cat in visibleCategories" :key="'r'+cat.id+'-'+entry.num">
                   <td
                     class="col-result"
-                    :class="{ 'category-cell-link': appliesToTeam(cat, entry.type) }"
+                    :class="{ 'category-cell-link': categoryAppliesTo(cat, entry.type) }"
                     :data-category-id="cat.id"
-                    :role="appliesToTeam(cat, entry.type) ? 'link' : undefined"
-                    :tabindex="appliesToTeam(cat, entry.type) ? 0 : undefined"
-                    @click.stop="appliesToTeam(cat, entry.type) && goToCategory(entry.num, cat.id)"
-                    @keydown.enter.prevent.stop="appliesToTeam(cat, entry.type) && goToCategory(entry.num, cat.id)"
-                    @keydown.space.prevent.stop="appliesToTeam(cat, entry.type) && goToCategory(entry.num, cat.id)"
+                    :role="categoryAppliesTo(cat, entry.type) ? 'link' : undefined"
+                    :tabindex="categoryAppliesTo(cat, entry.type) ? 0 : undefined"
+                    @click.stop="categoryAppliesTo(cat, entry.type) && goToCategory(entry.num, cat.id)"
+                    @keydown.enter.prevent.stop="categoryAppliesTo(cat, entry.type) && goToCategory(entry.num, cat.id)"
+                    @keydown.space.prevent.stop="categoryAppliesTo(cat, entry.type) && goToCategory(entry.num, cat.id)"
                   >
-                    <template v-if="appliesToTeam(cat, entry.type)">
+                    <template v-if="categoryAppliesTo(cat, entry.type)">
                       <span
                         v-if="getResult(entry.num, cat.id)"
                         class="badge"
@@ -471,34 +441,6 @@ watch(lastEntriesUpdate, (update) => {
   margin-left: auto;
 }
 
-.filter-group {
-  display: flex;
-  flex-direction: column;
-  gap: 0.375rem;
-}
-
-.filter-label {
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--text-tertiary);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
-.filter-input {
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  font-size: 0.875rem;
-  background: var(--bg-input);
-  color: var(--text-primary);
-}
-
-.filter-input:focus {
-  outline: none;
-  border-color: var(--accent-primary);
-}
-
 .type-filter-group {
   display: flex;
   flex-wrap: wrap;
@@ -524,16 +466,6 @@ watch(lastEntriesUpdate, (update) => {
   height: 1rem;
   accent-color: var(--accent-primary);
   cursor: pointer;
-}
-
-.readonly-banner {
-  background: rgba(245, 158, 11, 0.15);
-  color: var(--accent-warning);
-  padding: 0.75rem 1rem;
-  border-radius: 8px;
-  font-weight: 600;
-  font-size: 0.875rem;
-  text-align: center;
 }
 
 .header-left {

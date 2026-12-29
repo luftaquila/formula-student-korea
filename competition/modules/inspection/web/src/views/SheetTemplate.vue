@@ -1,9 +1,13 @@
 <script setup>
+import { categoryAppliesTo } from "@shared/common/inspection-category.js";
 import { ref, onMounted, onBeforeUnmount, computed, nextTick, watch } from "vue";
 import { createKeyedDebouncer } from "@shared/common/debounce.js";
 import { currentCompetitionYear, isCompetitionPreparationYear } from "@shared/common/competition-year.mjs";
 import { useRouter } from "vue-router";
-import { ruleDocumentLabel } from "../utils/rule-text";
+import RuleDialog from "../components/RuleDialog.vue";
+import { exportTemplate } from "../utils/template-export.js";
+import { useTemplateImport } from "../composables/useTemplateImport.js";
+import { useYearScope } from "@shared/browser/useYearScope.js";
 import {
   fetchEntryYears,
   fetchSheetTemplate,
@@ -14,8 +18,6 @@ import {
   reorderSheetNodes,
   copySheetTemplate,
   importSheetTemplate,
-  searchSheetRules,
-  updateSheetRuleRefs,
   importSheetRuleRefs,
   syncSheetRuleRefs,
   revalidateSheetRuleRefs,
@@ -35,12 +37,15 @@ const copyFromYear = ref("");
 const ruleSyncFromYear = ref("");
 const ruleStatusFilter = ref("all");
 const ruleDialog = ref(null);
-const selectedRuleItem = ref(null);
-const ruleDocument = ref("");
-const ruleQuery = ref("");
-const ruleResults = ref([]);
-const selectedRuleKeys = ref([]);
-const ruleSearching = ref(false);
+const captureYear = useYearScope(selectedYear);
+const { chooseFile, importing } = useTemplateImport(selectedYear, {
+  replace: importSheetTemplate, link: importSheetRuleRefs,
+  confirm: message => window.confirm(message), success, error,
+  reload(referencesOnly) {
+    if (!referencesOnly) activeTab.value = 0;
+    return loadTemplate();
+  },
+});
 const activeTab = ref(Number(sessionStorage.getItem("inspectionActiveTab")) || 0);
 
 const currentCategory = computed(() => template.value[activeTab.value] || null);
@@ -82,6 +87,7 @@ watch(activeTab, async (val) => {
 
 const isReadOnly = computed(() => !isCompetitionPreparationYear(selectedYear.value));
 const editorDisabled = computed(() => isReadOnly.value
+  || importing.value
   || loading.value
   || loadedTemplateYear.value !== selectedYear.value);
 let templateLoadSeq = 0;
@@ -123,6 +129,9 @@ onMounted(() => {
   window.addEventListener("orientationchange", onResize);
 });
 onBeforeUnmount(() => {
+  templateLoadSeq++;
+  clearTimeout(resizeTimer);
+  clearTimeout(scrollTimer);
   window.removeEventListener("scroll", onScroll);
   window.removeEventListener("resize", onResize);
   window.removeEventListener("orientationchange", onResize);
@@ -130,7 +139,7 @@ onBeforeUnmount(() => {
 });
 
 async function loadTemplate() {
-  const year = selectedYear.value;
+  const { year, current } = captureYear();
   const seq = ++templateLoadSeq;
   loadedTemplateYear.value = null;
   template.value = [];
@@ -141,18 +150,18 @@ async function loadTemplate() {
       fetchSheetTemplate(year),
       fetchVehicleTypes(year).catch(() => []),
     ]);
-    if (seq !== templateLoadSeq || selectedYear.value !== year) return;
+    if (seq !== templateLoadSeq || !current()) return;
     template.value = tmpl;
     vehicleTypes.value = vtList;
     loadedTemplateYear.value = year;
   } catch (e) {
-    if (seq !== templateLoadSeq || selectedYear.value !== year) return;
+    if (seq !== templateLoadSeq || !current()) return;
     template.value = [];
     vehicleTypes.value = [];
   } finally {
-    if (seq === templateLoadSeq && selectedYear.value === year) loading.value = false;
+    if (seq === templateLoadSeq && current()) loading.value = false;
   }
-  if (seq !== templateLoadSeq || selectedYear.value !== year) return;
+  if (seq !== templateLoadSeq || !current()) return;
   if (activeTab.value >= template.value.length) {
     activeTab.value = Math.max(0, template.value.length - 1);
   }
@@ -168,37 +177,45 @@ function resizeAllTextareas() {
 }
 
 async function onYearChange() {
+  flushSaves();
+  dragState.value = null;
   await loadTemplate();
 }
 
 async function handleCopy() {
   if (!copyFromYear.value) return;
+  const scope = captureYear();
   try {
-    const result = await copySheetTemplate(Number(copyFromYear.value), selectedYear.value);
+    const result = await copySheetTemplate(Number(copyFromYear.value), scope.year);
+    if (!scope.current()) return;
     success(`템플릿이 복사되었습니다. 규정 연결 검토 필요 ${result.statuses?.needs_review || 0}건`);
     await loadTemplate();
   } catch (e) {
+    if (!scope.current()) return;
     error(e.message || "복사에 실패했습니다.");
   }
   copyFromYear.value = "";
 }
 
 async function addCategory() {
+  const scope = captureYear();
   try {
     const maxOrder = template.value.reduce((m, c) => Math.max(m, c.sort_order), -1);
     const { id } = await createSheetNode({
-      year: selectedYear.value,
+      year: scope.year,
       level: "category",
       name: "새 카테고리",
       sort_order: maxOrder + 1,
     });
+    if (!scope.current()) return;
     template.value.push({
       id, name: "새 카테고리", level: "category",
-      year: selectedYear.value, sort_order: maxOrder + 1,
+      year: scope.year, sort_order: maxOrder + 1,
       pdf_include: 1, excluded_types: [], subcategories: [],
     });
     activeTab.value = template.value.length - 1;
   } catch (e) {
+    if (!scope.current()) return;
     error("추가에 실패했습니다.");
   }
 }
@@ -207,9 +224,10 @@ async function addChild(parent, level, childKey) {
   const children = parent[childKey];
   const maxOrder = children.reduce((m, c) => Math.max(m, c.sort_order), -1);
   const defaultName = level === "subcategory" ? "새 소분류" : level === "group" ? "새 그룹" : "새 항목";
+  const scope = captureYear();
   try {
     const data = {
-      year: selectedYear.value,
+      year: scope.year,
       level,
       parent_id: parent.id,
       name: defaultName,
@@ -217,7 +235,8 @@ async function addChild(parent, level, childKey) {
     };
     if (level === "item") data.answer_type = "passfail";
     const { id, field_key } = await createSheetNode(data);
-    const newNode = { id, field_key, name: defaultName, level, sort_order: maxOrder + 1, year: selectedYear.value, parent_id: parent.id };
+    if (!scope.current()) return;
+    const newNode = { id, field_key, name: defaultName, level, sort_order: maxOrder + 1, year: scope.year, parent_id: parent.id };
     if (level === "subcategory") { newNode.groups = []; newNode.remarks = ""; }
     else if (level === "group") newNode.items = [];
     else if (level === "item") {
@@ -229,6 +248,7 @@ async function addChild(parent, level, childKey) {
     }
     children.push(newNode);
   } catch (e) {
+    if (!scope.current()) return;
     error("추가에 실패했습니다.");
   }
 }
@@ -344,10 +364,6 @@ async function onPdfIncludeChange(cat) {
 
 // 카테고리 표시 유형: 제외 목록으로 저장하므로 목록에 없으면 표시된다.
 // 유형을 새로 추가하면 기존 카테고리에 자동으로 체크된 상태가 된다.
-function isTypeVisible(cat, typeName) {
-  return !(cat.excluded_types || []).includes(typeName);
-}
-
 async function onTypeVisibleChange(cat, typeName, visible) {
   const prev = cat.excluded_types || [];
   const next = visible ? prev.filter(t => t !== typeName) : [...prev, typeName];
@@ -485,110 +501,40 @@ function ruleStatusLabel(item) {
   return "연결 검토";
 }
 
-function selectedRulePreview(ruleKey) {
-  const rule = ruleResults.value.find(candidate => candidate.rule_key === ruleKey)
-    || selectedRuleItem.value?.rule_refs?.references?.find(candidate => candidate.rule_key === ruleKey);
-  if (!rule) return ruleKey;
-  return `${ruleDocumentLabel(rule.document)} ${rule.citation} · ${ruleKey}`;
-}
-
-async function runRuleSearch() {
-  ruleSearching.value = true;
-  try {
-    const result = await searchSheetRules(selectedYear.value, ruleDocument.value, ruleQuery.value);
-    ruleResults.value = result.rules;
-  } catch (e) {
-    error(e.message || "규정 카탈로그를 검색할 수 없습니다.");
-    ruleResults.value = [];
-  } finally {
-    ruleSearching.value = false;
-  }
-}
-
-async function openRuleDialog(item) {
-  selectedRuleItem.value = item;
-  selectedRuleKeys.value = (item.rule_refs?.references || []).map(ref => ref.rule_key);
-  ruleQuery.value = item.name;
-  ruleDocument.value = "";
-  ruleResults.value = [];
-  ruleDialog.value?.showModal();
-  await runRuleSearch();
-}
-
-function closeRuleDialog() {
-  ruleDialog.value?.close();
-  selectedRuleItem.value = null;
-}
-
-async function saveRuleStatus(status) {
-  const item = selectedRuleItem.value;
-  if (!item) return;
-  try {
-    const keys = status === "verified" ? selectedRuleKeys.value : [];
-    item.rule_refs = await updateSheetRuleRefs(item.id, item.rule_refs, status, keys);
-    success("규정 연결을 저장했습니다.");
-    closeRuleDialog();
-  } catch (e) {
-    if (e.status === 409 && e.data?.code === "INSPECTION_STALE_WRITE" && e.data.current?.rule_refs) {
-      item.rule_refs = e.data.current.rule_refs;
-      closeRuleDialog();
-      error(e.message);
-      return;
-    }
-    error(e.message || "규정 연결을 저장할 수 없습니다.");
-  }
+function applyRuleRefs(item, refs) {
+  item.rule_refs = refs;
 }
 
 async function handleRuleSync() {
   if (!ruleSyncFromYear.value) return;
+  const scope = captureYear();
   try {
-    const result = await syncSheetRuleRefs(Number(ruleSyncFromYear.value), selectedYear.value);
+    const result = await syncSheetRuleRefs(Number(ruleSyncFromYear.value), scope.year);
+    if (!scope.current()) return;
     success(`규정 연결 동기화 완료: 검증 ${result.counts.verified}건, 검토 ${result.counts.needs_review}건`);
     await loadTemplate();
   } catch (e) {
+    if (!scope.current()) return;
     error(e.message || "규정 연결 동기화에 실패했습니다.");
   }
 }
 
 async function handleRuleRevalidate() {
+  const scope = captureYear();
   try {
-    const result = await revalidateSheetRuleRefs(selectedYear.value);
+    const result = await revalidateSheetRuleRefs(scope.year);
+    if (!scope.current()) return;
     success(`규정 연결 재검증 완료: 변경 ${result.counts.changed}건, 누락 ${result.counts.missing}건`);
     await loadTemplate();
   } catch (e) {
+    if (!scope.current()) return;
     error(e.message || "규정 연결 재검증에 실패했습니다.");
   }
 }
 
 // ---- JSON Export / Import ----
-function stripIds(tree) {
-  return tree.map(cat => ({
-    name: cat.name,
-    remarks: cat.remarks || "",
-    pdf_include: cat.pdf_include ?? 1,
-    excluded_types: cat.excluded_types || [],
-    subcategories: (cat.subcategories || []).map(sub => ({
-      name: sub.name,
-      remarks: sub.remarks || "",
-      groups: (sub.groups || []).map(grp => ({
-        name: grp.name,
-        remarks: grp.remarks || "",
-        items: (grp.items || []).map(item => ({
-          name: item.name,
-          answer_type: item.answer_type || "passfail",
-          remarks: item.remarks || "",
-          unit: item.unit || "",
-          field_key: item.field_key,
-          calculation: item.calculation || null,
-          rule_refs: item.rule_refs || { status: "needs_review", references: [] },
-        })),
-      })),
-    })),
-  }));
-}
-
 function exportJson() {
-  const data = stripIds(template.value);
+  const data = exportTemplate(template.value);
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -596,49 +542,6 @@ function exportJson() {
   a.download = `inspection-template-${selectedYear.value}.json`;
   a.click();
   URL.revokeObjectURL(url);
-}
-
-function importJson() {
-  if (!confirm("JSON 파일에서 템플릿을 가져옵니다. 기존 템플릿이 있는 경우 모두 삭제되고 새로 덮어씁니다. 계속하시겠습니까?")) return;
-  const input = document.createElement("input");
-  input.type = "file";
-  input.accept = ".json";
-  input.onchange = async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    try {
-      const text = await file.text();
-      const data = JSON.parse(text);
-      if (!Array.isArray(data)) throw new Error("JSON 배열이 아닙니다.");
-      await importSheetTemplate(selectedYear.value, data);
-      success("템플릿을 가져왔습니다.");
-      activeTab.value = 0;
-      await loadTemplate();
-    } catch (e) {
-      error(e.message || "가져오기에 실패했습니다.");
-    }
-  };
-  input.click();
-}
-
-function importRuleRefsJson() {
-  const input = document.createElement("input");
-  input.type = "file";
-  input.accept = ".json";
-  input.onchange = async (event) => {
-    const file = event.target.files[0];
-    if (!file) return;
-    try {
-      const data = JSON.parse(await file.text());
-      if (!Array.isArray(data)) throw new Error("JSON 배열이 아닙니다.");
-      const result = await importSheetRuleRefs(selectedYear.value, data);
-      success(`규정 연결 ${Object.values(result.counts).reduce((sum, count) => sum + count, 0)}건을 가져왔습니다.`);
-      await loadTemplate();
-    } catch (e) {
-      error(e.message || "규정 연결 가져오기에 실패했습니다.");
-    }
-  };
-  input.click();
 }
 
 function goBack() {
@@ -658,8 +561,8 @@ function goBack() {
       <div class="top-actions-right">
         <button class="btn btn-primary btn-sm" @click="openPrintPage" :disabled="loading || !template.length">인쇄</button>
         <button class="btn btn-ghost btn-sm" @click="exportJson" :disabled="loading || !template.length">JSON 내보내기</button>
-        <button v-if="!isReadOnly" class="btn btn-ghost btn-sm" @click="importRuleRefsJson" :disabled="editorDisabled || !template.length">규정 연결 가져오기</button>
-        <button v-if="!isReadOnly" class="btn btn-ghost btn-sm" @click="importJson" :disabled="editorDisabled">JSON 가져오기</button>
+        <button v-if="!isReadOnly" class="btn btn-ghost btn-sm" @click="chooseFile(true)" :disabled="editorDisabled || !template.length">규정 연결 가져오기</button>
+        <button v-if="!isReadOnly" class="btn btn-ghost btn-sm" @click="chooseFile(false)" :disabled="editorDisabled">JSON 가져오기</button>
       </div>
     </div>
 
@@ -758,11 +661,11 @@ function goBack() {
               v-for="vt in vehicleTypes"
               :key="vt.id"
               class="type-toggle"
-              :class="{ 'type-hidden': !isTypeVisible(currentCategory, vt.name) }"
+              :class="{ 'type-hidden': !categoryAppliesTo(currentCategory, vt.name) }"
             >
               <input
                 type="checkbox"
-                :checked="isTypeVisible(currentCategory, vt.name)"
+                :checked="categoryAppliesTo(currentCategory, vt.name)"
                 :disabled="editorDisabled"
                 @change="onTypeVisibleChange(currentCategory, vt.name, $event.target.checked)"
               />
@@ -896,7 +799,7 @@ function goBack() {
                     :disabled="editorDisabled"
                     :aria-label="`${item.name} 규정 연결 편집`"
                     :title="isReadOnly ? '읽기 전용 모드에서는 수정할 수 없습니다.' : editorDisabled ? '템플릿을 불러온 뒤 수정할 수 있습니다.' : '규정 연결 편집'"
-                    @click="openRuleDialog(item)"
+                    @click="ruleDialog.open(item)"
                   >{{ ruleStatusLabel(item) }}</button>
                   <button v-if="!editorDisabled" class="btn btn-danger btn-sm" @click="removeNode(grp.items, ii)">삭제</button>
                 </div>
@@ -1029,47 +932,7 @@ function goBack() {
       </div>
     </template>
 
-    <dialog ref="ruleDialog" class="rule-dialog" aria-labelledby="rule-dialog-title" @cancel.prevent="closeRuleDialog">
-      <form method="dialog" class="rule-dialog-card" @submit.prevent="runRuleSearch">
-        <div class="rule-dialog-header">
-          <div class="rule-dialog-title">
-            <strong id="rule-dialog-title">규정 연결</strong>
-            <p>{{ selectedRuleItem?.name }}</p>
-          </div>
-          <button type="button" class="btn btn-ghost btn-sm rule-dialog-close" aria-label="닫기" @click="closeRuleDialog">닫기</button>
-        </div>
-        <div class="rule-search-row">
-          <select class="filter-input" v-model="ruleDocument">
-            <option value="">전체 규정</option>
-            <option value="formula-technical">차량기술규정</option>
-            <option value="formula-competition">경기진행규정</option>
-          </select>
-          <input class="node-name-input" v-model="ruleQuery" maxlength="200" placeholder="문구, 인용 또는 rule_key 검색" />
-          <button class="btn btn-primary btn-sm" type="submit" :disabled="editorDisabled || ruleSearching">검색</button>
-        </div>
-        <div class="rule-results" aria-live="polite">
-          <span v-if="ruleSearching" class="rule-empty">검색 중…</span>
-          <label v-for="rule in ruleResults" v-else :key="rule.rule_key" class="rule-result">
-            <input type="checkbox" :value="rule.rule_key" v-model="selectedRuleKeys" />
-            <span>
-              <strong>{{ ruleDocumentLabel(rule.document) }} {{ rule.citation }}</strong>
-              <small>{{ rule.rule_key }}</small>
-              <span>{{ rule.text }}</span>
-            </span>
-          </label>
-          <span v-if="!ruleSearching && !ruleResults.length" class="rule-empty">검색 결과가 없습니다. 먼저 규정집에 영구 키가 등록되었는지 확인하세요.</span>
-        </div>
-        <div class="rule-selected" v-if="selectedRuleKeys.length">
-          <strong>선택 {{ selectedRuleKeys.length }}개</strong>
-          <span v-for="ruleKey in selectedRuleKeys" :key="ruleKey">{{ selectedRulePreview(ruleKey) }}</span>
-        </div>
-        <div class="rule-dialog-actions">
-          <button type="button" class="btn btn-ghost btn-sm" :disabled="editorDisabled" @click="saveRuleStatus('needs_review')">연결 지우기</button>
-          <button type="button" class="btn btn-ghost btn-sm" :disabled="editorDisabled" @click="saveRuleStatus('no_direct_rule')">직접 대응 규정 없음</button>
-          <button type="button" class="btn btn-primary btn-sm" :disabled="editorDisabled || !selectedRuleKeys.length" @click="saveRuleStatus('verified')">선택 규정 저장</button>
-        </div>
-      </form>
-    </dialog>
+    <RuleDialog ref="ruleDialog" :year="selectedYear" :disabled="editorDisabled" @change="applyRuleRefs" />
   </div>
 </template>
 
@@ -1106,43 +969,10 @@ function goBack() {
   padding: 1rem 1.25rem;
 }
 
-.filter-group {
-  display: flex;
-  flex-direction: column;
-  gap: 0.375rem;
-}
-
-.filter-label {
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--text-tertiary);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
-.filter-input {
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  font-size: 0.875rem;
-  background: var(--bg-input);
-  color: var(--text-primary);
-}
-
 .copy-row {
   display: flex;
   gap: 0.5rem;
   align-items: center;
-}
-
-.readonly-banner {
-  background: rgba(245, 158, 11, 0.15);
-  color: var(--accent-warning);
-  padding: 0.75rem 1rem;
-  border-radius: 8px;
-  font-weight: 600;
-  font-size: 0.875rem;
-  text-align: center;
 }
 
 .empty-state-box {
@@ -1575,98 +1405,6 @@ function goBack() {
 .status-needs_review { color: var(--accent-warning, #d97706); }
 .status-no_direct_rule { color: var(--text-tertiary); }
 
-.rule-dialog {
-  width: min(760px, calc(100vw - 2rem));
-  max-height: min(760px, calc(100vh - 2rem));
-  max-height: min(760px, calc(100dvh - 2rem));
-  margin: auto;
-  padding: 0;
-  overflow: hidden;
-  border: 1px solid var(--border-color);
-  border-radius: 14px;
-  background: var(--bg-card);
-  color: var(--text-primary);
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
-}
-
-.rule-dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
-
-.rule-dialog-card {
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-  max-height: inherit;
-  padding: 1rem;
-  overflow: hidden;
-}
-
-.rule-dialog-header,
-.rule-dialog-actions,
-.rule-search-row {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.rule-dialog-header {
-  flex: 0 0 auto;
-  align-items: flex-start;
-  justify-content: space-between;
-}
-.rule-dialog-title { flex: 1 1 auto; min-width: 0; }
-.rule-dialog-header p {
-  max-height: 6.5rem;
-  margin: 0.25rem 0 0;
-  overflow-y: auto;
-  color: var(--text-secondary);
-  font-size: 0.875rem;
-  overflow-wrap: anywhere;
-}
-.rule-dialog-close {
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
-.rule-search-row { flex: 0 0 auto; }
-.rule-search-row .node-name-input { flex: 1; }
-.rule-dialog-actions { flex: 0 0 auto; justify-content: flex-end; flex-wrap: wrap; }
-
-.rule-results {
-  flex: 1 1 420px;
-  min-height: 0;
-  overflow: auto;
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
-}
-
-.rule-result {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 0.625rem;
-  padding: 0.75rem;
-  border-bottom: 1px solid var(--border-color);
-  cursor: pointer;
-}
-
-.rule-result:last-child { border-bottom: 0; }
-.rule-result > span { display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }
-.rule-result small { color: var(--text-tertiary); overflow-wrap: anywhere; }
-.rule-result span span {
-  color: var(--text-secondary);
-  font-size: 0.8125rem;
-  line-height: 1.45;
-  white-space: pre-wrap;
-}
-.rule-empty { display: block; padding: 2rem 1rem; text-align: center; color: var(--text-tertiary); }
-.rule-selected {
-  display: flex;
-  flex: 0 1 auto;
-  flex-direction: column;
-  gap: 0.2rem;
-  max-height: 5rem;
-  overflow-y: auto;
-  color: var(--text-secondary);
-  font-size: 0.8125rem;
-}
 
 @media (max-width: 640px) {
   .top-actions {
@@ -1713,7 +1451,6 @@ function goBack() {
     max-width: 100%;
   }
 
-  .rule-search-row { align-items: stretch; flex-direction: column; }
-  .rule-dialog-actions > .btn { flex: 1 1 auto; }
+
 }
 </style>

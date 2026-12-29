@@ -8,7 +8,7 @@ import express from "express";
 import Database from "better-sqlite3";
 import { createDatabase } from "../shared/server/db-setup.mjs";
 import { createCachedValidator, createRemoteUserValidator, ensureDataDir } from "../shared/server/express-setup.mjs";
-import { assertCurrentCompetitionYear, assertCompetitionTeamWriteYear, currentCompetitionYear } from "../shared/common/competition-year.mjs";
+import { assertCurrentCompetitionYear, assertCompetitionPreparationYear, assertCompetitionTeamWriteYear, currentCompetitionYear } from "../shared/common/competition-year.mjs";
 import { parseSiteConfig } from "../shared/common/site-config.js";
 import { createQueueApp } from "./modules/queue/index.mjs";
 import { createRegistrationApp } from "./modules/registration/index.mjs";
@@ -139,7 +139,7 @@ export function createCompetitionApp(options = {}) {
     ...common,
     staticRoot: staticRoots.inspection,
     teamStore: teams.store,
-    mutationGuard: guarded("inspection"),
+    assertWriteYear: assertCompetitionPreparationYear,
     rulesBaseUrl: options.rulesBaseUrl,
     rulesFetch: options.rulesFetch,
     rulesCatalogOptions: options.rulesCatalogOptions,

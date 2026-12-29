@@ -1,21 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import { tmpDbPath, cleanup, setupTestEnv, TRUST_JWT } from '../helpers/test-utils.mjs';
+import { migrationDatabase } from '../helpers/competition-db.mjs';
 import { currentCompetitionYear } from '../../shared/common/competition-year.mjs';
-
-setupTestEnv();
-
+import './fixture.mjs';
 import { createInspectionApp } from '../../competition/modules/inspection/index.mjs';
 
-const requireFromInspection = createRequire(new URL('../../competition/package.json', import.meta.url));
-const Database = requireFromInspection('better-sqlite3');
-
 describe('Automatic inspector migration', () => {
-  it('replaces manual names with all recoverable authenticated editors exactly once', () => {
+  it('replaces manual names with all recoverable authenticated editors exactly once', t => {
     const year = currentCompetitionYear();
-    const dbPath = tmpDbPath();
-    const legacyDb = new Database(dbPath);
+    const { seed: legacyDb, open } = migrationDatabase(t, createInspectionApp);
     legacyDb.exec(`
       CREATE TABLE sheet_template (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -89,32 +82,20 @@ describe('Automatic inspector migration', () => {
         ('2026-07-31T01:00:00.000Z', 'info', 'answer.update', 'Malformed Log Editor', '#7',
          'not-json');
     `);
-    legacyDb.close();
+    const first = open();
+    const migrated = JSON.parse(first.prepare(
+      'SELECT inspector FROM sheet_inspector WHERE year = ? AND team_num = 7 AND category_id = 1',
+    ).get(year).inspector);
+    assert.deepEqual(migrated, ['Earlier Editor', 'Last Answer Editor', 'Last Memo Editor']);
+    assert.equal(migrated.includes('Manually Typed Name'), false);
 
-    let firstApp;
-    let secondApp;
-    try {
-      firstApp = createInspectionApp({ dbPath, validateUser: TRUST_JWT });
-      const migrated = JSON.parse(firstApp.db.prepare(
-        'SELECT inspector FROM sheet_inspector WHERE year = ? AND team_num = 7 AND category_id = 1',
-      ).get(year).inspector);
-      assert.deepEqual(migrated, ['Earlier Editor', 'Last Answer Editor', 'Last Memo Editor']);
-      assert.equal(migrated.includes('Manually Typed Name'), false);
-      firstApp.db.close();
-      firstApp = null;
-
-      secondApp = createInspectionApp({ dbPath, validateUser: TRUST_JWT });
-      const reopened = JSON.parse(secondApp.db.prepare(
-        'SELECT inspector FROM sheet_inspector WHERE year = ? AND team_num = 7 AND category_id = 1',
-      ).get(year).inspector);
-      assert.deepEqual(reopened, migrated);
-      assert.equal(secondApp.db.prepare(
-        "SELECT COUNT(*) AS count FROM schema_migrations WHERE name = 'inspection-automatic-inspectors-v1'",
-      ).get().count, 1);
-    } finally {
-      if (firstApp?.db?.open) firstApp.db.close();
-      if (secondApp?.db?.open) secondApp.db.close();
-      cleanup(dbPath);
-    }
+    const second = open();
+    const reopened = JSON.parse(second.prepare(
+      'SELECT inspector FROM sheet_inspector WHERE year = ? AND team_num = 7 AND category_id = 1',
+    ).get(year).inspector);
+    assert.deepEqual(reopened, migrated);
+    assert.equal(second.prepare(
+      "SELECT COUNT(*) AS count FROM schema_migrations WHERE name = 'inspection-automatic-inspectors-v1'",
+    ).get().count, 1);
   });
 });

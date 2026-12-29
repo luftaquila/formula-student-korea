@@ -1,3 +1,4 @@
+import { readResponseBytes } from "../../competition/modules/inspection/lib/read-response.mjs";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -304,6 +305,36 @@ describe("inspection rule references", () => {
       }),
     });
     await assert.rejects(catalog.load(2026), error => error.code === "RULE_CATALOG_TIMEOUT");
+  });
+
+  it("counts streamed UTF-8 bytes at the limit with or without a length header", async () => {
+    const limit = () => new Error("over limit");
+    for (const headers of [{}, { "content-length": "2" }]) {
+      const exact = await readResponseBytes(new Response("규정", { headers }), 6, limit);
+      assert.equal(exact.toString(), "규정");
+      await assert.rejects(readResponseBytes(new Response("규정!", { headers }), 6, limit), /over limit/);
+    }
+  });
+
+  it("cancels a declared oversized response before reading and retries after a stream failure", async () => {
+    let canceled = false;
+    let call = 0;
+    const catalog = createRulesCatalog({
+      baseUrl: "https://example.test/fsk-rules/",
+      maxBytes: 10000,
+      fetchImpl: async url => {
+        if (++call === 1) return new Response(new ReadableStream({ cancel() { canceled = true; } }),
+          { headers: { "content-length": "10001" } });
+        if (call === 2) return new Response(new ReadableStream({
+          start(controller) { controller.error(new Error("early disconnect")); },
+        }));
+        return new Response(JSON.stringify(String(url).endsWith("manifest.json") ? manifest() : index([rule()])));
+      },
+    });
+    await assert.rejects(catalog.load(2026), /응답이 너무 큽니다/);
+    assert.equal(canceled, true);
+    await assert.rejects(catalog.load(2026), error => error.code === "RULE_CATALOG_UNAVAILABLE");
+    assert.equal((await catalog.load(2026)).edition, 2026);
   });
 
   it("stops reading a catalog response that exceeds the configured byte limit", async () => {

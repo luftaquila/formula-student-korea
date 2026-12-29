@@ -21,6 +21,18 @@ export function isResponseItem(item) {
   return item?.answer_type !== "stopwatch" && item?.calculation?.mode !== "computed";
 }
 
+export function categoryReview(category, { answers, results }) {
+  const expectedAnswers = {};
+  for (const sub of category.subcategories || []) {
+    for (const group of sub.groups || []) {
+      for (const item of group.items || []) {
+        if (isResponseItem(item)) expectedAnswers[item.id] = answers[item.id]?.value ?? "";
+      }
+    }
+  }
+  return { expectedResult: results[category.id] ?? "", expectedAnswers };
+}
+
 function parseChecktableValue(value) {
   if (value && typeof value === "object") return value;
   try {

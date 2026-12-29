@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { validateCalculationGraph, parseCalculationConfig } from "../lib/calculations.mjs";
 import { getInspectionItemState } from "../lib/item-status.mjs";
 
@@ -78,7 +79,7 @@ export function createInspectionStore({ db, parseExcludedTypes }) {
     const rows = db
       .prepare(
         `
-    SELECT item.answer_type, item.remarks, item.calculation, answer.value
+    SELECT item.id, item.answer_type, item.remarks, item.calculation, answer.value
     FROM sheet_template AS category
     JOIN sheet_template AS subcategory ON subcategory.parent_id = category.id
     JOIN sheet_template AS item_group ON item_group.parent_id = subcategory.id
@@ -90,7 +91,7 @@ export function createInspectionStore({ db, parseExcludedTypes }) {
       )
       .all(year, teamNum, categoryId, year);
 
-    let total = 0;
+    const answers = {};
     let completed = 0;
     for (const row of rows) {
       const state = getInspectionItemState(
@@ -102,11 +103,29 @@ export function createInspectionStore({ db, parseExcludedTypes }) {
         row.value ?? "",
       );
       if (!state) continue;
-      total += 1;
+      answers[row.id] = row.value ?? "";
       if (state !== "unanswered") completed += 1;
     }
-    return { total, completed, complete: completed === total };
+    return { answers, total: Object.keys(answers).length, completed };
   }
+
+  const saveCategoryResult = db.transaction(({ year, team_num, category_id, result, expectedAnswers, expectedResult }) => {
+    if (result === "PASS") {
+      const { answers, total, completed } = getCategoryCompletion(year, team_num, category_id);
+      if (completed !== total) return { incomplete: true, total, completed };
+      const current = db.prepare(`
+        SELECT result FROM sheet_category_result WHERE year = ? AND team_num = ? AND category_id = ?
+      `).get(year, team_num, category_id);
+      if (expectedResult !== (current?.result ?? "") || !isDeepStrictEqual(expectedAnswers, answers)) {
+        return { conflict: true };
+      }
+    }
+    db.prepare(`
+      INSERT INTO sheet_category_result (year, team_num, category_id, result) VALUES (?, ?, ?, ?)
+      ON CONFLICT(year, team_num, category_id) DO UPDATE SET result = excluded.result
+    `).run(year, team_num, category_id, result ?? "");
+    return { saved: true };
+  });
 
   function getInspectionSummary(year) {
     // excluded_types를 함께 내려 목록·성적표가 팀 유형에 해당하지 않는 칸을 비울 수 있게 한다.
@@ -175,7 +194,7 @@ export function createInspectionStore({ db, parseExcludedTypes }) {
     parseInspectorNames,
     addInspectorForItemEdit,
     validateStoredCalculationGraph,
-    getCategoryCompletion,
+    saveCategoryResult,
     getInspectionSummary,
     getBulkAnswers,
   };

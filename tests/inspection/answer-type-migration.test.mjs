@@ -1,19 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import { tmpDbPath, cleanup, setupTestEnv, TRUST_JWT } from '../helpers/test-utils.mjs';
-
-setupTestEnv();
-
+import { migrationDatabase } from '../helpers/competition-db.mjs';
+import './fixture.mjs';
 import { createInspectionApp } from '../../competition/modules/inspection/index.mjs';
 
-const requireFromInspection = createRequire(new URL('../../competition/package.json', import.meta.url));
-const Database = requireFromInspection('better-sqlite3');
-
 describe('Inspection answer-type migration', () => {
-  it('adds counter and stopwatch while preserving existing template metadata', () => {
-    const dbPath = tmpDbPath();
-    const legacyDb = new Database(dbPath);
+  it('adds counter and stopwatch while preserving existing template metadata', t => {
+    const { seed: legacyDb, open } = migrationDatabase(t, createInspectionApp);
     legacyDb.exec(`CREATE TABLE sheet_template (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       year INTEGER NOT NULL,
@@ -51,43 +44,35 @@ describe('Inspection answer-type migration', () => {
     )`);
     legacyDb.prepare("INSERT INTO sheet_answer (year, team_num, item_id, value) VALUES (?, ?, ?, ?)")
       .run(2026, 1, itemId, 'preserved answer');
-    legacyDb.close();
+    const migratedDb = open();
+    const schema = migratedDb.prepare(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sheet_template'"
+    ).get().sql;
+    assert.match(schema, /'counter'/);
+    assert.match(schema, /'stopwatch'/);
 
-    let migratedDb;
-    try {
-      migratedDb = createInspectionApp({ dbPath, validateUser: TRUST_JWT }).db;
-      const schema = migratedDb.prepare(
-        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sheet_template'"
-      ).get().sql;
-      assert.match(schema, /'counter'/);
-      assert.match(schema, /'stopwatch'/);
+    const row = migratedDb.prepare("SELECT * FROM sheet_template WHERE name = 'Legacy category'").get();
+    assert.equal(row.remarks, 'Legacy remarks');
+    assert.equal(row.unit, 'legacy-unit');
+    assert.equal(row.pdf_include, 0);
+    assert.equal(row.excluded_types, '["EV"]');
+    const migratedItem = migratedDb.prepare("SELECT field_key, calculation, rule_refs FROM sheet_template WHERE id = ?").get(itemId);
+    assert.equal(migratedItem.field_key, `item-2026-${itemId}`);
+    assert.equal(migratedItem.calculation, '');
+    assert.deepEqual(JSON.parse(migratedItem.rule_refs), { status: 'needs_review', references: [] });
+    assert.equal(
+      migratedDb.prepare("SELECT value FROM sheet_answer WHERE item_id = ?").get(itemId).value,
+      'preserved answer',
+    );
+    assert.deepEqual(migratedDb.pragma('foreign_key_check'), []);
 
-      const row = migratedDb.prepare("SELECT * FROM sheet_template WHERE name = 'Legacy category'").get();
-      assert.equal(row.remarks, 'Legacy remarks');
-      assert.equal(row.unit, 'legacy-unit');
-      assert.equal(row.pdf_include, 0);
-      assert.equal(row.excluded_types, '["EV"]');
-      const migratedItem = migratedDb.prepare("SELECT field_key, calculation, rule_refs FROM sheet_template WHERE id = ?").get(itemId);
-      assert.equal(migratedItem.field_key, `item-2026-${itemId}`);
-      assert.equal(migratedItem.calculation, '');
-      assert.deepEqual(JSON.parse(migratedItem.rule_refs), { status: 'needs_review', references: [] });
-      assert.equal(
-        migratedDb.prepare("SELECT value FROM sheet_answer WHERE item_id = ?").get(itemId).value,
-        'preserved answer',
-      );
-      assert.deepEqual(migratedDb.pragma('foreign_key_check'), []);
-
-      assert.doesNotThrow(() => {
-        migratedDb.prepare(`INSERT INTO sheet_template
-          (year, level, name, answer_type) VALUES (?, 'item', ?, 'counter')`
-        ).run(2026, 'Counter item');
-        migratedDb.prepare(`INSERT INTO sheet_template
-          (year, level, name, answer_type) VALUES (?, 'item', ?, 'stopwatch')`
-        ).run(2026, 'Stopwatch item');
-      });
-    } finally {
-      migratedDb?.close();
-      cleanup(dbPath);
-    }
+    assert.doesNotThrow(() => {
+      migratedDb.prepare(`INSERT INTO sheet_template
+        (year, level, name, answer_type) VALUES (?, 'item', ?, 'counter')`
+      ).run(2026, 'Counter item');
+      migratedDb.prepare(`INSERT INTO sheet_template
+        (year, level, name, answer_type) VALUES (?, 'item', ?, 'stopwatch')`
+      ).run(2026, 'Stopwatch item');
+    });
   });
 });

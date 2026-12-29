@@ -117,3 +117,32 @@ describe("inspection field save queue", () => {
     assert.equal(memoStale[0].current.memo, "");
   });
 });
+
+it("finishes queued saves on exit without keeping UI timers or callbacks, and drops work for a replaced team", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const discard of [true, false]) {
+    const first = Promise.withResolvers();
+    const saved = [];
+    const writes = [];
+    const queue = createSaveQueue({
+      save: async (id, request) => {
+        writes.push(request.value);
+        if (writes.length === 1) await first.promise;
+        return request;
+      },
+      makeMutationId: () => "m",
+      responseValue: response => response.value,
+      currentValue: current => current.value,
+      onSaved: id => saved.push(id),
+    });
+    queue.enqueue(1, "a", { expected: "", immediate: true });
+    queue.enqueue(1, "b");
+    const done = queue.dispose({ discard });
+    first.resolve();
+    await done;
+    t.mock.timers.tick(500);
+    assert.deepEqual(writes, discard ? ["a"] : ["a", "b"]);
+    assert.equal(queue.isOwnMutation(1, "m"), false);
+    assert.deepEqual(saved, []);
+  }
+});

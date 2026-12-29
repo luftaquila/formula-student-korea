@@ -6,11 +6,12 @@ import {
   validateRuleRefs,
   RuleCatalogError,
   parseStoredRuleRefs,
-  transitionRuleRefs,
 } from "../../lib/rule-refs.mjs";
+import { createRuleChanges, importedReference, referenceInputs } from "../services/rule-plan.mjs";
 
 export function registerRuleReferencesRoutes({
   app,
+  write,
   rulesCatalog,
   ruleCatalogFailure,
   templateNodePreflight,
@@ -23,10 +24,10 @@ export function registerRuleReferencesRoutes({
   ruleDocumentParser,
   extractRulePageClause,
   ruleLinkFailure,
-  flattenTemplateRuleRefs,
-  ruleRefsForInput,
   catalogRelease,
 }) {
+  const changes = createRuleChanges(db);
+
   app.get("/api/sheet/rules/search", async (req, res) => {
     let year;
     try {
@@ -86,7 +87,7 @@ export function registerRuleReferencesRoutes({
     }
   });
 
-  app.put("/api/sheet/template/:id/rule-refs", async (req, res) => {
+  app.put("/api/sheet/template/:id/rule-refs", write.template, async (req, res) => {
     const id = Number(req.params.id);
     const node = templateNodePreflight(req, res, {
       action: "template.rule_refs.update",
@@ -338,7 +339,7 @@ export function registerRuleReferencesRoutes({
   });
 
   // 기존 템플릿 구조와 답변은 건드리지 않고, 동일한 내보내기 JSON의 rule_refs만 반영한다.
-  app.post("/api/sheet/template/rule-refs/import", async (req, res) => {
+  app.post("/api/sheet/template/rule-refs/import", write.body, async (req, res) => {
     const year = Number(req.body?.year);
     if (!Number.isInteger(year) || year < 2000) {
       return invalidRuleRefs(
@@ -349,119 +350,41 @@ export function registerRuleReferencesRoutes({
         { year },
       );
     }
-    let flattened;
+    const action = "template.rule_refs.import";
+    let inputs;
     try {
-      flattened = flattenTemplateRuleRefs(req.body?.template);
+      inputs = referenceInputs(req.body?.template);
     } catch (error) {
-      return invalidRuleRefs(req, res, "template.rule_refs.import", error, { year });
+      return invalidRuleRefs(req, res, action, error, { year });
     }
-
-    const storedLookup = dbRun(() =>
-      db
-        .prepare(
-          "SELECT id, field_key FROM sheet_template WHERE year = ? AND level = 'item' ORDER BY field_key",
-        )
-        .all(year),
-    );
-    if (!storedLookup.success) {
-      logger.warn(
-        req,
-        "template.rule_refs.import",
-        {
-          error: storedLookup.internalError || storedLookup.error,
-          year,
-          phase: "template_lookup",
-        },
-        String(year),
-      );
-      return res.status(storedLookup.status).send(storedLookup.error);
+    const lookup = dbRun(() => changes.itemsFor(year));
+    if (!lookup.success) {
+      return logger.dbFailure(req, res, lookup, action, String(year), { year, phase: "template_lookup" });
     }
-    const storedItems = storedLookup.result;
-    const storedKeys = storedItems.map((item) => item.field_key).sort();
-    const importedKeys = flattened.map((item) => item.fieldKey).sort();
-    if (
-      !storedItems.length ||
-      storedKeys.length !== importedKeys.length ||
-      storedKeys.some((key, index) => key !== importedKeys[index])
-    ) {
-      return invalidRuleRefs(
-        req,
-        res,
-        "template.rule_refs.import",
+    const expected = lookup.result;
+    if (!expected.length || expected.length !== inputs.size || expected.some(item => !inputs.has(item.field_key))) {
+      return invalidRuleRefs(req, res, action,
         new Error("가져오기 파일의 field_key 집합이 현재 템플릿과 정확히 일치해야 합니다."),
-        {
-          year,
-          stored_count: storedKeys.length,
-          imported_count: importedKeys.length,
-        },
-      );
+        { year, stored_count: expected.length, imported_count: inputs.size });
     }
 
-    let normalized;
     let catalog = null;
+    const resolved = new Map();
     try {
-      const needsCatalog = flattened.some(({ value }) => value?.references?.length);
-      catalog = needsCatalog ? await rulesCatalog.load(year) : null;
-      normalized = new Map(
-        flattened.map(({ fieldKey, value }) => [
-          fieldKey,
-          catalog ? ruleRefsForInput(value, catalog) : validateRuleRefs(value, { edition: year }),
-        ]),
-      );
+      if ([...inputs.values()].some(value => value.references.length)) catalog = await rulesCatalog.load(year);
+      for (const [field, value] of inputs) resolved.set(field, importedReference(value, catalog));
     } catch (error) {
-      if (error instanceof RuleCatalogError)
-        return ruleCatalogFailure(req, res, "template.rule_refs.import", error, { year });
-      return invalidRuleRefs(req, res, "template.rule_refs.import", error, { year });
+      if (error instanceof RuleCatalogError) return ruleCatalogFailure(req, res, action, error, { year });
+      return invalidRuleRefs(req, res, action, error, { year });
     }
 
-    const result = dbRun(() =>
-      db.transaction(() => {
-        const currentItems = db
-          .prepare(
-            "SELECT id, field_key FROM sheet_template WHERE year = ? AND level = 'item' ORDER BY field_key",
-          )
-          .all(year);
-        const currentKeys = currentItems.map((item) => item.field_key);
-        if (
-          !currentItems.length ||
-          currentKeys.length !== importedKeys.length ||
-          currentKeys.some((key, index) => key !== importedKeys[index])
-        ) {
-          throw { status: 409, message: "템플릿이 동시에 변경되었습니다. 다시 시도하세요." };
-        }
-        const update = db.prepare(
-          "UPDATE sheet_template SET rule_refs = ? WHERE id = ? AND year = ? AND level = 'item'",
-        );
-        const counts = { verified: 0, needs_review: 0, no_direct_rule: 0 };
-        for (const item of currentItems) {
-          const value = normalized.get(item.field_key);
-          const info = update.run(serializeRuleRefs(value, year), item.id, year);
-          if (info.changes !== 1)
-            throw { status: 409, message: "템플릿이 동시에 변경되었습니다. 다시 시도하세요." };
-          counts[value.status] += 1;
-        }
-        return counts;
-      })(),
-    );
-    if (!result.success) {
-      logger.warn(
-        req,
-        "template.rule_refs.import",
-        { error: result.internalError || result.error, year },
-        String(year),
-      );
-      return res.status(result.status).send(result.error);
-    }
-    logger.log(
-      req,
-      "template.rule_refs.import",
-      { year, counts: result.result, ...catalogRelease(catalog) },
-      String(year),
-    );
-    return res.json({ year, counts: result.result });
+    const result = dbRun(() => changes.replace(year, expected, resolved));
+    if (!result.success) return logger.dbFailure(req, res, result, action, String(year), { year });
+    logger.log(req, action, { year, ...result.result, ...catalogRelease(catalog) }, String(year));
+    return res.json({ year, counts: result.result.counts });
   });
 
-  app.post("/api/sheet/template/rule-refs/sync", async (req, res) => {
+  app.post("/api/sheet/template/rule-refs/sync", write.copy, async (req, res) => {
     const fromYear = Number(req.body?.from_year);
     const toYear = Number(req.body?.to_year);
     if (!Number.isInteger(fromYear) || !Number.isInteger(toYear))
@@ -476,53 +399,7 @@ export function registerRuleReferencesRoutes({
       });
     }
 
-    const result = dbRun(() =>
-      db.transaction(() => {
-        const sourceItems = db
-          .prepare(
-            "SELECT field_key, rule_refs FROM sheet_template WHERE year = ? AND level = 'item' AND field_key != ''",
-          )
-          .all(fromYear);
-        const targetItems = db
-          .prepare(
-            "SELECT id, field_key, rule_refs FROM sheet_template WHERE year = ? AND level = 'item' AND field_key != ''",
-          )
-          .all(toYear);
-        if (!sourceItems.length || !targetItems.length)
-          throw { status: 400, message: "동기화할 원본 또는 대상 템플릿이 없습니다." };
-        const sourceByKey = new Map(sourceItems.map((item) => [item.field_key, item]));
-        const update = db.prepare("UPDATE sheet_template SET rule_refs = ? WHERE id = ?");
-        const counts = {
-          verified: 0,
-          needs_review: 0,
-          no_direct_rule: 0,
-          skipped_verified: 0,
-          missing_field_key: 0,
-        };
-        const reasons = {};
-        for (const target of targetItems) {
-          const current = parseStoredRuleRefs(target.rule_refs, toYear);
-          if (current.status !== "needs_review") {
-            counts.skipped_verified += 1;
-            continue;
-          }
-          const source = sourceByKey.get(target.field_key);
-          if (!source) {
-            counts.missing_field_key += 1;
-            continue;
-          }
-          const transitioned = transitionRuleRefs(
-            parseStoredRuleRefs(source.rule_refs, fromYear),
-            catalog,
-          );
-          const { reason, ...value } = transitioned;
-          update.run(serializeRuleRefs(value, toYear), target.id);
-          counts[value.status] += 1;
-          reasons[reason] = (reasons[reason] || 0) + 1;
-        }
-        return { counts, reasons };
-      })(),
-    );
+    const result = dbRun(() => changes.sync(fromYear, toYear, catalog));
     if (!result.success) {
       logger.warn(
         req,
@@ -541,7 +418,7 @@ export function registerRuleReferencesRoutes({
     return res.json({ from_year: fromYear, to_year: toYear, ...result.result });
   });
 
-  app.post("/api/sheet/template/rule-refs/revalidate", async (req, res) => {
+  app.post("/api/sheet/template/rule-refs/revalidate", write.body, async (req, res) => {
     const year = Number(req.body?.year);
     if (!Number.isInteger(year)) return res.status(400).send("year가 필요합니다.");
     let catalog;
@@ -551,36 +428,7 @@ export function registerRuleReferencesRoutes({
       return ruleCatalogFailure(req, res, "template.rule_refs.revalidate", error, { year });
     }
 
-    const result = dbRun(() =>
-      db.transaction(() => {
-        const items = db
-          .prepare("SELECT id, rule_refs FROM sheet_template WHERE year = ? AND level = 'item'")
-          .all(year);
-        const update = db.prepare("UPDATE sheet_template SET rule_refs = ? WHERE id = ?");
-        const counts = { verified: 0, needs_review: 0, no_direct_rule: 0, changed: 0, missing: 0 };
-        for (const item of items) {
-          const source = parseStoredRuleRefs(item.rule_refs, year);
-          let value = source;
-          if (source.status === "verified") {
-            const transitioned = transitionRuleRefs(source, catalog);
-            const { reason, ...next } = transitioned;
-            value = next;
-            if (reason === "content_changed") counts.changed += 1;
-            if (reason === "rule_key_missing") counts.missing += 1;
-          } else if (source.status === "needs_review" && source.references.length) {
-            const currentRules = source.references.map((ref) => catalog.byKey.get(ref.rule_key));
-            if (currentRules.every(Boolean)) value = refsFromRules("needs_review", currentRules);
-            else {
-              value = { status: "needs_review", references: [] };
-              counts.missing += 1;
-            }
-          }
-          update.run(serializeRuleRefs(value, year), item.id);
-          counts[value.status] += 1;
-        }
-        return counts;
-      })(),
-    );
+    const result = dbRun(() => changes.revalidate(year, catalog));
     if (!result.success) {
       logger.warn(
         req,
@@ -593,9 +441,9 @@ export function registerRuleReferencesRoutes({
     logger.log(
       req,
       "template.rule_refs.revalidate",
-      { year, counts: result.result, ...catalogRelease(catalog) },
+      { year, ...result.result, ...catalogRelease(catalog) },
       String(year),
     );
-    return res.json({ year, counts: result.result });
+    return res.json({ year, counts: result.result.counts });
   });
 }

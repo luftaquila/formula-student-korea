@@ -1,3 +1,5 @@
+import { readResponseBytes } from "./read-response.mjs";
+
 export const RULE_DOCUMENTS = Object.freeze(["formula-technical", "formula-competition"]);
 export const RULE_REF_STATUSES = Object.freeze(["verified", "needs_review", "no_direct_rule"]);
 export const EMPTY_RULE_REFS = Object.freeze({ status: "needs_review", references: Object.freeze([]) });
@@ -154,29 +156,8 @@ async function readJson(fetchImpl, url, { timeoutMs, maxBytes }) {
       signal: controller.signal,
     });
     if (!response?.ok) throw new RuleCatalogError(`규정 카탈로그가 HTTP ${response?.status ?? "오류"}를 반환했습니다.`, "RULE_CATALOG_UNAVAILABLE");
-    const declared = Number(response.headers?.get?.("content-length"));
-    if (Number.isFinite(declared) && declared > maxBytes) throw new RuleCatalogError("규정 카탈로그 응답이 너무 큽니다.");
-    let body;
-    if (response.body?.getReader) {
-      const reader = response.body.getReader();
-      const chunks = [];
-      let size = 0;
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.byteLength;
-        if (size > maxBytes) {
-          await reader.cancel();
-          throw new RuleCatalogError("규정 카탈로그 응답이 너무 큽니다.");
-        }
-        chunks.push(Buffer.from(value));
-      }
-      body = Buffer.concat(chunks, size);
-    } else {
-      const value = await response.arrayBuffer();
-      if (value.byteLength > maxBytes) throw new RuleCatalogError("규정 카탈로그 응답이 너무 큽니다.");
-      body = Buffer.from(value);
-    }
+    const body = await readResponseBytes(response, maxBytes,
+      () => new RuleCatalogError("규정 카탈로그 응답이 너무 큽니다."));
     try { return JSON.parse(body.toString("utf8")); }
     catch { throw new RuleCatalogError("규정 카탈로그 JSON이 올바르지 않습니다."); }
   } catch (error) {

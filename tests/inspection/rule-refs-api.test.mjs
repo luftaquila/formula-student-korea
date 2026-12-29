@@ -1,20 +1,9 @@
-import { after, before, describe, it } from "node:test";
+import { beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import {
-  cleanup,
-  createClient,
-  makeAuthCookie,
-  setupTestEnv,
-  startServer,
-  stopServer,
-  tmpDbPath,
-  TRUST_JWT,
-} from "../helpers/test-utils.mjs";
+import { makeAuthCookie, useTestApp } from "../helpers/test-utils.mjs";
 import { currentCompetitionYear } from "../../shared/common/competition-year.mjs";
-
-setupTestEnv();
-
-import { createInspectionApp, parseRuleDocument } from "../../competition/modules/inspection/index.mjs";
+import { parseRuleDocument } from "../../competition/modules/inspection/index.mjs";
+import { startInspection } from "./fixture.mjs";
 
 const YEAR = currentCompetitionYear();
 const HASH_A = `sha256:${"a".repeat(64)}`;
@@ -92,13 +81,9 @@ function deferred() {
   return { promise, resolve };
 }
 
-let payload = catalogPayload();
-let catalogUnavailable = false;
-let catalogNow = 0;
-let rulesFetchGate = null;
-let rulePageMode = "ok";
-let rulePageFetches = 0;
-let rulePageParses = 0;
+let payload, catalogUnavailable, catalogNow, rulesFetchGate;
+let rulePageMode, rulePageFetches, rulePageParses;
+
 const RULE_PAGE_HTML = `<main>
   <div id="formula-technical-10-9"><p>제동등을 장착해야 한다.</p></div>
   <div>${"규정집의 다른 본문 ".repeat(1000)}</div>
@@ -132,26 +117,26 @@ const rulesFetch = async (url) => {
   ), { status: 200, headers: { "content-type": "application/json" } });
 };
 
-let created;
-let server;
-let baseUrl;
-let client;
-let dbPath;
-let ids;
+const fixture = useTestApp(() => startInspection({
+  rulesBaseUrl: "https://rules.test/fsk-rules/",
+  rulesFetch,
+  ruleDocumentParser: (source) => {
+    rulePageParses += 1;
+    return parseRuleDocument(source);
+  },
+  rulesCatalogOptions: { now: () => catalogNow, ttlMs: 100 },
+}), { perTest: true });
 
-before(async () => {
-  dbPath = tmpDbPath();
-  created = createInspectionApp({
-    dbPath,
-    validateUser: TRUST_JWT,
-    rulesBaseUrl: "https://rules.test/fsk-rules/",
-    rulesFetch,
-    ruleDocumentParser: (source) => {
-      rulePageParses += 1;
-      return parseRuleDocument(source);
-    },
-    rulesCatalogOptions: { now: () => catalogNow, ttlMs: 100 },
-  });
+let created, baseUrl, client, ids;
+beforeEach(() => {
+  ({ service: created, baseUrl, client } = fixture);
+  payload = catalogPayload();
+  catalogUnavailable = false;
+  catalogNow = 0;
+  rulesFetchGate = null;
+  rulePageMode = "ok";
+  rulePageFetches = 0;
+  rulePageParses = 0;
   const db = created.db;
   const category = db.prepare("INSERT INTO sheet_template (year, level, name) VALUES (?, 'category', '기술검차')").run(YEAR).lastInsertRowid;
   const subcategory = db.prepare("INSERT INTO sheet_template (year, level, parent_id, name) VALUES (?, 'subcategory', ?, '전기')").run(YEAR, category).lastInsertRowid;
@@ -160,18 +145,21 @@ before(async () => {
   const second = db.prepare("INSERT INTO sheet_template (year, level, parent_id, name, answer_type, field_key) VALUES (?, 'item', ?, '운영 확인', 'text', 'operations-check')").run(YEAR, group).lastInsertRowid;
   db.prepare("INSERT INTO sheet_answer (year, team_num, item_id, value, memo) VALUES (?, 1, ?, 'PASS', 'keep')").run(YEAR, first);
   ids = { category, subcategory, group, first: Number(first), second: Number(second) };
-  const started = await startServer(created.app);
-  server = started.server;
-  baseUrl = started.baseUrl;
-  client = createClient(baseUrl);
 });
 
-after(async () => {
-  await stopServer(server);
-  created.closeSse?.();
-  created.db.close();
-  cleanup(dbPath);
-});
+async function linkBrakeLight() {
+  const saved = await client.put(`/api/sheet/template/${ids.first}/rule-refs`, {
+    cookie: chiefCookie,
+    body: {
+      expected_rule_refs: { status: "needs_review", references: [] },
+      status: "verified",
+      rule_keys: ["formula-technical.brake-light"],
+      references: [{ clause_id: "https://evil.test/" }],
+    },
+  });
+  assert.equal(saved.status, 200);
+  return saved.json();
+}
 
 describe("inspection rule reference API", () => {
   it("allows officials to search the sanitized keyed catalog", async () => {
@@ -207,17 +195,7 @@ describe("inspection rule reference API", () => {
     });
     assert.equal(missingExpected.status, 400);
 
-    const saved = await client.put(`/api/sheet/template/${ids.first}/rule-refs`, {
-      cookie: chiefCookie,
-      body: {
-        expected_rule_refs: { status: "needs_review", references: [] },
-        status: "verified",
-        rule_keys: ["formula-technical.brake-light"],
-        references: [{ clause_id: "https://evil.test/" }],
-      },
-    });
-    assert.equal(saved.status, 200);
-    const refs = await saved.json();
+    const refs = await linkBrakeLight();
     assert.equal(refs.references[0].clause_id, "formula-technical-10-9");
 
     const tree = await (await client.get(`/api/sheet/template?year=${YEAR}`, { cookie: officialCookie })).json();
@@ -225,6 +203,7 @@ describe("inspection rule reference API", () => {
   });
 
   it("rejects a stale rule-reference edit without overwriting the winner", async () => {
+    await linkBrakeLight();
     const expected = JSON.parse(created.db.prepare("SELECT rule_refs FROM sheet_template WHERE id = ?").get(ids.first).rule_refs);
     const winner = await client.put(`/api/sheet/template/${ids.first}/rule-refs`, {
       cookie: chiefCookie,
@@ -264,6 +243,7 @@ describe("inspection rule reference API", () => {
   });
 
   it("redirects a verified key and serves bounded, extracted rule content", async () => {
+    await linkBrakeLight();
     const response = await fetch(`${baseUrl}/api/sheet/rule-link/${ids.first}/0`, {
       headers: { cookie: officialCookie },
       redirect: "manual",
@@ -413,6 +393,40 @@ describe("inspection rule reference API", () => {
     }
   });
 
+  it("preserves a concurrent review under the same key while an import reads the catalog", { timeout: 5000 }, async () => {
+    const db = created.db;
+    const before = db.prepare("SELECT id, rule_refs FROM sheet_template WHERE id IN (?, ?)").all(ids.first, ids.second);
+    const gate = { started: deferred(), release: deferred() };
+    const template = [{ subcategories: [{ groups: [{ items: [
+      { field_key: "brake-light", rule_refs: { status: "verified", references: [{
+        edition: YEAR, document: "formula-technical", rule_key: "formula-technical.brake-light",
+        clause_id: "formula-technical-10-9", citation: "제10조 9항", source_hash: HASH_A,
+      }] } },
+      { field_key: "operations-check", rule_refs: { status: "needs_review", references: [] } },
+    ] }] }] }];
+    const update = db.prepare("UPDATE sheet_template SET rule_refs = ? WHERE id = ?");
+    const concurrent = JSON.stringify({ status: "no_direct_rule", references: [] });
+    update.run(JSON.stringify({ status: "needs_review", references: [] }), ids.second);
+    catalogNow += 101;
+    rulesFetchGate = gate;
+    try {
+      const pending = client.post("/api/sheet/template/rule-refs/import", {
+        cookie: chiefCookie, body: { year: YEAR, template },
+      });
+      await gate.started.promise;
+      update.run(concurrent, ids.second);
+      gate.release.resolve();
+      assert.equal((await pending).status, 409);
+      const read = db.prepare("SELECT rule_refs FROM sheet_template WHERE id = ?");
+      assert.equal(read.get(ids.second).rule_refs, concurrent);
+      assert.equal(read.get(ids.first).rule_refs, before.find(row => row.id === ids.first).rule_refs);
+    } finally {
+      gate.release.resolve();
+      rulesFetchGate = null;
+      for (const row of before) update.run(row.rule_refs, row.id);
+    }
+  });
+
   it("rejects a reference-only import when the field-key set changes during catalog loading", { timeout: 5000 }, async () => {
     const db = created.db;
     const gate = { started: deferred(), release: deferred() };
@@ -462,6 +476,7 @@ describe("inspection rule reference API", () => {
   });
 
   it("downgrades changed content during explicit revalidation and then denies redirect", async () => {
+    await linkBrakeLight();
     payload = catalogPayload(HASH_B, "formula-technical-12-1");
     const response = await client.post("/api/sheet/template/rule-refs/revalidate", {
       cookie: chiefCookie, body: { year: YEAR },
@@ -480,6 +495,7 @@ describe("inspection rule reference API", () => {
   });
 
   it("syncs only undecided targets by stable field key", async () => {
+    payload = catalogPayload(HASH_B, "formula-technical-12-1");
     const sourceRefs = {
       status: "verified",
       references: [{

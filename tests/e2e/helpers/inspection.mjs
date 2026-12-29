@@ -1,5 +1,11 @@
-import { getChecktableConfig, getInspectionItemState } from "../../../competition/modules/inspection/lib/item-status.mjs";
+import { categoryReview, getChecktableConfig, getInspectionItemState } from "../../../competition/modules/inspection/lib/item-status.mjs";
 import { BASE_URL, getAuthCookie } from "./auth.mjs";
+
+export async function reviewCategory(page, year, teamNum, category) {
+  const data = await page.request.get(`/competition/api/v1/inspection/sheet/data/${year}/${teamNum}`);
+  if (!data.ok()) throw new Error(`Could not read inspection sheet: ${data.status()}`);
+  return categoryReview(category, await data.json());
+}
 
 function responseItems(category) {
   return (category.subcategories || []).flatMap((subcategory) =>

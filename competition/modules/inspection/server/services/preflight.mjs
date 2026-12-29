@@ -1,4 +1,4 @@
-import { isTeamActive } from "../../../../lib/team-status.mjs";
+import { createTeamPreflight } from "../../../../lib/team-status.mjs";
 
 export function createInspectionPreflight({ logger, dbRun, db }) {
   function auditRejection(req, action, detail, target) {
@@ -14,46 +14,7 @@ export function createInspectionPreflight({ logger, dbRun, db }) {
     );
   }
 
-  function teamPreflight(req, res, { action, year, teamNum, missingStatus = 409 }) {
-    const result = dbRun(() => isTeamActive(db, year, teamNum));
-    if (!result.success) {
-      auditRejection(
-        req,
-        action,
-        {
-          error: result.internalError || result.error,
-          phase: "canonical_team_lookup",
-          year,
-          team_num: teamNum,
-        },
-        `#${teamNum}`,
-      );
-      res.status(500).send("팀 활성 상태를 확인할 수 없습니다.");
-      return false;
-    }
-    if (!result.result) {
-      auditRejection(
-        req,
-        action,
-        {
-          error: "inactive_or_missing_team",
-          phase: "canonical_team_lookup",
-          year,
-          team_num: teamNum,
-        },
-        `#${teamNum}`,
-      );
-      res
-        .status(missingStatus)
-        .send(
-          missingStatus === 404
-            ? "엔트리를 찾을 수 없습니다."
-            : "비활성화된 엔트리는 수정할 수 없습니다.",
-        );
-      return false;
-    }
-    return true;
-  }
+  const teamPreflight = createTeamPreflight({ db, dbRun, logger });
 
   function templateNodePreflight(req, res, { action, id, columns }) {
     const result = dbRun(() =>

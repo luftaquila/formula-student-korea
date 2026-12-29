@@ -178,6 +178,11 @@ stored values. Mismatches return `409 INSPECTION_STALE_WRITE` without persistenc
 the UI discards stale edits and requests a refresh. Browser saves for each field
 are serialized. No numeric versions, local-storage drafts, or conflict merging.
 
+PASS uses the category result and response values visible at confirmation,
+including pending local edits. After those edits drain, the server checks
+completeness and compares the review inside the result write transaction.
+Stopwatches, computed fields, memos and other categories are outside the review.
+
 ## Inspection rule references
 
 `sheet_template.rule_refs` links stable item `field_key` values to cross-edition

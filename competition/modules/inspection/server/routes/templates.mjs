@@ -1,36 +1,28 @@
 import { serializeCalculationConfig } from "../../lib/calculations.mjs";
-import { randomUUID } from "node:crypto";
-import {
-  EMPTY_RULE_REFS,
-  parseStoredRuleRefs,
-  transitionRuleRefs,
-  serializeRuleRefs,
-  validateRuleRefs,
-  RuleCatalogError,
-} from "../../lib/rule-refs.mjs";
-import { isCompetitionPreparationYear } from "../../../../../shared/common/competition-year.mjs";
+import { importedReference } from "../services/rule-plan.mjs";
+import { RuleCatalogError } from "../../lib/rule-refs.mjs";
+import { normalizeExcludedTypes, TEMPLATE_ANSWER_TYPES } from "../services/templates.mjs";
+import { copyTemplateRows, importTemplateRows, insertTemplateRows, newTemplateRow } from "../services/template-rows.mjs";
+import { competitionYearOrNull, isCompetitionPreparationYear } from "../../../../../shared/common/competition-year.mjs";
 
 export function registerTemplatesRoutes({
   app,
+  write,
   dbRun,
   getTemplateTree,
   logger,
-  TEMPLATE_LEVELS,
-  TEMPLATE_ANSWER_TYPES,
-  normalizeExcludedTypes,
   db,
   validateStoredCalculationGraph,
   templateNodePreflight,
   normalizeStoredCounterAnswer,
   rulesCatalog,
-  flattenTemplateRuleRefs,
-  ruleRefsForInput,
+  catalogRelease,
   ruleCatalogFailure,
   invalidRuleRefs,
 }) {
   // GET /api/sheet/template - 연도별 템플릿 트리 반환
   app.get("/api/sheet/template", (req, res) => {
-    const year = Number(req.query.year);
+    const year = competitionYearOrNull(req.query.year);
     if (!year) return res.status(400).send("연도를 지정해야 합니다.");
 
     const result = dbRun(() => getTemplateTree(year, req));
@@ -48,79 +40,26 @@ export function registerTemplatesRoutes({
   });
 
   // POST /api/sheet/template - 노드 생성
-  app.post("/api/sheet/template", (req, res) => {
-    const {
-      year,
-      level,
-      parent_id,
-      name,
-      sort_order,
-      answer_type,
-      remarks,
-      unit,
-      pdf_include,
-      excluded_types,
-      calculation,
-    } = req.body;
+  app.post("/api/sheet/template", write.body, (req, res) => {
+    const { year, level, name } = req.body;
     if (!year || !level || !name) return res.status(400).send("필수 필드가 누락되었습니다.");
-    if (!TEMPLATE_LEVELS.includes(level))
-      return res.status(400).send("올바르지 않은 level 값입니다.");
-    if (answer_type && !TEMPLATE_ANSWER_TYPES.includes(answer_type))
-      return res.status(400).send("올바르지 않은 answer_type 값입니다.");
-    const excluded = excluded_types === undefined ? "" : normalizeExcludedTypes(excluded_types);
-    if (excluded === null) return res.status(400).send("올바르지 않은 excluded_types 값입니다.");
-    if (calculation && (level !== "item" || answer_type !== "number")) {
-      return res.status(400).send("숫자 문항에만 계산을 설정할 수 있습니다.");
-    }
-    let storedCalculation = "";
+    let row;
     try {
-      storedCalculation = serializeCalculationConfig(calculation);
-    } catch (e) {
-      return res.status(400).send(e.message);
+      row = newTemplateRow(req.body);
+    } catch (error) {
+      logger.warn(req, "template.create", { error: error.message, year, level }, String(name));
+      return res.status(400).send(error.message);
     }
-    const fieldKey = level === "item" ? `item-${randomUUID()}` : "";
-
-    const result = dbRun(() =>
-      db.transaction(() => {
-        const info = db
-          .prepare(
-            "INSERT INTO sheet_template (year, level, parent_id, sort_order, name, answer_type, remarks, unit, pdf_include, excluded_types, field_key, calculation, rule_refs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-          )
-          .run(
-            year,
-            level,
-            parent_id || null,
-            sort_order || 0,
-            name,
-            answer_type || null,
-            remarks || "",
-            unit || "",
-            pdf_include ?? 1,
-            excluded,
-            fieldKey,
-            storedCalculation,
-            JSON.stringify(EMPTY_RULE_REFS),
-          );
-        validateStoredCalculationGraph(year);
-        return info;
-      })(),
-    );
-
-    if (!result.success) {
-      logger.warn(
-        req,
-        "template.create",
-        { error: result.internalError || result.error, year },
-        name,
-      );
-      return res.status(result.status).send(result.error);
-    }
+    const result = dbRun(() => db.transaction(() =>
+      insertTemplateRows(db, year, [row], validateStoredCalculationGraph),
+    )());
+    if (!result.success) return logger.dbFailure(req, res, result, "template.create", name, { year, level });
     logger.log(req, "template.create", { year, level }, name);
-    res.json({ id: result.result.lastInsertRowid, field_key: fieldKey });
+    res.json({ id: result.result, field_key: row.field_key });
   });
 
   // PUT /api/sheet/template/:id - 노드 수정
-  app.put("/api/sheet/template/:id", (req, res) => {
+  app.put("/api/sheet/template/:id", write.template, (req, res) => {
     const id = Number(req.params.id);
     // 수정 가능 필드는 아래 구조 분해로 고정된다 — body의 다른 키는 도달 불가
     const {
@@ -285,7 +224,7 @@ export function registerTemplatesRoutes({
   });
 
   // DELETE /api/sheet/template/:id - 노드 삭제 (CASCADE)
-  app.delete("/api/sheet/template/:id", (req, res) => {
+  app.delete("/api/sheet/template/:id", write.template, (req, res) => {
     const id = Number(req.params.id);
     const node = templateNodePreflight(req, res, {
       action: "template.delete",
@@ -325,7 +264,7 @@ export function registerTemplatesRoutes({
   });
 
   // POST /api/sheet/template/reorder - 형제 노드 순서 변경
-  app.post("/api/sheet/template/reorder", (req, res) => {
+  app.post("/api/sheet/template/reorder", write.reorder, (req, res) => {
     const { items } = req.body;
     const rejectReorder = (status, message, context = {}) => {
       logger.warn(
@@ -437,7 +376,7 @@ export function registerTemplatesRoutes({
   });
 
   // POST /api/sheet/template/copy - 연도간 템플릿 복사
-  app.post("/api/sheet/template/copy", async (req, res) => {
+  app.post("/api/sheet/template/copy", write.copy, async (req, res) => {
     const { from_year, to_year } = req.body;
     if (!from_year || !to_year) return res.status(400).send("from_year, to_year가 필요합니다.");
 
@@ -495,65 +434,16 @@ export function registerTemplatesRoutes({
       }
     }
 
-    const result = dbRun(() => {
-      const existing = db
-        .prepare("SELECT COUNT(*) as cnt FROM sheet_template WHERE year = ?")
-        .get(to_year);
-      if (existing.cnt > 0) throw { status: 400, message: "대상 연도에 이미 템플릿이 존재합니다." };
-
-      const rows = db
-        .prepare("SELECT * FROM sheet_template WHERE year = ? ORDER BY id")
-        .all(from_year);
-      if (!rows.length) throw { status: 400, message: "원본 연도에 템플릿이 없습니다." };
-
-      return db.transaction(() => {
-        const idMap = {};
-        const stmt = db.prepare(
-          "INSERT INTO sheet_template (year, level, parent_id, sort_order, name, answer_type, remarks, unit, pdf_include, excluded_types, field_key, calculation, rule_refs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        );
-        const reasons = {};
-        const statuses = { verified: 0, needs_review: 0, no_direct_rule: 0 };
-        for (const r of rows) {
-          const newParent = r.parent_id ? idMap[r.parent_id] : null;
-          let nextRuleRefs = EMPTY_RULE_REFS;
-          let reason = "not_item";
-          if (r.level === "item") {
-            const source = parseStoredRuleRefs(r.rule_refs, Number(from_year));
-            if (source.status === "no_direct_rule") {
-              nextRuleRefs = { status: "no_direct_rule", references: [] };
-              reason = "no_direct_rule";
-            } else if (targetCatalog) {
-              const transitioned = transitionRuleRefs(source, targetCatalog);
-              ({ reason, ...nextRuleRefs } = transitioned);
-            } else {
-              nextRuleRefs = { status: "needs_review", references: [] };
-              reason = "catalog_unavailable";
-            }
-            statuses[nextRuleRefs.status] += 1;
-            reasons[reason] = (reasons[reason] || 0) + 1;
-          }
-          // 유형 제외 설정은 이름 기준이므로 연도가 달라도 그대로 옮겨진다.
-          const info = stmt.run(
-            to_year,
-            r.level,
-            newParent,
-            r.sort_order,
-            r.name,
-            r.answer_type,
-            r.remarks,
-            r.unit || "",
-            r.pdf_include ?? 1,
-            r.excluded_types || "",
-            r.field_key || "",
-            r.calculation || "",
-            serializeRuleRefs(nextRuleRefs, r.level === "item" ? Number(to_year) : undefined),
-          );
-          idMap[r.id] = info.lastInsertRowid;
-        }
-        validateStoredCalculationGraph(to_year);
-        return { statuses, reasons };
-      })();
-    });
+    const result = dbRun(() => db.transaction(() => {
+      if (db.prepare("SELECT 1 FROM sheet_template WHERE year = ? LIMIT 1").get(to_year)) {
+        throw { status: 400, message: "대상 연도에 이미 템플릿이 존재합니다." };
+      }
+      const source = db.prepare("SELECT * FROM sheet_template WHERE year = ? ORDER BY id").all(from_year);
+      if (!source.length) throw { status: 400, message: "원본 연도에 템플릿이 없습니다." };
+      const { rows, statuses, reasons } = copyTemplateRows(source, Number(from_year), targetCatalog);
+      insertTemplateRows(db, to_year, rows, validateStoredCalculationGraph);
+      return { statuses, reasons };
+    })());
 
     if (!result.success) {
       logger.warn(req, "template.copy", {
@@ -570,6 +460,7 @@ export function registerTemplatesRoutes({
       catalog_required: catalogRequired,
       catalog_available: Boolean(targetCatalog),
       catalog_error: catalogError?.code,
+      ...catalogRelease(targetCatalog),
     });
     res
       .status(201)
@@ -583,141 +474,39 @@ export function registerTemplatesRoutes({
   });
 
   // POST /api/sheet/template/import - JSON 파일로 템플릿 가져오기
-  app.post("/api/sheet/template/import", async (req, res) => {
+  app.post("/api/sheet/template/import", write.body, async (req, res) => {
     const { year, template } = req.body;
     if (!year || !Array.isArray(template))
       return res.status(400).send("year, template 배열이 필요합니다.");
 
-    let importedRuleRefs;
+    let rows;
     try {
-      const flattened = flattenTemplateRuleRefs(template, {
-        requireFieldKeys: false,
-        requireRuleRefs: false,
-      });
-      const needsCatalog = flattened.some(({ value }) => value?.references?.length);
-      const catalog = needsCatalog ? await rulesCatalog.load(Number(year)) : null;
-      importedRuleRefs = new Map(
-        flattened.map(({ fieldKey, value }) => [
-          fieldKey,
-          catalog
-            ? ruleRefsForInput(value, catalog)
-            : validateRuleRefs(value, { edition: Number(year) }),
-        ]),
-      );
+      rows = importTemplateRows(template);
+    } catch (error) {
+      logger.warn(req, "template.import", { error: error.message, phase: "template_validation", year });
+      return res.status(400).send(error.message);
+    }
+    let catalog = null;
+    try {
+      if (rows.some(row => row.rule_refs.references.length)) {
+        catalog = await rulesCatalog.load(Number(year));
+        for (const row of rows) {
+          if (row.level !== "item") continue;
+          const { status, references } = importedReference(row.rule_refs, catalog);
+          row.rule_refs = { status, references };
+        }
+      }
     } catch (error) {
       if (error instanceof RuleCatalogError)
         return ruleCatalogFailure(req, res, "template.import", error, { year });
       return invalidRuleRefs(req, res, "template.import", error, { year });
     }
 
-    const result = dbRun(() => {
-      const stmt = db.prepare(
-        "INSERT INTO sheet_template (year, level, parent_id, sort_order, name, answer_type, remarks, unit, pdf_include, excluded_types, field_key, calculation, rule_refs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      );
-
-      return db.transaction(() => {
-        const replaced = db
-          .prepare("DELETE FROM sheet_template WHERE year = ? AND level = 'category'")
-          .run(year).changes;
-        for (let ci = 0; ci < template.length; ci++) {
-          const cat = template[ci];
-          // 다른 필드와 마찬가지로 잘못된 값은 기본값으로 흘려보낸다 — 가져오기 전체를 실패시키지 않는다.
-          const excluded = normalizeExcludedTypes(cat.excluded_types) ?? "";
-          const catInfo = stmt.run(
-            year,
-            "category",
-            null,
-            ci,
-            cat.name,
-            null,
-            cat.remarks || "",
-            "",
-            cat.pdf_include ?? 1,
-            excluded,
-            "",
-            "",
-            JSON.stringify(EMPTY_RULE_REFS),
-          );
-          const catId = catInfo.lastInsertRowid;
-
-          if (!Array.isArray(cat.subcategories)) continue;
-          for (let si = 0; si < cat.subcategories.length; si++) {
-            const sub = cat.subcategories[si];
-            const subInfo = stmt.run(
-              year,
-              "subcategory",
-              catId,
-              si,
-              sub.name,
-              null,
-              sub.remarks || "",
-              "",
-              1,
-              "",
-              "",
-              "",
-              JSON.stringify(EMPTY_RULE_REFS),
-            );
-            const subId = subInfo.lastInsertRowid;
-
-            if (!Array.isArray(sub.groups)) continue;
-            for (let gi = 0; gi < sub.groups.length; gi++) {
-              const grp = sub.groups[gi];
-              const grpInfo = stmt.run(
-                year,
-                "group",
-                subId,
-                gi,
-                grp.name,
-                null,
-                grp.remarks || "",
-                "",
-                1,
-                "",
-                "",
-                "",
-                JSON.stringify(EMPTY_RULE_REFS),
-              );
-              const grpId = grpInfo.lastInsertRowid;
-
-              if (!Array.isArray(grp.items)) continue;
-              for (let ii = 0; ii < grp.items.length; ii++) {
-                const item = grp.items[ii];
-                let storedCalculation = "";
-                try {
-                  storedCalculation = serializeCalculationConfig(item.calculation);
-                } catch (e) {
-                  throw { status: 400, message: `${item.name || "이름 없는 문항"}: ${e.message}` };
-                }
-                const fieldKey = item.field_key || `item-${randomUUID()}`;
-                const ruleRefs = importedRuleRefs.get(fieldKey) || EMPTY_RULE_REFS;
-                stmt.run(
-                  year,
-                  "item",
-                  grpId,
-                  ii,
-                  item.name,
-                  item.answer_type || "passfail",
-                  item.remarks || "",
-                  item.unit || "",
-                  1,
-                  "",
-                  fieldKey,
-                  storedCalculation,
-                  serializeRuleRefs(ruleRefs, Number(year)),
-                );
-              }
-            }
-          }
-        }
-        try {
-          validateStoredCalculationGraph(year);
-        } catch (e) {
-          throw { status: 400, message: e.message };
-        }
-        return { replaced };
-      })();
-    });
+    const result = dbRun(() => db.transaction(() => {
+      const replaced = db.prepare("DELETE FROM sheet_template WHERE year = ? AND level = 'category'").run(year).changes;
+      insertTemplateRows(db, year, rows, validateStoredCalculationGraph);
+      return { replaced };
+    })());
 
     if (!result.success) {
       logger.warn(req, "template.import", { error: result.internalError || result.error, year });
@@ -727,6 +516,7 @@ export function registerTemplatesRoutes({
       year,
       replaced_categories: result.result.replaced,
       imported_categories: template.length,
+      ...catalogRelease(catalog),
     });
     res.status(201).send();
   });

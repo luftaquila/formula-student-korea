@@ -1,7 +1,7 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { expectCompactTeamIdentity, storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
-import { completeInspectionCategory, restoreInspectionAnswers } from "../helpers/inspection.mjs";
+import { expectCompactTeamIdentity, storageStatePath } from "../helpers/utils.mjs";
+import { completeInspectionCategory, restoreInspectionAnswers, reviewCategory } from "../helpers/inspection.mjs";
 
 const YEAR = currentCompetitionYear();
 
@@ -10,7 +10,6 @@ test.describe("Inspection summary dashboard", () => {
 
   test("renders team list with all seeded entries", async ({ page }) => {
     await page.goto("/inspection");
-    await waitForPageReady(page);
 
     // Verify the page title/header
     await expect(page.locator("h3")).toContainText("검차 시트");
@@ -36,7 +35,6 @@ test.describe("Inspection summary dashboard", () => {
 
   test("renders category columns in the table header", async ({ page }) => {
     await page.goto("/inspection");
-    await waitForPageReady(page);
 
     const table = page.locator(".sheet-table");
     const headers = table.locator("thead th");
@@ -52,7 +50,6 @@ test.describe("Inspection summary dashboard", () => {
 
   test("opens the selected category when a team result cell is clicked", async ({ page }) => {
     await page.goto("/inspection");
-    await waitForPageReady(page);
 
     const table = page.locator(".sheet-table");
     const chassisHeader = table.locator("thead .col-result").filter({ hasText: "샤시 검차" });
@@ -70,7 +67,6 @@ test.describe("Inspection summary dashboard", () => {
 
   test("remembers the selected vehicle type filter", async ({ page }) => {
     await page.goto("/inspection");
-    await waitForPageReady(page);
 
     const filter = page.getByTestId("inspection-team-type-filter");
     const checkboxes = filter.locator('input[type="checkbox"]');
@@ -89,7 +85,6 @@ test.describe("Inspection summary dashboard", () => {
     expect(JSON.parse(await page.evaluate(() => localStorage.getItem("inspection-team-type-filter")))).toMatchObject({ EV: true });
 
     await page.reload();
-    await waitForPageReady(page);
     await expect(filter.locator('input[value="EV"]')).toBeChecked();
     for (const checkbox of await filter.locator('input[type="checkbox"]:not([value="EV"])').all()) {
       await expect(checkbox).not.toBeChecked();
@@ -120,7 +115,6 @@ test.describe("Inspection summary dashboard", () => {
     );
     await page.goto("/inspection");
     await summaryLoaded;
-    await waitForPageReady(page);
 
     const rows = page.locator(".sheet-table tbody tr.clickable-row");
     const passRate = page.locator(".sheet-table thead .category-pass-rate").first();
@@ -156,7 +150,6 @@ test.describe("Inspection summary dashboard", () => {
     );
     await page.goto("/inspection");
     await summaryLoaded;
-    await waitForPageReady(page);
 
     const table = page.locator(".sheet-table");
     const hiddenHeader = table.locator(`thead th.col-result[data-category-id="${hiddenCategoryId}"]`);
@@ -174,7 +167,6 @@ test.describe("Inspection summary dashboard", () => {
   test("combines entry, team, and vehicle type into one compact mobile column", async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 640 });
     await page.goto("/inspection");
-    await waitForPageReady(page);
 
     const table = page.locator(".sheet-table");
     const stickyHeader = page.getByTestId("inspection-team-sticky-header");
@@ -195,7 +187,6 @@ test.describe("Inspection summary dashboard", () => {
   test("uses the compact identity column on desktop too", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.goto("/inspection");
-    await waitForPageReady(page);
 
     const table = page.locator(".sheet-table");
     const row = table.locator("tbody tr.clickable-row").first();
@@ -223,7 +214,6 @@ test.describe("Inspection summary dashboard", () => {
     });
 
     await page.goto("/inspection");
-    await waitForPageReady(page);
     const row = page.locator(".sheet-table tbody tr.clickable-row").filter({ hasText: "서울대학교" });
     await page.setViewportSize({ width: 320, height: 640 });
     const preview = row.getByText("김검차, 이검차", { exact: true });
@@ -287,15 +277,16 @@ test.describe("Inspection summary dashboard", () => {
     });
 
     // Set category result to PASS for the team
-    await apiPage.request.put("/competition/api/v1/inspection/sheet/category-result", {
-      data: { year: YEAR, team_num: TEAM, category_id: firstCatId, result: "PASS" },
+    const review = await reviewCategory(apiPage, YEAR, TEAM, firstCategory);
+    const result = await apiPage.request.put("/competition/api/v1/inspection/sheet/category-result", {
+      data: { year: YEAR, team_num: TEAM, category_id: firstCatId, result: "PASS", ...review },
     });
+    expect(result.status()).toBe(200);
 
     await context.close();
 
     // Now navigate to summary and verify the badge on this team's row
     await page.goto("/inspection");
-    await waitForPageReady(page);
 
     const table = page.locator(".sheet-table");
     const teamRow = table.locator("tbody tr.clickable-row").filter({ hasText: TEAM_UNIV });
@@ -320,7 +311,6 @@ test.describe("Inspection summary dashboard", () => {
 
   test("filters teams using search input", async ({ page }) => {
     await page.goto("/inspection");
-    await waitForPageReady(page);
 
     const searchInput = page.locator('.filter-input[placeholder*="엔트리"]');
     const table = page.locator(".sheet-table");
@@ -352,7 +342,6 @@ test.describe("Inspection summary dashboard", () => {
 
   test("navigates to team sheet on row click", async ({ page }) => {
     await page.goto("/inspection");
-    await waitForPageReady(page);
 
     const table = page.locator(".sheet-table");
 
@@ -362,7 +351,6 @@ test.describe("Inspection summary dashboard", () => {
 
     // Should navigate to the sheet detail page
     await page.waitForURL(`**/inspection/${YEAR}/1`);
-    await waitForPageReady(page);
 
     // Verify we're on the detail page
     await expect(page.locator(".team-header")).toContainText("#1");
@@ -371,7 +359,6 @@ test.describe("Inspection summary dashboard", () => {
 
   test("shows empty badge placeholders for teams without results", async ({ page }) => {
     await page.goto("/inspection");
-    await waitForPageReady(page);
 
     const table = page.locator(".sheet-table");
 

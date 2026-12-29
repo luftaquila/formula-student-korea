@@ -367,16 +367,18 @@ Preserve reviewed template exports in Git for recovery.
 including new types. Non-arrays return 400. Copy and JSON export/import preserve
 it; non-category levels always return `[]`.
 
+Full imports use the hierarchy category → subcategory → group → item. An omitted child list means no children. When present, each list must be an array at the correct level. Names are required. Omitted legacy item fields get a generated key, `passfail` answer type, and empty `needs_review` references. Invalid exclusions, duplicate keys, malformed references and invalid calculation graphs return 400 before replacement. Reference-only imports return 409 if the item IDs, keys or reviews change while the catalog loads.
+
 ### Sheet Data
 
 | Method | Path | Role | Request | Response | Description |
 |--------|------|------|---------|----------|-------------|
 | GET | `/sheet/summary` | `inspection.operate` | `?year=` | `{ categories: [{ id, name, excluded_types }], teams }` | All teams' category-level results and automatic inspector-name arrays |
 | GET | `/sheet/bulk-answers` | `inspection.operate` | `?year=&item_ids=1,2,3` | `{ team_num: { item_id: value } }` | Bulk answer values for specific items |
-| GET | `/sheet/data/:year/:num` | `inspection.operate` | — | `{ answers, results, inspectors }` | Full sheet data; `inspectors[category_id]` is an array of real names and each answer has independent answer/memo update metadata |
-| PUT | `/sheet/answer` | `inspection.operate` | `{ year, team_num, item_id, value, expectedValue }` | `{ value, updated_at, updated_by }` | Save only if the stored answer still equals the caller's last-read value; `passfail` items accept `PASS`, `FAIL`, `N/A`, or an empty value |
-| PUT | `/sheet/memo` | `inspection.operate` | `{ year, team_num, item_id, memo, expectedMemo }` | `{ memo, updated_at, updated_by }` | Save only if the stored memo still equals the caller's last-read memo |
-| PUT | `/sheet/category-result` | `inspection.operate` | `{ year, team_num, category_id, result }` | 200 | Upsert category PASS/FAIL (broadcasts SSE); PASS returns 409 until every response item is complete, while FAIL and clearing remain available |
+| GET | `/sheet/data/:year/:num` | `inspection.operate` | — | `{ team_id, answers, results, inspectors }` | Full sheet data; `inspectors[category_id]` is an array of real names and each answer has independent answer/memo update metadata |
+| PUT | `/sheet/answer` | `inspection.operate` | `{ year, team_num, team_id?, item_id, value, expectedValue }` | `{ value, updated_at, updated_by }` | Save only if the stored answer still equals the caller's last-read value; `passfail` items accept `PASS`, `FAIL`, `N/A`, or an empty value |
+| PUT | `/sheet/memo` | `inspection.operate` | `{ year, team_num, team_id?, item_id, memo, expectedMemo }` | `{ memo, updated_at, updated_by }` | Save only if the stored memo still equals the caller's last-read memo |
+| PUT | `/sheet/category-result` | `inspection.operate` | `{ year, team_num, team_id?, category_id, result, expectedResult?, expectedAnswers? }` | 200 | PASS requires the prior category result (empty string if unset) and all reviewed response values keyed by item ID. Incomplete, missing or stale reviews return 409. FAIL and clearing need no review. Successful writes broadcast SSE. |
 
 There are no answer or memo version numbers. If `expectedValue` or `expectedMemo` differs from the stored value, the server returns `409 { code: "INSPECTION_STALE_WRITE", current }` and persists nothing. The browser discards the stale local value and instructs the operator to refresh and retry.
 

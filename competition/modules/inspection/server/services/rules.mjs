@@ -1,13 +1,9 @@
 import {
   createRulesCatalog,
   DEFAULT_RULES_BASE_URL,
-  validateRuleRefs,
-  transitionRuleRefs,
-  resolveRuleKeys,
-  refsFromRules,
-  EMPTY_RULE_REFS,
   parseStoredRuleRefs,
 } from "../../lib/rule-refs.mjs";
+import { readResponseBytes } from "../../lib/read-response.mjs";
 import { serialize, serializeOuter } from "parse5";
 
 export function createRuleReferenceService({ options, parseRuleDocument, logger, dbRun, db }) {
@@ -62,58 +58,6 @@ export function createRuleReferenceService({ options, parseRuleDocument, logger,
       catalog_site_tag: catalog.deployment.site_tag,
       catalog_releases: catalog.documents.map((doc) => doc.release_tag),
     };
-  }
-
-  function ruleRefsForInput(value, catalog) {
-    const parsed = validateRuleRefs(value);
-    if (parsed.status === "no_direct_rule") return { status: "no_direct_rule", references: [] };
-    if (!parsed.references.length) return { status: "needs_review", references: [] };
-    if (parsed.status === "verified") {
-      // Follow stable keys across both annual and same-edition revisions. An imported
-      // verification remains valid only when every clause still has the reviewed text.
-      const { reason, ...transitioned } = transitionRuleRefs(parsed, catalog);
-      return transitioned;
-    }
-    const rules = resolveRuleKeys(
-      catalog,
-      parsed.references.map((ref) => ref.rule_key),
-    );
-    return refsFromRules("needs_review", rules);
-  }
-
-  function flattenTemplateRuleRefs(
-    template,
-    { requireFieldKeys = true, requireRuleRefs = true } = {},
-  ) {
-    if (!Array.isArray(template)) throw new Error("template 배열이 필요합니다.");
-    const result = [];
-    const list = (value) => (Array.isArray(value) ? value : []);
-    for (const category of template) {
-      for (const subcategory of list(category?.subcategories)) {
-        for (const group of list(subcategory?.groups)) {
-          for (const item of list(group?.items)) {
-            if (
-              requireFieldKeys &&
-              (typeof item?.field_key !== "string" || !item.field_key.trim())
-            ) {
-              throw new Error("모든 문항에 field_key가 필요합니다.");
-            }
-            if (requireRuleRefs && item.rule_refs === undefined)
-              throw new Error(`${item.field_key}: rule_refs가 필요합니다.`);
-            if (typeof item?.field_key === "string" && item.field_key.trim()) {
-              result.push({
-                fieldKey: item.field_key.trim(),
-                value: item.rule_refs ?? EMPTY_RULE_REFS,
-              });
-            }
-          }
-        }
-      }
-    }
-    const keys = result.map((item) => item.fieldKey);
-    if (new Set(keys).size !== keys.length)
-      throw new Error("가져오기 파일에 중복 field_key가 있습니다.");
-    return result;
   }
 
   // `원문` 링크는 새 탭으로 직접 열리므로, 브라우저 탐색에는 JSON 대신 읽을 수 있는
@@ -304,28 +248,9 @@ export function createRuleReferenceService({ options, parseRuleDocument, logger,
       ) {
         throw new Error("규정 페이지가 HTML을 반환하지 않았습니다.");
       }
-      const declared = Number(response.headers?.get?.("content-length"));
-      if (Number.isFinite(declared) && declared > maxBytes)
-        throw new Error("규정 페이지 응답이 너무 큽니다.");
-      if (!response.body?.getReader) {
-        const body = Buffer.from(await response.arrayBuffer());
-        if (body.byteLength > maxBytes) throw new Error("규정 페이지 응답이 너무 큽니다.");
-        return body.toString("utf8");
-      }
-      const reader = response.body.getReader();
-      const chunks = [];
-      let size = 0;
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.byteLength;
-        if (size > maxBytes) {
-          await reader.cancel();
-          throw new Error("규정 페이지 응답이 너무 큽니다.");
-        }
-        chunks.push(Buffer.from(value));
-      }
-      return Buffer.concat(chunks, size).toString("utf8");
+      const body = await readResponseBytes(response, maxBytes,
+        () => new Error("규정 페이지 응답이 너무 큽니다."));
+      return body.toString("utf8");
     } finally {
       clearTimeout(timeout);
     }
@@ -391,8 +316,6 @@ export function createRuleReferenceService({ options, parseRuleDocument, logger,
     ruleCatalogFailure,
     invalidRuleRefs,
     catalogRelease,
-    ruleRefsForInput,
-    flattenTemplateRuleRefs,
     ruleLinkFailure,
     resolveSheetRules,
     cacheRulePage,

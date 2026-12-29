@@ -21,6 +21,7 @@ export function createSaveQueue({
   makeMutationId = defaultMutationId,
 }) {
   const entries = new Map();
+  let disposed = false;
 
   function entryFor(id) {
     if (!entries.has(id)) entries.set(id, {
@@ -57,7 +58,7 @@ export function createSaveQueue({
 
   function setState(id, entry, state, detail = null) {
     entry.state = state;
-    onState?.(id, state, detail);
+    if (!disposed) onState?.(id, state, detail);
   }
 
   async function run(id) {
@@ -80,9 +81,9 @@ export function createSaveQueue({
         const response = await save(id, request);
         if (entry.inFlight !== active) return undefined;
         entry.inFlight = null;
-        if (!active.echoed) rememberCompletedMutation(entry, mutationId);
+        if (!disposed && !active.echoed) rememberCompletedMutation(entry, mutationId);
         entry.expected = responseValue(response);
-        onSaved?.(id, response, value);
+        if (!disposed) onSaved?.(id, response, value);
         if (entry.pending || entry.desired !== value) {
           entry.pending = true;
           return run(id);
@@ -97,11 +98,11 @@ export function createSaveQueue({
           entry.desired = undefined;
           entry.expected = currentValue(error.data.current);
           setState(id, entry, "idle");
-          onStale?.(id, error.data.current);
+          if (!disposed) onStale?.(id, error.data.current);
         } else {
           entry.pending = true;
           setState(id, entry, "error", error);
-          onError?.(id, error);
+          if (!disposed) onError?.(id, error);
         }
         return undefined;
       }
@@ -111,6 +112,7 @@ export function createSaveQueue({
   }
 
   function enqueue(id, value, { expected, immediate = false } = {}) {
+    if (disposed) return;
     const entry = entryFor(id);
     if (!entry.pending && !entry.inFlight) entry.expected = expected;
     entry.desired = value;
@@ -136,6 +138,7 @@ export function createSaveQueue({
   }
 
   function retry(id) {
+    if (disposed) return;
     const entry = entryFor(id);
     entry.pending = true;
     return run(id);
@@ -175,10 +178,25 @@ export function createSaveQueue({
     entry.desired = undefined;
     entry.expected = currentValue(current);
     setState(id, entry, "idle");
-    onStale?.(id, current);
+    if (!disposed) onStale?.(id, current);
   }
 
-  return { enqueue, flush, flushAll, retry, isOwnMutation, isDirty, dirtyIds, acceptRemote, rejectForRemote };
+  async function dispose({ discard = false } = {}) {
+    if (disposed) return;
+    disposed = true;
+    for (const entry of entries.values()) {
+      clearTimeout(entry.timer);
+      for (const timer of entry.completedMutations.values()) clearTimeout(timer);
+      entry.completedMutations.clear();
+      if (discard) entry.inFlight = null;
+    }
+    // Keep normal navigation lossless, including a newer value queued behind
+    // a running save. A replaced or deactivated team must never be retried.
+    if (!discard) await flushAll();
+    entries.clear();
+  }
+
+  return { dispose, enqueue, flush, flushAll, retry, isOwnMutation, isDirty, dirtyIds, acceptRemote, rejectForRemote };
 }
 
 function emptyServerRecord() {

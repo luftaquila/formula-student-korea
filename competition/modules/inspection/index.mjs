@@ -1,3 +1,5 @@
+import { inspectionWriteYears } from "./server/write-years.mjs";
+import { createWriteYears } from "../../lib/year-guard.mjs";
 import { parseRuleDocument } from "./server/input.mjs";
 import { createInspectionEvents } from "./server/services/events.mjs";
 import { createRuleReferenceService } from "./server/services/rules.mjs";
@@ -53,8 +55,6 @@ export function createInspectionApp(options = {}) {
     ruleCatalogFailure,
     invalidRuleRefs,
     catalogRelease,
-    ruleRefsForInput,
-    flattenTemplateRuleRefs,
     ruleLinkFailure,
     resolveSheetRules,
     cacheRulePage,
@@ -72,7 +72,7 @@ export function createInspectionApp(options = {}) {
     parseInspectorNames,
     addInspectorForItemEdit,
     validateStoredCalculationGraph,
-    getCategoryCompletion,
+    saveCategoryResult,
     getInspectionSummary,
     getBulkAnswers,
   } = createInspectionStore({ db, parseExcludedTypes: (...args) => parseExcludedTypes(...args) });
@@ -87,17 +87,17 @@ export function createInspectionApp(options = {}) {
 
   const {
     parseExcludedTypes,
-    normalizeExcludedTypes,
     getTemplateTree,
-    TEMPLATE_LEVELS,
-    TEMPLATE_ANSWER_TYPES,
     normalizeStoredCounterAnswer,
   } = createTemplateService({ db, logger });
+
+  const write = inspectionWriteYears(createWriteYears({ db, logger, check: options.assertWriteYear }));
 
   registerEventsRoutes({ app, logger, sseHandler });
 
   registerRuleReferencesRoutes({
     app,
+    write,
     rulesCatalog,
     ruleCatalogFailure,
     templateNodePreflight,
@@ -110,32 +110,28 @@ export function createInspectionApp(options = {}) {
     ruleDocumentParser,
     extractRulePageClause,
     ruleLinkFailure,
-    flattenTemplateRuleRefs,
-    ruleRefsForInput,
     catalogRelease,
   });
 
   registerTemplatesRoutes({
     app,
+    write,
     dbRun,
     getTemplateTree,
     logger,
-    TEMPLATE_LEVELS,
-    TEMPLATE_ANSWER_TYPES,
-    normalizeExcludedTypes,
     db,
     validateStoredCalculationGraph,
     templateNodePreflight,
     normalizeStoredCounterAnswer,
     rulesCatalog,
-    flattenTemplateRuleRefs,
-    ruleRefsForInput,
+    catalogRelease,
     ruleCatalogFailure,
     invalidRuleRefs,
   });
 
   registerQueriesRoutes({
     app,
+    logger,
     dbRun,
     getInspectionSummary,
     getBulkAnswers,
@@ -146,6 +142,7 @@ export function createInspectionApp(options = {}) {
 
   registerAnswersRoutes({
     app,
+    write,
     teamPreflight,
     mutationTemplatePreflight,
     dbRun,
@@ -153,7 +150,7 @@ export function createInspectionApp(options = {}) {
     addInspectorForItemEdit,
     logger,
     broadcastEvent,
-    getCategoryCompletion,
+    saveCategoryResult,
   });
 
   if (!options.skipSpaFallback) addSpaFallback(app);
