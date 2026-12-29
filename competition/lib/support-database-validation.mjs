@@ -1,3 +1,4 @@
+import { assertSQLiteIntegrity } from "./sqlite-validation.mjs";
 import { DEVICE_SCOPES, PERMISSION_KEYS } from "../../shared/common/access-control.js";
 
 const column = (name, type, notnull = 0, pk = 0, defaultValue = null) =>
@@ -585,14 +586,7 @@ export function assertSupportDatabaseSchema(db, service) {
 export function validateSupportDatabase(db, service) {
   db.pragma("query_only = ON");
   assertSupportDatabaseSchema(db, service);
-  const integrity = db.pragma("integrity_check");
-  if (integrity.length !== 1 || integrity[0].integrity_check !== "ok") {
-    throw new Error(`SQLite integrity_check failed: ${JSON.stringify(integrity.slice(0, 20))}`);
-  }
-  const foreignKeyErrors = db.pragma("foreign_key_check");
-  if (foreignKeyErrors.length) {
-    throw new Error(`SQLite foreign_key_check failed: ${JSON.stringify(foreignKeyErrors.slice(0, 20))}`);
-  }
+  assertSQLiteIntegrity(db);
   if (service === "auth") {
     const invalidRoles = db.prepare(`SELECT DISTINCT role FROM users
       WHERE role NOT IN ('student','official','admin') ORDER BY role`).all();

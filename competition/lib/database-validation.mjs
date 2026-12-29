@@ -1,3 +1,4 @@
+import { assertSQLiteIntegrity } from "./sqlite-validation.mjs";
 import crypto from "node:crypto";
 import { assertCanonicalTeamReferences, TEAM_NUMBER_REFERENCES } from "./team-references.mjs";
 
@@ -311,14 +312,7 @@ export function assertCompetitionSchema(db) {
 export function validateCompetitionDatabase(db) {
   db.pragma("query_only = ON");
   assertCompetitionSchema(db);
-  const integrity = db.pragma("integrity_check");
-  if (integrity.length !== 1 || integrity[0].integrity_check !== "ok") {
-    throw new Error(`SQLite integrity_check failed: ${JSON.stringify(integrity.slice(0, 20))}`);
-  }
-  const foreignKeyErrors = db.pragma("foreign_key_check");
-  if (foreignKeyErrors.length) {
-    throw new Error(`SQLite foreign_key_check failed: ${JSON.stringify(foreignKeyErrors.slice(0, 20))}`);
-  }
+  assertSQLiteIntegrity(db);
   assertCanonicalTeamReferences(db);
   return true;
 }

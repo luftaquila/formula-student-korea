@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import Database from "better-sqlite3";
+import { openReadOnlyDatabase } from "../lib/sqlite-validation.mjs";
 import { validateSupportDatabase } from "../lib/support-database-validation.mjs";
 
 export function validateSupportDatabaseFile(service, databasePath) {
-  const db = new Database(databasePath, { readonly: true, fileMustExist: true });
+  const db = openReadOnlyDatabase(databasePath);
   try {
     return validateSupportDatabase(db, service);
   } finally {

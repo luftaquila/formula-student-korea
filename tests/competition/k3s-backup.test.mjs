@@ -2,6 +2,8 @@ import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
+import { createRequire } from "node:module";
+const Database = createRequire(import.meta.url)("../../competition/node_modules/better-sqlite3");
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -204,5 +206,87 @@ describe("k3s coordinated backup", () => {
     await assert.rejects(createK3sBackup(fixture.dataRoot, output, { features: ALL_FEATURES }),
       /cutover marker is missing/);
     assert.equal(fs.existsSync(output), false);
+  });
+});
+
+describe("publication gates", () => {
+  for (const progress of ["short", "stalled"]) {
+    it(`handles a ${progress} upload write without releasing truncated data`, async (t) => {
+      const fixture = createFixture();
+      const output = path.join(fixture.root, "validated.zip");
+      const write = fs.writeSync;
+      let interrupted = false;
+      t.mock.method(fs, "writeSync", function (fd, bytes, start, count, position) {
+        if (!interrupted && Buffer.isBuffer(bytes) && bytes.toString("utf8", 0, count) === "referenced upload") {
+          interrupted = true;
+          return progress === "short" ? write(fd, bytes, start, 4, position) : 0;
+        }
+        return write(...arguments);
+      });
+      const job = createK3sBackup(fixture.dataRoot, output, { features: ALL_FEATURES, environment: "test" });
+      if (progress === "stalled") {
+        await assert.rejects(job, /write/i);
+        assert.ok(!fs.existsSync(output));
+      } else {
+        await job;
+        if (unzipAvailable) {
+          const file = spawnSync("unzip", ["-p", output, "competition/uploads/" + fixture.storedRelative]);
+          assert.ok(file.stdout.equals(fs.readFileSync(fixture.stored)));
+          const metadata = JSON.parse(spawnSync("unzip", ["-p", output, "backup.json"]).stdout);
+          assert.equal(metadata.environment, "test");
+        }
+      }
+      assert.equal(interrupted, true);
+    });
+  }
+
+  for (const mode of ["corrupt", "hash-error"]) {
+    it(`a ${mode} archive cannot appear under the final name`, async (t) => {
+      const fixture = createFixture();
+      const output = path.join(fixture.root, "publication.zip");
+      if (mode === "hash-error") {
+        const open = fs.openSync;
+        t.mock.method(fs, "openSync", function (file, flags) {
+          if (flags === "r" && /\.zip|\.partial/.test(String(file))) throw new Error("hash read error");
+          return open(...arguments);
+        });
+      } else {
+        const stream = fs.createWriteStream;
+        t.mock.method(fs, "createWriteStream", function (file, options) {
+          const writer = stream(file, options);
+          writer.once("close", () => fs.truncateSync(file, 120));
+          return writer;
+        });
+      }
+      await assert.rejects(createK3sBackup(fixture.dataRoot, output, { features: ALL_FEATURES }));
+      assert.ok(!fs.existsSync(output));
+    });
+  }
+
+  for (const [label, sql] of [
+    ["submission with no files", "DELETE FROM submission_file; UPDATE submission SET storage_dir = '..'"],
+    ["duplicate with a conflicting size", `INSERT INTO submission_file (submission_id, original_name, stored_name, size)
+        SELECT submission_id, original_name, stored_name, size + 1 FROM submission_file`],
+  ]) {
+    it(`rejects invalid metadata for a ${label}`, async () => {
+      const fixture = createFixture();
+      const db = new Database(fixture.competitionDb);
+      db.exec(sql);
+      db.close();
+      const before = sha256(fixture.competitionDb);
+      const output = path.join(fixture.root, "bad.zip");
+      await assert.rejects(createK3sBackup(fixture.dataRoot, output, { features: ALL_FEATURES }), /storage|size/i);
+      assert.ok(!fs.existsSync(output));
+      assert.equal(sha256(fixture.competitionDb), before);
+    });
+  }
+
+  it("concurrent publishers never replace each other's results", async () => {
+    const fixture = createFixture();
+    const output = path.join(fixture.root, "shared.zip");
+    const jobs = await Promise.allSettled(["live", "test"].map((environment) =>
+      createK3sBackup(fixture.dataRoot, output, { features: ALL_FEATURES, environment })));
+    assert.equal(jobs.filter((job) => job.status === "fulfilled").length, 1);
+    assert.equal(sha256(output), jobs.find((job) => job.status === "fulfilled").value.sha256);
   });
 });

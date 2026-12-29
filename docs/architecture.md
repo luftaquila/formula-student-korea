@@ -211,8 +211,8 @@ create-if-absent artifacts. k3s deployment must never rerun the legacy migration
 Backup and restore validate one coordinated Competition, Auth, Calendar, Course,
 and Email state before publishing or replacing artifacts. The k3s backup requires
 Competition and Auth plus the Calendar, Course, and Email databases of enabled
-features. FileBrowser payload may
-be included; its private database and lifecycle are outside this contract. Follow
+features. FileBrowser payload recovery is separate from the k3s ZIP. Its
+private database and lifecycle are outside this contract. Follow
 the [backup/restore gates](../CONTRIBUTING.md#backup-and-restore).
 
 Rollback never translates Competition writes into legacy schemas or restarts the

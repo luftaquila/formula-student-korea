@@ -97,7 +97,7 @@ elif [ "${FSK_BACKUP_ASSUME_QUIESCED:-0}" != "1" ]; then
 fi
 
 echo "  backup: competition"
-sqlite3 "$COMPETITION_DB" ".backup '$TMPDIR/db/competition.db'"
+sqlite3 -readonly "$COMPETITION_DB" ".backup '$TMPDIR/db/competition.db'"
 [ ! -f "$COMPETITION_REPORT" ] || cp "$COMPETITION_REPORT" "$TMPDIR/db/competition.db.migration.json"
 validate_competition_database "$TMPDIR/db/competition.db"
 if [ -f "$TMPDIR/db/competition.db.migration.json" ]; then
@@ -121,7 +121,7 @@ for entry in "${SQLITE_DBS[@]}"; do
   dbpath="$ROOT/${entry#*:}"
 
   echo "  backup: $name"
-  sqlite3 "$dbpath" ".backup '$TMPDIR/db/$name.db'"
+  sqlite3 -readonly "$dbpath" ".backup '$TMPDIR/db/$name.db'"
   validate_support_sqlite_database "$name" "$TMPDIR/db/$name.db"
 done
 write_required_database_manifest "$TMPDIR/db"
@@ -148,6 +148,7 @@ ARCHIVE_TMPDIR="$(mktemp -d "$DEST/.${BACKUP_NAME}.partial.XXXXXX")"
 PARTIAL_ARCHIVE="$ARCHIVE_TMPDIR/$BACKUP_NAME.zip"
 (cd "$TMPDIR" && zip -qr "$PARTIAL_ARCHIVE" .)
 unzip -tq "$PARTIAL_ARCHIVE" >/dev/null
+ARCHIVE_HASH="$(sha256sum "$PARTIAL_ARCHIVE")"
 
 # The second existence check closes the long snapshot/compression window. GNU
 # mv -n keeps a concurrently-created destination intact; a remaining source
@@ -168,3 +169,4 @@ ARCHIVE_TMPDIR=""
 SIZE=$(du -h "$ZIPFILE" | cut -f1)
 echo ""
 echo "=== 백업 완료: $ZIPFILE ($SIZE) ==="
+echo "SHA-256 ${ARCHIVE_HASH%% *}"

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { checkUploadDirectory, checkUploadSize, uploadFile } from "../lib/upload-paths.mjs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -351,11 +352,10 @@ async function copyAndRelocateUploads({ sourceUploads, stagedUploads, dbPath, re
     submissions = db.prepare(`
       SELECT id, session_id, team_num, storage_dir
       FROM submission
-      WHERE storage_dir IS NOT NULL
       ORDER BY session_id, team_num, id
     `).all();
     files = db.prepare(`
-      SELECT f.id, f.stored_name, s.id AS submission_id, s.session_id, s.team_num, s.storage_dir
+      SELECT f.id, f.size, f.stored_name, s.id AS submission_id, s.session_id, s.team_num, s.storage_dir
       FROM submission_file f
       LEFT JOIN submission s ON s.id = f.submission_id
       ORDER BY f.id
@@ -365,6 +365,7 @@ async function copyAndRelocateUploads({ sourceUploads, stagedUploads, dbPath, re
   }
 
   const stagedRoot = path.resolve(stagedUploads);
+  const directories = new Map(submissions.map((row) => [row.id, checkUploadDirectory(stagedRoot, row)]));
   for (const file of files) {
     if (!file.storage_dir || !file.stored_name) {
       throw new Error(`referenced upload has incomplete metadata: submission_file ${file.id}`);
@@ -376,11 +377,8 @@ async function copyAndRelocateUploads({ sourceUploads, stagedUploads, dbPath, re
     if (!sourceRelative || sourceRelative.startsWith(`..${path.sep}`) || path.isAbsolute(sourceRelative)) {
       throw new Error(`referenced legacy upload escapes the source directory: submission_file ${file.id}`);
     }
-    const target = path.resolve(stagedRoot, file.storage_dir, file.stored_name);
-    const relative = path.relative(stagedRoot, target);
-    if (!relative || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-      throw new Error(`referenced upload escapes the target directory: submission_file ${file.id}`);
-    }
+    const target = uploadFile(directories.get(file.submission_id), file.stored_name);
+    assertExistingPathComponentsAreNotSymlinks(path.dirname(source), "referenced legacy upload");
     let sourceStat;
     try {
       sourceStat = await fsp.lstat(source);
@@ -393,6 +391,7 @@ async function copyAndRelocateUploads({ sourceUploads, stagedUploads, dbPath, re
     if (!sourceStat.isFile()) {
       throw new Error(`referenced upload is not a regular file: submission_file ${file.id} (${sourceRelative})`);
     }
+    checkUploadSize(file, sourceStat.size);
     await fsp.mkdir(path.dirname(target), { recursive: true });
     await fsp.copyFile(source, target, fs.constants.COPYFILE_EXCL);
   }

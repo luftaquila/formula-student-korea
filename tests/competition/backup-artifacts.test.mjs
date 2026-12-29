@@ -55,10 +55,11 @@ function fixture() {
     CREATE TABLE submission_file (
       id INTEGER PRIMARY KEY,
       submission_id INTEGER NOT NULL,
-      stored_name TEXT NOT NULL
+      stored_name TEXT NOT NULL,
+      size INTEGER NOT NULL
     );
     INSERT INTO submission VALUES (11, '1/team-7/11');
-    INSERT INTO submission_file VALUES (21, 11, 'stored.pdf');
+    INSERT INTO submission_file VALUES (21, 11, 'stored.pdf', 7);
   `);
   db.close();
   const stored = path.join(uploads, "1", "team-7", "11", "stored.pdf");
@@ -115,7 +116,7 @@ function scriptProject() {
   for (const name of ["validate-database.mjs", "validate-support-database.mjs"]) {
     fs.copyFileSync(path.resolve("competition", "scripts", name), path.join(root, "competition", "scripts", name));
   }
-  for (const name of ["database-validation.mjs", "support-database-validation.mjs", "team-references.mjs"]) {
+  for (const name of ["database-validation.mjs", "support-database-validation.mjs", "sqlite-validation.mjs", "team-references.mjs"]) {
     fs.copyFileSync(path.resolve("competition", "lib", name), path.join(root, "competition", "lib", name));
   }
   fs.mkdirSync(path.join(root, "shared", "common"), { recursive: true });
@@ -2155,6 +2156,16 @@ describe("Competition backup/restore artifact validation", () => {
 
   it("rolls back a live database moved aside before the staged rename fails", { skip: !operationalScriptsAvailable }, () => {
     const { root, zipPath, liveData, fakeBin } = createRestoreFixture();
+    // Preserve a committed transaction that has not reached the main file.
+    const writer = new Database(path.join(root, "writer.db"));
+    writer.pragma("journal_mode = WAL");
+    writer.exec("CREATE TABLE original (id INTEGER)");
+    writer.pragma("wal_checkpoint(TRUNCATE)");
+    writer.exec("INSERT INTO original VALUES (42)");
+    for (const suffix of ["", "-wal", "-shm"]) {
+      fs.copyFileSync(writer.name + suffix, path.join(liveData, "competition.db" + suffix));
+    }
+    writer.close();
     const before = treeHash(liveData);
     const realMv = spawnSync("which", ["mv"], { encoding: "utf8" }).stdout.trim();
     writeExecutable(path.join(fakeBin, "mv"), `#!/bin/sh
@@ -2179,9 +2190,55 @@ exec "${realMv}" "$@"
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /injected staged rename failure/);
     assert.equal(treeHash(liveData), before);
+    const restored = new Database(dbPath, { readonly: true, fileMustExist: true });
+    try {
+      assert.deepEqual(restored.prepare("SELECT * FROM original").all(), [{ id: 42 }]);
+    } finally { restored.close(); }
     assert.equal(fs.existsSync(`${dbPath}.bak`), false);
     assert.equal(fs.existsSync(`${dbPath}.new`), false);
   });
+
+  for (const failure of ["sidecar", "rollback", "restart"]) {
+    it(`handles a ${failure} failure without reporting a completed restore`, { skip: !operationalScriptsAvailable }, () => {
+      const { root, zipPath, liveData, liveAuth, fakeBin, podmanLog } = createRestoreFixture();
+      const db = path.join(liveData, "competition.db");
+      fs.writeFileSync(db + "-wal", "wal");
+      fs.writeFileSync(db + "-shm", "shm");
+      const before = treeHash(liveData);
+      const realMv = spawnSync("which", ["mv"], { encoding: "utf8" }).stdout.trim();
+      writeExecutable(path.join(fakeBin, "mv"), `#!/bin/sh
+if [ "$1" = "$FAIL" ] || [ "$1" = "$FAIL_ROLLBACK" ]; then exit 42; fi
+exec "${realMv}" "$@"
+`);
+      if (failure === "restart") {
+        writeExecutable(path.join(fakeBin, "podman"), `#!/bin/sh
+case " $* " in *" up "*) exit 71 ;; esac
+exit 0
+`);
+      }
+      const result = spawnSync("bash", [path.join(root, "scripts", "restore.sh"), zipPath], {
+        cwd: root, encoding: "utf8",
+        env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH}`, PODMAN_MODE: "success", PODMAN_LOG: podmanLog,
+          FAIL: failure === "sidecar" ? db + "-shm" : db + ".new",
+          FAIL_ROLLBACK: failure === "rollback" ? liveAuth + ".bak" : "" },
+      });
+      assert.notEqual(result.status, 0);
+      assert.doesNotMatch(result.stdout, /복구 완료/);
+      if (failure === "rollback") {
+        // Keep staged replacements for manual recovery if any original could not be restored.
+        assert.match(result.stderr, /중지 상태로 유지/);
+        assert.equal(fs.readFileSync(db, "utf8"), "live database");
+        assert.equal(fs.readFileSync(db + "-wal", "utf8"), "wal");
+        assert.equal(fs.readFileSync(db + "-shm", "utf8"), "shm");
+        assert.equal(fs.existsSync(db + ".new"), true);
+        assert.equal(fs.readFileSync(liveAuth + ".bak", "utf8"), "live auth database");
+        assert.doesNotMatch(fs.readFileSync(podmanLog, "utf8"), /up -d/);
+      } else {
+        assert.equal(treeHash(liveData), before);
+      }
+      if (failure === "restart") assert.match(result.stderr, /재시작에 실패/);
+    });
+  }
 
   it("publishes a complete validated backup without a partial archive", { skip: !operationalScriptsAvailable }, () => {
     const fixture = createBackupFixture();

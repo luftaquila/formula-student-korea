@@ -202,8 +202,13 @@ restore-tests every restore gate below for the target environment.
 - an exact manifest identifying every required database
 - the legacy migration report and cutover marker together, when the deployment was
   migrated; one without the other rejects the backup
-- FileBrowser's mounted payload when present; its private database remains outside
-  the Competition consistency contract
+- FileBrowser's mounted payload when present. Compose archives `filebrowser/files`.
+  The k3s ZIP covers only the database manifest, migration pair and Documents
+  uploads. Require a separate payload backup before accepting a complete recovery
+  set. Check `clusters/luftwolke/apps/backup/configmap-script.yaml` for
+  `fsk-filebrowser.tar.gz` and verify test coverage independently in
+  `infra/backup/configmap-script.yaml`. A ZIP alone cannot restore FileBrowser.
+  Its private database remains outside the Competition consistency contract.
 
 The Competition database and uploads are one consistency unit. Quiesce Competition
 or use another reviewed mechanism that prevents database metadata and copied files
@@ -221,7 +226,13 @@ Before publication, validate without modifying sources:
 5. Verify the archive can be read and record its hash, source environment, and
    creation time.
 
-Any missing member or failed check rejects the backup.
+Any missing member or failed check rejects the backup. The k3s creator records
+`BACKUP_ENVIRONMENT` in `backup.json` (the source data root identifies the
+environment when unset), verifies the ZIP against the staged members and
+returns its SHA-256. Check the digest again after any external copy. Compose
+restore refuses k3s ZIPs. Keep a stopped SQLite database and its `-wal` and
+`-shm` sidecars together under the matching `.bak` basename. Resume writers
+only after all original paths have been restored on rollback.
 
 ### Restore gates
 

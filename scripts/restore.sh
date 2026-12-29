@@ -42,6 +42,10 @@ unzip -Z1 "$ZIPFILE" > "$ARCHIVE_ENTRIES"
 # six unrelated DBs into place. It must first go through the reviewed,
 # read-only-source Competition migration so stable team IDs and upload paths are
 # created together. Reject it before stopping any running service.
+if grep -Fxq "backup.json" "$ARCHIVE_ENTRIES"; then
+  echo "error: k3s 백업을 Compose 복구에 사용할 수 없습니다." >&2
+  exit 1
+fi
 if ! grep -Fxq "db/competition.db" "$ARCHIVE_ENTRIES"; then
   echo "error: Competition DB가 없는 레거시 백업입니다. 먼저 competition/scripts/migrate.mjs로 변환하세요." >&2
   rm -rf "$TMPDIR"
@@ -64,9 +68,9 @@ if [ -f "$TMPDIR/db/competition.db.migration.json" ]; then
   validate_competition_migration_report "$TMPDIR/db/competition.db.migration.json"
 fi
 COMPETITION_FILE_ROWS=0
-if [ "$(sqlite3 "$TMPDIR/db/competition.db" \
+if [ "$(sqlite3 -readonly "$TMPDIR/db/competition.db" \
   "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='submission_file';")" -gt 0 ]; then
-  COMPETITION_FILE_ROWS="$(sqlite3 "$TMPDIR/db/competition.db" "SELECT COUNT(*) FROM submission_file;")"
+  COMPETITION_FILE_ROWS="$(sqlite3 -readonly "$TMPDIR/db/competition.db" "SELECT COUNT(*) FROM submission_file;")"
 fi
 if [ ! -d "$TMPDIR/competition/uploads" ]; then
   if [ "$COMPETITION_FILE_ROWS" -ne 0 ]; then
@@ -84,39 +88,51 @@ for name in auth calendar course email; do
   validate_support_sqlite_database "$name" "$support_db"
 done
 
-# 스왑 진행 추적: 첫 rename 직후부터 rollback 대상이다. 두 번째 rename이
-# 실패해도 이미 .bak 으로 옮긴 원본을 반드시 복원해야 한다.
-STAGED=()          # .new 로 준비된 라이브 경로들
-SWAP_STARTED=()    # live 존재 여부를 기록한 뒤 swap을 시작한 경로들
-SWAP_HAD_LIVE=()   # 같은 인덱스의 경로에 원본 live가 있었으면 1
-ARMED=0            # 1인 동안의 오류만 데이터 롤백을 유발 (재시작 실패는 롤백 안 함)
+# Record each successful rename, including SQLite sidecars. Roll back in reverse
+# order while writers are stopped. A missing original is distinct from a .bak.
+STAGED=()
+SWAP_STARTED=()
+SWAP_BACKUP=()
+ARMED=0
 
 rollback() {
-  echo "  !! 복구 중 오류 — 원본으로 롤백합니다..." >&2
-  # 시작한 스왑을 역순으로 되돌린다. 두 번째 rename 전 실패한 부분
-  # 스왑도 포함하며, 원래 live가 없었던 경로는 다시 없는 상태로 둔다.
-  local i dst
+  local i dst backup failed=0
+  echo "  복구 중 오류가 발생해 원본으로 되돌립니다." >&2
   for (( i=${#SWAP_STARTED[@]}-1; i>=0; i-- )); do
     dst="${SWAP_STARTED[$i]}"
-    rm -rf "$dst" "$dst-shm" "$dst-wal" || true
-    if [ "${SWAP_HAD_LIVE[$i]}" = "1" ]; then
-      [ -e "$dst.bak" ] && mv "$dst.bak" "$dst" || true
-    else
-      rm -rf "$dst.bak" || true
+    backup="${SWAP_BACKUP[$i]}"
+    if [ -e "$dst" ] || [ -L "$dst" ]; then
+      if ! mv "$dst" "$dst.new"; then
+        echo "error: 교체 파일을 분리하지 못했습니다: $dst" >&2
+        failed=1
+        continue
+      fi
+    fi
+    if [ -n "$backup" ] && ! mv "$backup" "$dst"; then
+      echo "error: 원본 복원 실패: $backup -> $dst" >&2
+      failed=1
     fi
   done
-  # 스테이징만 되고 스왑 전인 .new 정리.
+  if [ "$failed" != 0 ]; then
+    echo "error: 원복이 완료되지 않아 서비스를 중지 상태로 유지합니다. .bak 및 .new 파일을 확인하세요." >&2
+    return 1
+  fi
   for dst in "${STAGED[@]}"; do
-    rm -rf "$dst.new" || true
+    rm -rf "$dst.new" || echo "error: 임시 파일 정리 실패: $dst.new" >&2
   done
-  echo "  원본 데이터를 유지했습니다. 서비스를 재시작합니다." >&2
-  (cd "$ROOT" && podman compose --profile "$PROFILE" up -d) 2>/dev/null || true
+  if ! (cd "$ROOT" && podman compose --profile "$PROFILE" up -d); then
+    echo "error: 데이터 원복 후 서비스 재시작에 실패했습니다." >&2
+    return 1
+  fi
+  echo "  원본 데이터로 서비스를 재시작했습니다." >&2
 }
 
 on_exit() {
   local rc=$?
-  if [ "$rc" -ne 0 ] && [ "$ARMED" = "1" ]; then rollback; fi
+  trap - EXIT
+  if [ "$rc" -ne 0 ] && [ "$ARMED" = "1" ]; then rollback || rc=1; fi
   rm -rf "$TMPDIR"
+  exit "$rc"
 }
 trap on_exit EXIT
 
@@ -139,26 +155,44 @@ fi
 stage() {  # $1 = 원본 경로, $2 = 라이브 대상 경로
   local src="$1" dst="$2"
   mkdir -p "$(dirname "$dst")"
-  rm -rf "$dst.new"
-  cp -a "$src" "$dst.new"
+  if [ -e "$dst.new" ] || [ -L "$dst.new" ]; then
+    echo "error: 이전 임시 데이터가 남아 있습니다: $dst.new" >&2
+    return 1
+  fi
   STAGED+=("$dst")
+  cp -a "$src" "$dst.new"
 }
 
-# 원자적 스왑: 라이브 → .bak, .new → 라이브. rename 이라 빠르고 실패 창이 작다.
-swap() {  # $1 = 라이브 대상 경로
-  local dst="$1" had_live=0
-  # 이전 실행이 남긴 .bak(특히 디렉토리: uploads 등)이 있으면 mv 가 그 안으로 중첩 이동해
-  # 롤백 시 구조가 어긋난다. 이번 실행의 .bak 를 만들기 전에 잔존분을 먼저 지운다.
-  rm -rf "$dst.bak"
-  if [ -e "$dst" ]; then
-    mv "$dst" "$dst.bak"
-    had_live=1
+park_original() {
+  local dst="$1" backup="$2"
+  if [ -e "$dst" ] || [ -L "$dst" ]; then
+    mv "$dst" "$backup"
+  else
+    backup=""
   fi
-  # From this point rollback owns the destination even if .new -> live fails.
   SWAP_STARTED+=("$dst")
-  SWAP_HAD_LIVE+=("$had_live")
-  # 구 DB 의 WAL/SHM 이 새 DB 에 잘못 붙는 것을 막는다(기존 동작과 동일).
-  rm -f "$dst-shm" "$dst-wal"
+  SWAP_BACKUP+=("$backup")
+}
+
+swap() {
+  local dst="$1" backup="$1.bak"
+  # Preserve earlier recovery sets. SQLite can replay the matching WAL by
+  # opening the .bak main file. SHM is preserved only with its matching pair.
+  if [ -e "$backup" ] || [ -L "$backup" ] || [ -e "$backup-wal" ] || [ -e "$backup-shm" ]; then
+    backup="$dst.$$.bak"
+  fi
+  local suffix
+  for suffix in "" "-wal" "-shm"; do
+    if [ -e "$backup$suffix" ] || [ -L "$backup$suffix" ]; then
+      echo "error: 원본 보존 경로가 이미 존재합니다: $backup$suffix" >&2
+      return 1
+    fi
+  done
+  park_original "$dst" "$backup"
+  if [[ "$dst" == *.db ]]; then
+    park_original "$dst-wal" "$backup-wal"
+    park_original "$dst-shm" "$backup-shm"
+  fi
   mv "$dst.new" "$dst"
 }
 
@@ -218,10 +252,9 @@ ARMED=0
 # --- 4) 서비스 재시작 ---
 echo "  서비스 재시작 중..."
 (cd "$ROOT" && podman compose --profile "$PROFILE" up -d --force-recreate)
-(cd "$ROOT" && podman compose --profile "$PROFILE" restart "$CADDY_SVC") 2>/dev/null || true
+(cd "$ROOT" && podman compose --profile "$PROFILE" restart "$CADDY_SVC")
 
 echo ""
 echo "=== 복구 완료 ==="
-echo "  기존 데이터는 .bak 으로 보존되었습니다."
-echo "  확인 후 .bak 파일을 삭제하세요:"
-echo "    find \"$ROOT\" -name '*.bak'"
+echo "  기존 데이터는 .bak 및 해당 -wal, -shm 파일에 함께 보존되었습니다."
+echo "  복원 확인 전에는 이 파일들을 삭제하지 마세요."

@@ -170,16 +170,16 @@ validate_competition_uploads() {
   local upload_root="$2"
   local required_tables invalid_metadata referenced_rows upload_root_real upload_root_lexical
   local submission_listing storage_target_lexical storage_relative
-  local listing seen id storage_dir stored_name extra candidate candidate_lexical target_real relative
+  local listing seen id storage_dir stored_name expected_size extra candidate candidate_lexical target_real relative
 
-  required_tables="$(sqlite3 "$database" \
+  required_tables="$(sqlite3 -readonly "$database" \
     "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('submission','submission_file');")"
   if [ "$required_tables" -ne 2 ]; then
     echo "error: Competition DB에 제출 파일 검증용 테이블이 없습니다." >&2
     return 1
   fi
 
-  invalid_metadata="$(sqlite3 "$database" "
+  invalid_metadata="$(sqlite3 -readonly "$database" "
     SELECT COUNT(*)
     FROM (
       SELECT 'submission:' || id AS row_key
@@ -195,7 +195,8 @@ validate_competition_uploads() {
               || char(8232) || char(8233) || char(8239) || char(8287)
               || char(12288) || char(65279)
             )) = 0
-         OR substr(storage_dir, 1, 1) = '/'
+         OR substr(storage_dir, 1, 1) = '/' OR instr('/' || storage_dir || '/', '/../') > 0
+         OR instr(storage_dir, char(92)) > 0
          OR instr(storage_dir, char(9)) > 0 OR instr(storage_dir, char(10)) > 0
          OR instr(storage_dir, char(13)) > 0 OR instr(storage_dir, char(0)) > 0
       UNION ALL
@@ -204,7 +205,8 @@ validate_competition_uploads() {
       LEFT JOIN submission s ON s.id = f.submission_id
       WHERE s.id IS NULL
          OR typeof(f.stored_name) != 'text' OR length(f.stored_name) = 0
-         OR instr(f.stored_name, '/') > 0
+         OR instr(f.stored_name, '/') > 0 OR instr(f.stored_name, char(92)) > 0
+         OR f.stored_name IN ('.', '..') OR typeof(f.size) != 'integer' OR f.size < 0
          OR instr(f.stored_name, char(9)) > 0 OR instr(f.stored_name, char(10)) > 0
          OR instr(f.stored_name, char(13)) > 0 OR instr(f.stored_name, char(0)) > 0
     );")"
@@ -231,7 +233,7 @@ validate_competition_uploads() {
   fi
 
   submission_listing="$(mktemp)"
-  if ! sqlite3 -tabs "$database" "
+  if ! sqlite3 -readonly -tabs "$database" "
     SELECT id, storage_dir
     FROM submission
     ORDER BY id;" > "$submission_listing"; then
@@ -256,6 +258,11 @@ validate_competition_uploads() {
       rm -f "$submission_listing"
       return 1
     fi
+    if [ -e "$storage_target_lexical" ] && [ ! -d "$storage_target_lexical" ]; then
+      echo "error: 제출 저장 경로가 디렉터리가 아닙니다: submission $id" >&2
+      rm -f "$submission_listing"
+      return 1
+    fi
     if ! assert_existing_path_components_are_not_symlinks "$storage_target_lexical" "제출 저장"; then
       echo "error: submission $id" >&2
       rm -f "$submission_listing"
@@ -264,14 +271,14 @@ validate_competition_uploads() {
   done < "$submission_listing"
   rm -f "$submission_listing"
 
-  referenced_rows="$(sqlite3 "$database" "SELECT COUNT(*) FROM submission_file;")"
+  referenced_rows="$(sqlite3 -readonly "$database" "SELECT COUNT(*) FROM submission_file;")"
   if [ "$referenced_rows" -eq 0 ]; then
     return 0
   fi
 
   listing="$(mktemp)"
-  if ! sqlite3 -tabs "$database" "
-    SELECT f.id, s.storage_dir, f.stored_name
+  if ! sqlite3 -readonly -tabs "$database" "
+    SELECT f.id, s.storage_dir, f.stored_name, f.size
     FROM submission_file f
     JOIN submission s ON s.id = f.submission_id
     ORDER BY f.id;" > "$listing"; then
@@ -280,7 +287,7 @@ validate_competition_uploads() {
   fi
 
   seen=0
-  while IFS=$'\t' read -r id storage_dir stored_name extra; do
+  while IFS=$'\t' read -r id storage_dir stored_name expected_size extra; do
     if [ -n "${extra:-}" ]; then
       echo "error: 제출 파일 경로 메타데이터를 안전하게 구분할 수 없습니다: submission_file $id" >&2
       rm -f "$listing"
@@ -314,6 +321,11 @@ validate_competition_uploads() {
     esac
     if [ ! -f "$target_real" ]; then
       echo "error: 참조된 업로드가 일반 파일이 아닙니다: submission_file $id ($relative)" >&2
+      rm -f "$listing"
+      return 1
+    fi
+    if [ "$(stat -c %s -- "$target_real")" != "$expected_size" ]; then
+      echo "error: 제출 파일 크기가 메타데이터와 일치하지 않습니다: submission_file $id" >&2
       rm -f "$listing"
       return 1
     fi

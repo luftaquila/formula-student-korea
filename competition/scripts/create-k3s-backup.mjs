@@ -4,7 +4,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import archiver from "archiver";
-import Database from "better-sqlite3";
+import { crc32 } from "node:zlib";
+import { openPromise } from "yauzl";
+import { openReadOnlyDatabase } from "../lib/sqlite-validation.mjs";
+import { checkUploadDirectory, checkUploadSize, uploadFile } from "../lib/upload-paths.mjs";
 import { validateCompetitionDatabase } from "../lib/database-validation.mjs";
 import { validateSupportDatabase } from "../lib/support-database-validation.mjs";
 import { parseSiteConfig } from "../../shared/common/site-config.js";
@@ -42,6 +45,7 @@ const MIGRATION_ARTIFACTS = Object.freeze([
 
 function assertDirectory(target, description) {
   const resolved = path.resolve(target);
+  assertPathHasNoSymlink(path.parse(resolved).root, resolved, description);
   const stat = fs.lstatSync(resolved);
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
     throw new Error(`${description} must be a real directory: ${resolved}`);
@@ -51,17 +55,6 @@ function assertDirectory(target, description) {
     throw new Error(`${description} cannot be the filesystem root`);
   }
   return real;
-}
-
-function resolveInside(root, relative, description) {
-  if (typeof relative !== "string" || !relative.trim() || path.isAbsolute(relative)) {
-    throw new Error(`${description} is not a non-empty relative path`);
-  }
-  const target = path.resolve(root, relative);
-  if (target === root || !target.startsWith(`${root}${path.sep}`)) {
-    throw new Error(`${description} escapes its root: ${relative}`);
-  }
-  return target;
 }
 
 function assertPathHasNoSymlink(root, target, description) {
@@ -105,14 +98,14 @@ function assertRegularFile(root, target, description) {
 async function snapshotDatabase(sourceRoot, source, destination, service) {
   assertRegularFile(sourceRoot, source, `${service} database`);
   fs.mkdirSync(path.dirname(destination), { recursive: true });
-  const database = new Database(source, { readonly: true, fileMustExist: true });
+  const database = openReadOnlyDatabase(source);
   try {
     await database.backup(destination);
   } finally {
     database.close();
   }
 
-  const snapshot = new Database(destination, { readonly: true, fileMustExist: true });
+  const snapshot = openReadOnlyDatabase(destination);
   try {
     if (service === "competition") validateCompetitionDatabase(snapshot);
     else validateSupportDatabase(snapshot, service);
@@ -138,20 +131,30 @@ function copyFileNoFollow(sourceRoot, source, destination, description, expected
     destinationFd = fs.openSync(destination, fs.constants.O_WRONLY | fs.constants.O_CREAT |
       fs.constants.O_EXCL, 0o600);
     const buffer = Buffer.allocUnsafe(1024 * 1024);
+    const hash = crypto.createHash("sha256");
     let position = 0;
     while (position < before.size) {
       const bytesRead = fs.readSync(sourceFd, buffer, 0,
         Math.min(buffer.length, before.size - position), position);
       if (bytesRead === 0) throw new Error(`${description} changed while being copied`);
-      fs.writeSync(destinationFd, buffer, 0, bytesRead, position);
-      position += bytesRead;
+      hash.update(buffer.subarray(0, bytesRead));
+      for (let offset = 0; offset < bytesRead;) {
+        const written = fs.writeSync(destinationFd, buffer, offset, bytesRead - offset, position);
+        if (!written) throw new Error(`${description} write made no progress`);
+        offset += written;
+        position += written;
+      }
     }
     fs.fsyncSync(destinationFd);
+    if (fs.fstatSync(destinationFd).size !== before.size) throw new Error(`${description} write size mismatch`);
 
     const after = fs.fstatSync(sourceFd);
-    if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) {
+    const current = assertRegularFile(sourceRoot, source, description);
+    if (after.size !== before.size || after.mtimeMs !== before.mtimeMs ||
+        after.ctimeMs !== before.ctimeMs || current.dev !== before.dev || current.ino !== before.ino) {
       throw new Error(`${description} changed while being copied`);
     }
+    return { size: before.size, sha256: hash.digest("hex") };
   } finally {
     if (destinationFd !== undefined) fs.closeSync(destinationFd);
     fs.closeSync(sourceFd);
@@ -161,39 +164,28 @@ function copyFileNoFollow(sourceRoot, source, destination, description, expected
 function copyReferencedUploads(databasePath, sourceRoot, destinationRoot) {
   const uploadRoot = assertDirectory(sourceRoot, "Competition upload root");
   fs.mkdirSync(destinationRoot, { recursive: true });
-  const database = new Database(databasePath, { readonly: true, fileMustExist: true });
-  let rows;
+  const database = openReadOnlyDatabase(databasePath);
+  const copied = new Map();
   try {
-    rows = database.prepare(`
-      SELECT f.id, f.stored_name, f.size, s.storage_dir
-      FROM submission_file f
-      JOIN submission s ON s.id = f.submission_id
-      ORDER BY f.id
-    `).all();
+    const directories = new Map();
+    for (const row of database.prepare("SELECT id, storage_dir FROM submission").iterate()) {
+      directories.set(row.id, checkUploadDirectory(uploadRoot, row));
+    }
+    for (const row of database.prepare("SELECT id, submission_id, stored_name, size FROM submission_file ORDER BY id").iterate()) {
+      const directory = directories.get(row.submission_id);
+      if (!directory) throw new Error(`submission_file ${row.id} lacks a submission`);
+      const source = uploadFile(directory, row.stored_name);
+      const relative = path.relative(uploadRoot, source);
+      if (!copied.has(relative)) {
+        copied.set(relative, copyFileNoFollow(uploadRoot, source, path.join(destinationRoot, relative),
+          `submission_file ${row.id}`, row.size));
+      }
+      checkUploadSize(row, copied.get(relative).size);
+    }
   } finally {
     database.close();
   }
-
-  const copied = new Set();
-  for (const row of rows) {
-    if (!Number.isSafeInteger(row.size) || row.size < 0) {
-      throw new Error(`submission_file ${row.id} has an invalid size`);
-    }
-    if (typeof row.stored_name !== "string" || !row.stored_name ||
-        path.basename(row.stored_name) !== row.stored_name) {
-      throw new Error(`submission_file ${row.id} has an invalid stored name`);
-    }
-    const directory = resolveInside(uploadRoot, row.storage_dir,
-      `submission_file ${row.id} storage directory`);
-    const source = resolveInside(directory, row.stored_name,
-      `submission_file ${row.id} stored name`);
-    const relative = path.relative(uploadRoot, source);
-    if (copied.has(relative)) continue;
-    copyFileNoFollow(uploadRoot, source, path.join(destinationRoot, relative),
-      `submission_file ${row.id}`, row.size);
-    copied.add(relative);
-  }
-  return copied.size;
+  return copied;
 }
 
 function sha256File(target) {
@@ -212,21 +204,61 @@ function sha256File(target) {
   return hash.digest("hex");
 }
 
-async function archiveDirectory(source, destination) {
-  await new Promise((resolve, reject) => {
-    const output = fs.createWriteStream(destination, { flags: "wx", mode: 0o600 });
-    const archive = archiver("zip", { zlib: { level: 6 } });
-    output.on("close", resolve);
-    output.on("error", reject);
+async function writeArchive(root, destination, members) {
+  const output = fs.createWriteStream(destination, { flags: "wx", mode: 0o600 });
+  const archive = archiver("zip", { zlib: { level: 6 } });
+  const closed = new Promise((resolve, reject) => {
+    output.once("close", resolve);
+    output.once("error", reject);
     archive.on("warning", reject);
     archive.on("error", reject);
-    archive.pipe(output);
-    archive.directory(source, false);
-    archive.finalize().catch(reject);
   });
+  try {
+    archive.pipe(output);
+    for (const name of members.keys()) {
+      if (name.endsWith("/")) archive.append(Buffer.alloc(0), { name });
+      else archive.file(path.join(root, name), { name });
+    }
+    await Promise.all([closed, archive.finalize()]);
+  } catch (error) {
+    archive.abort();
+    output.destroy();
+    throw error;
+  }
 }
 
-export async function createK3sBackup(sourceRootPath, outputPath, { features } = {}) {
+// Read ZIP64 entries serially, without expanding the archive into memory.
+// Only files validated in the private staging tree may be published.
+async function verifyArchive(file, members) {
+  const pending = new Map(members);
+  const zip = await openPromise(file, { strictFileNames: true, autoClose: false });
+  try {
+    for await (const entry of zip.eachEntry()) {
+      const name = entry.fileName;
+      const expected = pending.get(name);
+      const header = await zip.readLocalFileHeaderPromise(entry);
+      if (!expected || !header.fileName.equals(Buffer.from(name)) || entry.uncompressedSize !== expected.size) {
+        throw new Error(`Unexpected, duplicate or incorrectly sized archive member: ${name}`);
+      }
+      pending.delete(name);
+      if (name.endsWith("/")) continue;
+      const hash = crypto.createHash("sha256");
+      let checksum = 0;
+      for await (const bytes of await zip.openReadStreamPromise(entry)) {
+        checksum = crc32(bytes, checksum);
+        hash.update(bytes);
+      }
+      if (entry.crc32 !== checksum || expected.sha256 !== hash.digest("hex")) {
+        throw new Error(`Corrupt archive member: ${name}`);
+      }
+    }
+    if (pending.size) throw new Error(`Missing archive member: ${pending.keys().next().value}`);
+  } finally {
+    zip.close();
+  }
+}
+
+export async function createK3sBackup(sourceRootPath, outputPath, { features, environment } = {}) {
   if (!Array.isArray(features)) throw new Error("the enabled site features are required");
   const databases = requiredDatabases(features);
   const sourceRoot = assertDirectory(sourceRootPath, "FSK data root");
@@ -236,7 +268,14 @@ export async function createK3sBackup(sourceRootPath, outputPath, { features } =
   if (fs.existsSync(output)) throw new Error(`backup output already exists: ${output}`);
 
   const staging = fs.mkdtempSync(path.join(outputParent, ".fsk-backup-stage-"));
-  const partial = path.join(outputParent, `.${path.basename(output)}.partial-${process.pid}`);
+  const partial = path.join(staging, "archive.partial.zip");
+  const members = new Map();
+  function addFile(name) {
+    const file = path.join(staging, name);
+    const sha256 = sha256File(file);
+    members.set(name, { size: fs.statSync(file).size, sha256 });
+    return sha256;
+  }
   try {
     const databaseDir = path.join(staging, "db");
     for (const database of databases) {
@@ -246,6 +285,7 @@ export async function createK3sBackup(sourceRootPath, outputPath, { features } =
     fs.writeFileSync(path.join(databaseDir, "required-databases.txt"),
       requiredDatabaseManifest(databases), { mode: 0o600 });
 
+    addFile("db/required-databases.txt");
     const competitionSource = path.join(sourceRoot, "competition");
     const competitionTarget = path.join(staging, "competition");
     const presentArtifacts = MIGRATION_ARTIFACTS.filter(({ file }) =>
@@ -256,29 +296,35 @@ export async function createK3sBackup(sourceRootPath, outputPath, { features } =
         + "while the other migration artifact exists");
     }
     for (const { file, description } of presentArtifacts) {
-      copyFileNoFollow(sourceRoot, path.join(competitionSource, file),
-        path.join(competitionTarget, file), description);
+      members.set(`competition/${file}`, copyFileNoFollow(sourceRoot, path.join(competitionSource, file),
+        path.join(competitionTarget, file), description));
     }
 
-    const uploadCount = copyReferencedUploads(path.join(databaseDir, "competition.db"),
+    const uploads = copyReferencedUploads(path.join(databaseDir, "competition.db"),
       path.join(competitionSource, "uploads"), path.join(competitionTarget, "uploads"));
+    members.set("competition/uploads/", { size: 0 });
+    for (const [relative, metadata] of uploads) {
+      members.set(`competition/uploads/${relative.split(path.sep).join("/")}`, metadata);
+    }
     const hashes = Object.fromEntries(databases.map(({ name }) => [
-      `${name}.db`, sha256File(path.join(databaseDir, `${name}.db`)),
+      `${name}.db`, addFile(`db/${name}.db`),
     ]));
     fs.writeFileSync(path.join(staging, "backup.json"), `${JSON.stringify({
       format: "fsk-k3s-backup-v1",
       createdAt: new Date().toISOString(),
       databases: hashes,
-      referencedUploads: uploadCount,
+      environment: environment?.trim() || sourceRoot,
+      referencedUploads: uploads.size,
     }, null, 2)}\n`, { mode: 0o600 });
 
-    await archiveDirectory(staging, partial);
+    addFile("backup.json");
+    await writeArchive(staging, partial, members);
+    await verifyArchive(partial, members);
+    const sha256 = sha256File(partial);
     fs.linkSync(partial, output);
-    fs.unlinkSync(partial);
-    return { output, uploadCount, sha256: sha256File(output) };
+    return { output, uploadCount: uploads.size, sha256 };
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
-    fs.rmSync(partial, { force: true });
   }
 }
 
@@ -290,7 +336,7 @@ if (fileURLToPath(import.meta.url) === path.resolve(process.argv[1] || "")) {
     try {
       // Every feature when FEATURES is unset, as for the services themselves.
       const { features } = parseSiteConfig(process.env);
-      const result = await createK3sBackup(process.argv[2], process.argv[3], { features });
+      const result = await createK3sBackup(process.argv[2], process.argv[3], { features, environment: process.env.BACKUP_ENVIRONMENT });
       console.log(JSON.stringify(result));
     } catch (error) {
       console.error(`FSK backup failed: ${error.message || error}`);
