@@ -1,6 +1,7 @@
 import { currentCompetitionYear } from "../../../../../shared/common/competition-year.mjs";
 import { isTeamActive } from "../../../../lib/team-status.mjs";
 import { RESULT_STATUSES } from "../../../../../shared/common/constants.js";
+import { normalizeRecordName } from "../../lib/record-name.mjs";
 
 export function createTrafficValidation({ logger, dbRun, options, db }) {
   // 제어권 식별자: 같은 계정이라도 브라우저 탭(세션)별로 구분돼야 한 탭의 claim/takeover가
@@ -10,13 +11,6 @@ export function createTrafficValidation({ logger, dbRun, options, db }) {
     if (!email) return null;
     const sid = req.get("X-Session-Id");
     return sid ? `${email}#${sid}` : email;
-  }
-
-  // 표시·계정 게이팅용: controller에서 email 부분만(세션 접미 #sid 제거).
-  function controllerEmail(c) {
-    if (!c) return c;
-    const i = c.indexOf("#");
-    return i === -1 ? c : c.slice(0, i);
   }
 
   function rejectMutation(req, res, { action, status, message, target, operation, context = {} }) {
@@ -144,22 +138,6 @@ export function createTrafficValidation({ logger, dbRun, options, db }) {
     };
   }
 
-  function validateNodeId(s) {
-    return typeof s === "string" && /^[A-Za-z0-9_\-:.]{1,64}$/.test(s);
-  }
-
-  // 64-bit tick: 숫자 문자열 또는 정수 number 허용 -> TEXT. 잘못된 값이면 undefined.
-  function tickToText(v) {
-    if (v === undefined || v === null) return null;
-    if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) return String(v);
-    if (typeof v === "string" && /^\d{1,20}$/.test(v) && BigInt(v) <= (1n << 64n) - 1n) return v;
-    return undefined;
-  }
-
-  function validBootId(value) {
-    return Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
-  }
-
   const ALLOWED_ROLE = /^(start|finish|lane[1-9])$/;
 
   /* ============================================
@@ -169,8 +147,7 @@ export function createTrafficValidation({ logger, dbRun, options, db }) {
     if (name === undefined || name === null || typeof name !== "string" || name.trim() === "") {
       return { valid: false, error: "올바르지 않은 기록 이름입니다." };
     }
-    // 파일 경로에 사용할 수 없는 문자들을 .으로 치환
-    const sanitized = name.trim().replace(/[/\\:*?"<>|']/g, ".");
+    const sanitized = normalizeRecordName(name);
     if (!/^[A-Za-z0-9가-힣 .\-_]+$/.test(sanitized)) {
       return { valid: false, error: "올바르지 않은 기록 이름입니다." };
     }
@@ -307,15 +284,11 @@ export function createTrafficValidation({ logger, dbRun, options, db }) {
 
   return {
     wirelessActor,
-    controllerEmail,
     rejectMutation,
     runRecordPreflight,
     runMutationPreflight,
     currentRecordYear,
     resolveCanonicalTeam,
-    validateNodeId,
-    tickToText,
-    validBootId,
     ALLOWED_ROLE,
     validateRecordName,
     recordYearFromName,

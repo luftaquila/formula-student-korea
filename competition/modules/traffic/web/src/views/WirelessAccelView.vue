@@ -4,7 +4,7 @@ import StartFinishView from "./StartFinishView.vue";
 import { useWirelessStore } from "../stores/wireless";
 
 const source = useWirelessStore().sourceFor("accel");
-const config = { mode: "accel", type: "가속", defaultTitle: "Acceleration" };
+const config = { mode: "accel", defaultTitle: "Acceleration" };
 </script>
 
 <template>

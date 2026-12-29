@@ -1,5 +1,6 @@
 export function registerEventModesRoutes({
   app,
+  write,
   dbRun,
   getEventModes,
   runMutationPreflight,
@@ -14,12 +15,12 @@ export function registerEventModesRoutes({
   // GET /api/event-modes - 경기 모드 목록 및 활성화 상태 조회
   app.get("/api/event-modes", (req, res) => {
     const result = dbRun(() => getEventModes());
-    if (!result.success) return res.status(result.status).send(result.error);
+    if (!result.success) return logger.dbFailure(req, res, result, "event_mode.list", "modes");
     res.json(result.result);
   });
 
   // PUT /api/event-modes/:type - 경기 모드 활성화/비활성화 토글
-  app.put("/api/event-modes/:type", (req, res) => {
+  app.put("/api/event-modes/:type", write.current, (req, res) => {
     const eventType = req.params.type;
     const preflight = runMutationPreflight(req, res, {
       action: "event_mode.toggle",

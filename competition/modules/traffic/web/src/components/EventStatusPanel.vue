@@ -30,10 +30,10 @@ async function selectStatus(status) {
   busy.value = true;
   try {
     if (props.record) {
-      const patch = await updateRecord(props.record.name, props.record.rowid, "status", status);
+      const patch = await updateRecord(props.record.name, props.record.rowid, "status", status, props.record.recordId);
       emit("update", patch, runKey);
     } else if (props.wireless) {
-      const created = await props.source.setStatus(status);
+      const created = await props.source.setStatus(status, props.entry.id, props.eventName);
       emit("record", created, runKey);
     } else {
       const created = await addRecord(props.eventName.trim(), {
@@ -66,8 +66,9 @@ async function cancelStatus() {
   const runKey = props.runKey;
   busy.value = true;
   try {
-    await deleteRecordRow(props.record.name, props.record.rowid);
-    emit("remove", { name: props.record.name, rowid: props.record.rowid }, runKey);
+    const { name, rowid, recordId } = props.record;
+    await deleteRecordRow(name, rowid, recordId);
+    emit("remove", { name, rowid, recordId }, runKey);
     emit("finalize", false, null, runKey);
     notyf.success("판정 기록을 삭제했습니다.");
   } catch (e) {

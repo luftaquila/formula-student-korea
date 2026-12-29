@@ -8,7 +8,7 @@ const sseStub = `
   export const parseSSEData = (event) => JSON.parse(event.data);
   export const createServiceSSE = () => ({
     on: (name, handler) => handlers.set(name, handler),
-    useSSE: () => ({}), reconnected: ref(0),
+    useSSE: () => ({}), reconnected: ref(0), connected: ref(true),
   });
 `;
 const stubUrl = new URL('./record-files-sse-stub.mjs', import.meta.url).href;

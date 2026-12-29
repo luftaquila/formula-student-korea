@@ -1,21 +1,21 @@
+import { controllerDenial } from "../services/control-policy.mjs";
 import { EVENT_TYPES, RESULT_STATUSES } from "../../../../../shared/common/constants.js";
 import crypto from "node:crypto";
-import { isTeamActive } from "../../../../lib/team-status.mjs";
+import { RETAIN_EVENTS } from "../constants.mjs";
 
 export function registerWirelessStateRoutes({
   app,
+  write,
   rejectMutation,
   runMutationPreflight,
   getSession,
   wirelessActor,
-  controllerEmail,
   timingTransaction,
   getRun,
   db,
   resetEngineRun,
   getRecordRow,
-  recordYearFromName,
-  currentRecordYear,
+  getBoundRecord,
   broadcastEvent,
   getRecordFiles,
   engineSaveRecord,
@@ -31,7 +31,7 @@ export function registerWirelessStateRoutes({
 }) {
   // POST /api/wireless/status - 현재 선택/런을 DNS·DNF·DSQ로 확정한다.
   // arm 단계와 무관하게 허용하되, 저장된/부분 행이 있으면 같은 행을 갱신해 중복 시도를 만들지 않는다.
-  app.post("/api/wireless/status", (req, res) => {
+  app.post("/api/wireless/status", write.current, (req, res) => {
     const { event_type, status } = req.body || {};
     if (typeof event_type !== "string" || !EVENT_TYPES.includes(event_type)) {
       return rejectMutation(req, res, {
@@ -63,24 +63,11 @@ export function registerWirelessStateRoutes({
     });
     if (!sessionPreflight.ok) return;
     const sess = sessionPreflight.value;
-    const actor = wirelessActor(req);
-    if (sess?.controller && sess.controller !== actor) {
-      const message = `다른 사용자가 제어 중입니다: ${controllerEmail(sess.controller)}`;
-      return rejectMutation(req, res, {
-        action: "wireless.status",
-        status: 409,
-        message,
-        target: event_type,
-        operation: "classify",
-        context: {
-          event_type,
-          controller: controllerEmail(sess.controller),
-          requested_actor: actor,
-          team: sess.team ?? null,
-          requested_status: status,
-        },
-      });
-    }
+    const denied = controllerDenial(sess, wirelessActor(req));
+    if (denied) return rejectMutation(req, res, {
+      ...denied, action: "wireless.status", operation: "classify", target: event_type,
+      context: { ...denied.context, team: sess.team ?? null, requested_status: status },
+    });
     if (!sess?.event_name || !sess?.team) {
       return rejectMutation(req, res, {
         action: "wireless.status",
@@ -96,16 +83,27 @@ export function registerWirelessStateRoutes({
         },
       });
     }
+    const { expectedRunId, expectedTeamId, expectedEventName } = req.body;
+    const teamId = sess.team.teamId ?? sess.team.id;
+    if (!Number.isSafeInteger(teamId) || expectedTeamId !== teamId ||
+        expectedRunId !== sess.run_id || expectedEventName !== sess.event_name) {
+      return rejectMutation(req, res, {
+        action: "wireless.status", status: 409, target: event_type, operation: "classify",
+        message: "시도, 팀 또는 이벤트 이름이 변경되었습니다. 선택을 다시 확인하세요.",
+        context: { event_type, expectedRunId, expectedTeamId, expectedEventName,
+          run_id: sess.run_id, team_id: teamId, event_name: sess.event_name },
+      });
+    }
     const result = timingTransaction(() => {
       let run = getRun(event_type);
-      const changed =
-        run &&
-        !sess.armed &&
-        (run.bound?.event_name !== sess.event_name ||
-          Number(run.bound?.team?.teamId ?? run.bound?.team?.id ?? run.bound?.team?.num) !==
-            Number(sess.team?.teamId ?? sess.team?.id ?? sess.team?.num));
-      if (changed) run = null;
+      if (run && (run.bound?.event_name !== sess.event_name ||
+          (run.bound?.team?.teamId ?? run.bound?.team?.id) !== teamId)) {
+        throw Object.assign(new Error("현재 시도의 팀 또는 이벤트 이름이 선택과 다릅니다."), { status: 409 });
+      }
       if (!run) {
+        if (sess.run_id || sess.saved_record_name != null || sess.saved_record_rowid != null) {
+          throw Object.assign(new Error("시도 정보가 일치하지 않습니다. 초기화 후 다시 선택하세요."), { status: 409 });
+        }
         const runId = crypto.randomUUID();
         db.prepare(
           "UPDATE wireless_session SET run_id = ?, saved_record_name = NULL, saved_record_rowid = NULL WHERE event_type = ?",
@@ -113,22 +111,11 @@ export function registerWirelessStateRoutes({
         resetEngineRun(event_type, { team: sess.team, event_name: sess.event_name }, runId);
         run = getRun(event_type);
       }
-      const name = run.recordName ?? (changed ? null : sess.saved_record_name);
-      const rowid = run.recordRowid ?? (changed ? null : sess.saved_record_rowid);
-      const before = name && rowid != null ? getRecordRow(name, rowid) : null;
+      const before = getBoundRecord(event_type, run);
       let saved;
       if (before) {
-        const year = recordYearFromName(name);
-        if (year !== currentRecordYear() || !isTeamActive(db, year, before.num)) {
-          const error = new Error("현재 연도의 활성 팀 기록만 판정할 수 있습니다.");
-          error.status = 409;
-          throw error;
-        }
-        db.prepare("UPDATE record SET status = ? WHERE name = ? AND legacy_rowid = ?").run(
-          status,
-          name,
-          rowid,
-        );
+        const { recordName: name, recordRowid: rowid } = run;
+        db.prepare("UPDATE record SET status = ? WHERE id = ?").run(status, run.recordId);
         saved = { name, record: getRecordRow(name, rowid) };
         broadcastEvent("records", {
           type: "update",
@@ -143,12 +130,7 @@ export function registerWirelessStateRoutes({
         saved = engineSaveRecord(event_type, run.bound, null, null, { req }, status);
         if (!saved) throw new Error("판정 저장에 필요한 선택 정보가 없습니다.");
       }
-      run.recordName = saved.name;
-      run.recordRowid = saved.record.rowid;
       run.closed = true;
-      db.prepare(
-        "UPDATE wireless_session SET saved_record_name = ?, saved_record_rowid = ? WHERE event_type = ?",
-      ).run(saved.name, saved.record.rowid, event_type);
       logger.log(
         req,
         "wireless.status",
@@ -161,7 +143,7 @@ export function registerWirelessStateRoutes({
       logger.warn(
         req,
         "wireless.status",
-        { error: result.internalError || result.error, event_type, status },
+        { error: result.internalError || result.error, event_type, status, run_id: sess.run_id, team: sess.team },
         event_type,
       );
       return res.status(result.status).send(result.error);
@@ -181,7 +163,7 @@ export function registerWirelessStateRoutes({
       qualityFaults: getLiveQualityFaults(),
       lastEventId: getLastEventId(),
     }));
-    if (!result.success) return res.status(result.status).send(result.error);
+    if (!result.success) return logger.dbFailure(req, res, result, "wireless.state", "state");
     res.json(result.result);
   });
 
@@ -192,12 +174,12 @@ export function registerWirelessStateRoutes({
     let limit = Number.parseInt(req.query.limit, 10);
     if (!Number.isFinite(limit)) limit = 200;
     limit = Math.max(1, Math.min(limit, 1000));
-    const result = dbRun(() =>
-      db
-        .prepare("SELECT * FROM wireless_event WHERE id > ? ORDER BY id ASC LIMIT ?")
+    const result = dbRun(() => ({
+      rows: db.prepare("SELECT * FROM wireless_event WHERE id > ? ORDER BY id ASC LIMIT ?")
         .all(sinceId, limit),
-    );
-    if (!result.success) return res.status(result.status).send(result.error);
-    res.json(result.result);
+      floor: Math.max(0, getLastEventId() - RETAIN_EVENTS),
+    }));
+    if (!result.success) return logger.dbFailure(req, res, result, "wireless.events", "events", { since: sinceId, limit });
+    res.set("X-Wireless-Retention-Floor", String(result.result.floor)).json(result.result.rows);
   });
 }

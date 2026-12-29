@@ -1,6 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert";
+import { EVENT_TYPES } from "../../shared/common/constants.js";
 import {
+  EVENT_TYPE_BY_MODE,
+  MODE_BY_EVENT_TYPE,
+  WIRELESS_REQUIRED_ROLES,
+  roleToSensor,
   TIMING_RULES,
   ruleFor,
   shouldLatchStart,
@@ -14,6 +19,24 @@ import {
 } from "../../competition/modules/traffic/lib/event-timing.mjs";
 
 describe("event-timing rules", () => {
+  it("keeps the four event identities and their wireless sensor assignments", () => {
+    const events = [
+      ["accel", "가속", ["start", "finish"]],
+      ["skidpad", "스키드패드", ["start"]],
+      ["autocross", "오토크로스", ["start", "finish"]],
+      ["endurance", "내구", ["start"]],
+    ];
+    assert.deepStrictEqual(EVENT_TYPES, events.map(([, type]) => type));
+    for (const [mode, type, roles] of events) {
+      assert.equal(EVENT_TYPE_BY_MODE[mode], type);
+      assert.equal(MODE_BY_EVENT_TYPE[type], mode);
+      assert.deepStrictEqual(WIRELESS_REQUIRED_ROLES[type], roles);
+      assert.equal(roleToSensor(mode, "start"), 1);
+      assert.equal(roleToSensor(mode, "lane1"), 1);
+      assert.equal(roleToSensor(mode, "finish"), roles.includes("finish") ? 2 : 1);
+    }
+  });
+
   it("accel/autocross are start→finish, skidpad/endurance are single-sensor", () => {
     assert.deepEqual(ruleFor("accel"), { startSensor: 1, latchStart: true });
     assert.deepEqual(ruleFor("autocross"), { startSensor: 1, latchStart: true });

@@ -14,21 +14,12 @@ export function createTrafficStore({
       .map((row) => row.name);
   }
 
-  function getYearRecordFiles(year) {
-    const startName = `FSK ${Number(year)} `;
-    const endName = `FSK ${Number(year) + 1} `;
-    return db
-      .prepare("SELECT DISTINCT name FROM record WHERE name >= ? AND name < ? ORDER BY name")
-      .all(startName, endName)
-      .map((row) => row.name);
-  }
-
   function getRecordRows(name) {
     const year = recordYearFromName(name);
     return db
       .prepare(
         `
-    SELECT legacy_rowid AS rowid, time, num, univ, team, type, result, status, detail, cones, oc, scoreboard
+    SELECT id AS recordId, legacy_rowid AS rowid, time, num, univ, team, type, result, status, detail, cones, oc, scoreboard
     FROM record
     WHERE name = ?
       AND (? IS NULL OR NOT EXISTS (
@@ -77,12 +68,48 @@ export function createTrafficStore({
     return db
       .prepare(
         `
-    SELECT legacy_rowid AS rowid, time, num, univ, team, type, result, status, detail, cones, oc, scoreboard
+    SELECT id AS recordId, legacy_rowid AS rowid, time, num, univ, team, type, result, status, detail, cones, oc, scoreboard
     FROM record
     WHERE name = ? AND legacy_rowid = ?
   `,
       )
       .get(name, rowid);
+  }
+
+  // Only internal callers need team_id. The isolated module has no Competition roster.
+  function recordTarget(name, rowid) {
+    return db.prepare("SELECT * FROM record WHERE name = ? AND legacy_rowid = ?").get(name, rowid);
+  }
+
+  // Both the session and its persisted engine snapshot used to refer to a
+  // reusable row number. Detach even if just one of these references survived.
+  function detachRecordSessions(name, rowid = null) {
+    const sessions = db.prepare(`
+      SELECT event_type, run_id, engine_state, saved_record_name, saved_record_rowid
+      FROM wireless_session
+    `).all();
+    const detach = db.prepare(`
+      UPDATE wireless_session
+      SET armed = 0, armed_at = NULL, run_id = NULL, engine_state = NULL,
+          ${rowid == null ? "team_json = NULL, event_name = NULL," : ""}
+          saved_record_name = NULL, saved_record_rowid = NULL,
+          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      WHERE event_type = ?
+    `);
+    const matches = (file, row) => file === name && (rowid == null || rowid === row);
+    const affected = [];
+    for (const session of sessions) {
+      const run = session.engine_state && JSON.parse(session.engine_state);
+      if (!matches(session.saved_record_name, session.saved_record_rowid) &&
+          !matches(run?.recordName, run?.recordRowid)) continue;
+      detach.run(session.event_type);
+      affected.push({
+        event_type: session.event_type, run_id: session.run_id, record_id: run?.recordId ?? null,
+        team_id: run?.bound?.team?.teamId ?? run?.bound?.team?.id ?? null,
+        team_num: run?.bound?.team?.num ?? null,
+      });
+    }
+    return affected;
   }
 
   function recordFileExists(name) {
@@ -178,6 +205,8 @@ export function createTrafficStore({
           run_id: r.run_id,
           saved_record_name: r.saved_record_name,
           saved_record_rowid: r.saved_record_rowid,
+          saved_record_id: run?.recordName === r.saved_record_name && run?.recordRowid === r.saved_record_rowid
+            ? run?.recordId ?? null : null,
           team,
           event_name: r.event_name,
           controller: expired ? null : r.controller,
@@ -211,6 +240,8 @@ export function createTrafficStore({
     getRecordRows,
     getYearRecordGroups,
     getRecordRow,
+    recordTarget,
+    detachRecordSessions,
     recordFileExists,
     insertRecordRow,
     getEventModes,

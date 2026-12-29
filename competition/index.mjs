@@ -149,7 +149,7 @@ export function createCompetitionApp(options = {}) {
     ...common,
     staticRoot: staticRoots.traffic,
     teamStore: teams.store,
-    mutationGuard: guarded("traffic"),
+    assertWriteYear: assertCurrentCompetitionYear,
     onEvent: (event, data) => dispatchScoreSourceEvent("traffic", event, data),
   });
   const score = createScoreApp({

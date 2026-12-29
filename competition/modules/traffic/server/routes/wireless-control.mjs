@@ -1,11 +1,12 @@
+import { canCommitStart, controllerDenial, controllerEmail, sameSelection } from "../services/control-policy.mjs";
+import { validateNodeId, tickToText, validBootId } from "../../lib/wireless-protocol.mjs";
 import { EVENT_TYPES } from "../../../../../shared/common/constants.js";
 import crypto from "node:crypto";
 import { principalHasPermission } from "../../../../../shared/common/access-control.js";
 
 export function registerWirelessControlRoutes({
   app,
-  tickToText,
-  validBootId,
+  write,
   rejectMutation,
   wirelessClock,
   logger,
@@ -22,7 +23,6 @@ export function registerWirelessControlRoutes({
   runMutationPreflight,
   getSession,
   wirelessActor,
-  controllerEmail,
   validateSelectionRequest,
   rejectWirelessQuality,
   getLastEventId,
@@ -35,7 +35,6 @@ export function registerWirelessControlRoutes({
   setRun,
   LEASE_TTL_MS,
   getMapping,
-  validateNodeId,
   ALLOWED_ROLE,
 }) {
   /* ============================================
@@ -44,7 +43,7 @@ export function registerWirelessControlRoutes({
 
   // POST /api/wireless/ingest - 브리지가 모든 센서의 타이밍 이벤트 + 진단을 push.
   // 성공은 로그하지 않음(텔레메트리 firehose); 실패·브리지 전환만 로그.
-  app.post("/api/wireless/clock", (req, res) => {
+  app.post("/api/wireless/clock", write.current, (req, res) => {
     const { request_id, master_boot_id } = req.body || {};
     const master_tick = tickToText(req.body?.master_tick);
     if (
@@ -80,7 +79,7 @@ export function registerWirelessControlRoutes({
   // 이게 없으면 15s 워치독이 풀어줄 때까지 bridge.online이 남아 "마스터 연결" 버튼이
   // 비활성으로 묶인다(새로고침해도 동일). lastBridgeSeen=0으로 둬서 실제 브리지가 아직
   // 살아있으면 다음 ingest가 바로 다시 online으로 돌린다(오인 시 self-heal).
-  app.post("/api/wireless/bridge/offline", (req, res) => {
+  app.post("/api/wireless/bridge/offline", write.current, (req, res) => {
     if (readBridgeOnline()) {
       const result = dbRun(() =>
         db.prepare("UPDATE wireless_light SET bridge_online = 0 WHERE id = 1").run(),
@@ -110,14 +109,14 @@ export function registerWirelessControlRoutes({
         "bridge",
       );
       const quality = timingTransaction(() => enforceArmedWirelessQuality(req));
-      if (!quality.success) return res.status(quality.status).send(quality.error);
+      if (!quality.success) return logger.dbFailure(req, res, quality, "wireless.bridge", "bridge", { phase: "quality_check" });
     }
     res.json(getBridgeState());
   });
 
   // PUT /api/wireless/debounce - 센서 디바운스 창(ms) 설정. 무선 공용 설정이라 wireless_light에
   // 저장하고 wireless:light로 브로드캐스트(모든 화면 공유). 0이면 디바운스 끔.
-  app.put("/api/wireless/debounce", (req, res) => {
+  app.put("/api/wireless/debounce", write.current, (req, res) => {
     const ms = req.body?.ms;
     if (!Number.isInteger(ms) || ms < 0 || ms > 5000) {
       return res.status(400).send("올바르지 않은 디바운스 값입니다(0~5000ms 정수).");
@@ -143,7 +142,7 @@ export function registerWirelessControlRoutes({
   });
 
   // Wireless timing control. The master only supplies captures and clock responses.
-  app.post("/api/wireless/arm", async (req, res) => {
+  app.post("/api/wireless/arm", write.current, async (req, res) => {
     const { event_type, action } = req.body || {};
     if (typeof event_type !== "string" || !EVENT_TYPES.includes(event_type)) {
       return rejectMutation(req, res, {
@@ -177,21 +176,10 @@ export function registerWirelessControlRoutes({
     if (!sessionPreflight.ok) return;
     const sess = sessionPreflight.value.session;
     const actor = wirelessActor(req);
-    if (sess?.controller && sess.controller !== actor) {
-      const message = `다른 사용자가 제어 중입니다: ${controllerEmail(sess.controller)}`;
-      return rejectMutation(req, res, {
-        action: "wireless.arm",
-        status: 409,
-        message,
-        target: event_type,
-        operation: action,
-        context: {
-          event_type,
-          controller: controllerEmail(sess.controller),
-          requested_actor: actor,
-        },
-      });
-    }
+    const denied = controllerDenial(sess, actor);
+    if (denied) return rejectMutation(req, res, {
+      ...denied, action: "wireless.arm", target: event_type, operation: action,
+    });
     if (action === "start" && sess?.armed) {
       return rejectMutation(req, res, {
         action: "wireless.arm",
@@ -267,12 +255,15 @@ export function registerWirelessControlRoutes({
       } finally {
         if (pendingArmRequests.get(event_type) === request) pendingArmRequests.delete(event_type);
       }
-      const current = getSession(event_type);
-      if (
-        current.armed ||
-        current.run_id !== sess.run_id ||
-        (current.controller && current.controller !== actor)
-      ) {
+      // Clock capture yields to other controllers, roster updates and lease expiry.
+      const recheck = runMutationPreflight(req, res, {
+        action: "wireless.arm", operation: action, target: event_type,
+        context: { event_type, phase: "after_clock" },
+        lookup: () => getSession(event_type),
+        failureMessage: "무선 세션 상태를 확인할 수 없습니다.",
+      });
+      if (!recheck.ok) return;
+      if (!canCommitStart(sess, recheck.value, actor)) {
         return rejectMutation(req, res, {
           action: "wireless.arm",
           status: 409,
@@ -283,6 +274,13 @@ export function registerWirelessControlRoutes({
         });
       }
       if (rejectWirelessQuality(req, res, "wireless.arm", event_type)) return;
+      const refreshed = validateSelectionRequest(req, res, "wireless.arm", event_type, bound);
+      if (!refreshed) return;
+      if (!refreshed.valid) return rejectMutation(req, res, {
+        action: "wireless.arm", status: refreshed.status || 409, message: refreshed.error,
+        target: event_type, operation: action, context: { event_type, requested_team: bound.team },
+      });
+      bound = { team: refreshed.team, event_name: refreshed.event_name };
       start_tick = clock.master_tick;
     }
     const runId = action === "start" ? crypto.randomUUID() : null;
@@ -343,7 +341,7 @@ export function registerWirelessControlRoutes({
   // POST /api/wireless/select - 경기의 선택(팀·이벤트명)을 세션에 공유. 전 클라가 동일하게 본다.
   // 서버 권위 기록 엔진이 이 값으로 기록을 귀속(bind-at-arm은 arm 시 점등 스냅샷, 여기선 라이브 공유).
   // body: { event_type, team?: {num,univ,team}|null, event_name?: string|null }
-  app.post("/api/wireless/select", (req, res) => {
+  app.post("/api/wireless/select", write.current, (req, res) => {
     const { event_type } = req.body || {};
     if (typeof event_type !== "string" || !EVENT_TYPES.includes(event_type)) {
       return rejectMutation(req, res, {
@@ -366,22 +364,11 @@ export function registerWirelessControlRoutes({
     if (!sessionPreflight.ok) return;
     const sess = sessionPreflight.value;
     const actor = wirelessActor(req);
-    if (sess?.controller && sess.controller !== actor) {
-      const message = `다른 사용자가 제어 중입니다: ${controllerEmail(sess.controller)}`;
-      return rejectMutation(req, res, {
-        action: "wireless.select",
-        status: 409,
-        message,
-        target: event_type,
-        operation: "select",
-        context: {
-          event_type,
-          controller: controllerEmail(sess.controller),
-          requested_actor: actor,
-          requested_team: req.body?.team ?? null,
-        },
-      });
-    }
+    const denied = controllerDenial(sess, actor);
+    if (denied) return rejectMutation(req, res, {
+      ...denied, action: "wireless.select", target: event_type, operation: "select",
+      context: { ...denied.context, requested_team: req.body?.team ?? null },
+    });
     // 선택 시점 검증(유선 POST /api/records와 동일 기준) — 잘못된 팀/이름은 여기서 400 → 즉시 토스트.
     // null은 선택 해제로 허용. (arm green의 bind-at-arm과 동일 검증을 공유.)
     const v = validateSelectionRequest(req, res, "wireless.select", event_type);
@@ -402,13 +389,16 @@ export function registerWirelessControlRoutes({
     }
     const team = v.team != null ? JSON.stringify(v.team) : null;
     const event_name = v.event_name;
-    const selectionChanged =
-      (sess?.event_name ?? null) !== event_name ||
-      Number(sess?.team?.teamId ?? sess?.team?.id ?? 0) !==
-        Number(v.team?.teamId ?? v.team?.id ?? 0) ||
-      Number(sess?.team?.num ?? 0) !== Number(v.team?.num ?? 0);
+    const selectionChanged = !sameSelection(sess, v);
+    if (selectionChanged && sess?.armed) {
+      return rejectMutation(req, res, {
+        action: "wireless.select", operation: "select", target: event_type, status: 409,
+        message: "계측 중에는 팀과 이벤트 이름을 변경할 수 없습니다.",
+        context: { event_type, run_id: sess.run_id, requested_team: v.team, requested_event_name: event_name },
+      });
+    }
     const result = dbRun(() => {
-      if (selectionChanged && !sess?.armed) {
+      if (selectionChanged) {
         db.prepare(
           `
         UPDATE wireless_session
@@ -434,6 +424,7 @@ export function registerWirelessControlRoutes({
       );
       return res.status(result.status).send(result.error);
     }
+    if (selectionChanged) pendingArmRequests.delete(event_type);
     logger.log(
       req,
       "wireless.select",
@@ -449,7 +440,7 @@ export function registerWirelessControlRoutes({
   });
 
   // POST /api/wireless/lease/:event - 경기 독점 제어 lease 획득/갱신(heartbeat). A안.
-  app.post("/api/wireless/lease/:event", (req, res) => {
+  app.post("/api/wireless/lease/:event", write.current, (req, res) => {
     const event_type = decodeURIComponent(req.params.event);
     if (!EVENT_TYPES.includes(event_type)) {
       return rejectMutation(req, res, {
@@ -482,21 +473,10 @@ export function registerWirelessControlRoutes({
     });
     if (!sessionPreflight.ok) return;
     const sess = sessionPreflight.value;
-    if (sess?.controller && sess.controller !== actor) {
-      const message = `다른 사용자가 제어 중입니다: ${controllerEmail(sess.controller)}`;
-      return rejectMutation(req, res, {
-        action: "wireless.lease",
-        status: 409,
-        message,
-        target: event_type,
-        operation: "claim",
-        context: {
-          event_type,
-          controller: controllerEmail(sess.controller),
-          requested_actor: actor,
-        },
-      });
-    }
+    const denied = controllerDenial(sess, actor);
+    if (denied) return rejectMutation(req, res, {
+      ...denied, action: "wireless.lease", target: event_type, operation: "claim",
+    });
     // heartbeat(이미 내가 점유) vs 신규 점유 구분: heartbeat는 만료만 연장하고 broadcast 생략
     // (12초마다 전 클라에 불필요 fan-out 방지). 점유자 변화가 있을 때만 broadcast.
     const isHeartbeat = sess?.controller === actor;
@@ -536,12 +516,15 @@ export function registerWirelessControlRoutes({
       },
       event_type,
     );
-    if (!isHeartbeat) broadcastEvent("wireless:session", result.result);
+    if (!isHeartbeat) {
+      pendingArmRequests.delete(event_type);
+      broadcastEvent("wireless:session", result.result);
+    }
     res.json(result.result);
   });
 
   // DELETE /api/wireless/lease/:event - lease 해제(보유자 또는 계측 관리 권한의 강제 회수).
-  app.delete("/api/wireless/lease/:event", (req, res) => {
+  app.delete("/api/wireless/lease/:event", write.current, (req, res) => {
     const event_type = decodeURIComponent(req.params.event);
     if (!EVENT_TYPES.includes(event_type)) {
       return rejectMutation(req, res, {
@@ -599,6 +582,7 @@ export function registerWirelessControlRoutes({
       );
       return res.status(result.status).send(result.error);
     }
+    pendingArmRequests.delete(event_type);
     logger.log(
       req,
       "wireless.lease",
@@ -619,12 +603,12 @@ export function registerWirelessControlRoutes({
   // GET /api/wireless/mapping - 센서->경기·역할 매핑 전체 조회.
   app.get("/api/wireless/mapping", (req, res) => {
     const result = dbRun(() => getMapping());
-    if (!result.success) return res.status(result.status).send(result.error);
+    if (!result.success) return logger.dbFailure(req, res, result, "wireless.mapping", "mapping");
     res.json(result.result);
   });
 
   // PUT /api/wireless/mapping/:node_id - 매핑 upsert.
-  app.put("/api/wireless/mapping/:node_id", (req, res) => {
+  app.put("/api/wireless/mapping/:node_id", write.current, (req, res) => {
     const node = req.params.node_id;
     if (!validateNodeId(node)) return res.status(400).send("node_id가 올바르지 않습니다.");
     const { event_type, role } = req.body || {};
@@ -677,7 +661,7 @@ export function registerWirelessControlRoutes({
   });
 
   // DELETE /api/wireless/mapping/:node_id - 매핑 삭제(감사 로그).
-  app.delete("/api/wireless/mapping/:node_id", (req, res) => {
+  app.delete("/api/wireless/mapping/:node_id", write.current, (req, res) => {
     const node = req.params.node_id;
     if (!validateNodeId(node)) return res.status(400).send("node_id가 올바르지 않습니다.");
     const result = dbRun(() => {

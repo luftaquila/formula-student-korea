@@ -4,27 +4,28 @@ import { useRoute } from "vue-router";
 import { useSerialStore } from "../stores/serial";
 import { useSSE } from "../composables/useSSE";
 import { hasPermission } from "@shared/browser/officialsStore.js";
+import { EVENT_TYPE_BY_MODE } from "@shared/common/constants.js";
 
 const route = useRoute();
 const serial = useSerialStore();
 const { eventModes } = useSSE();
 
+function eventTab(mode, icon) {
+  const eventType = EVENT_TYPE_BY_MODE[mode];
+  return { id: mode, label: `${icon} ${eventType}`, path: `/${mode}`, eventType };
+}
+
 const wiredNavItems = [
   { id: "record", label: "📋 기록", path: "/record" },
-  { id: "accel", label: "🏎️ 가속", path: "/accel", eventType: "가속" },
-  { id: "skidpad", label: "⏱️ 스키드패드", path: "/skidpad", eventType: "스키드패드" },
-  { id: "autocross", label: "🚧 오토크로스", path: "/autocross", eventType: "오토크로스" },
-  { id: "endurance", label: "🏁 내구", path: "/endurance", eventType: "내구" },
+  eventTab("accel", "🏎️"),
+  eventTab("skidpad", "⏱️"),
+  eventTab("autocross", "🚧"),
+  eventTab("endurance", "🏁"),
   { id: "scoreboard", label: "📺 전광판", path: "/scoreboard" },
 ];
 
 const wirelessNavItems = [
-  { id: "wl-record", label: "📋 기록", path: "/wireless/record" },
-  { id: "wl-accel", label: "🏎️ 가속", path: "/wireless/accel", eventType: "가속" },
-  { id: "wl-skidpad", label: "⏱️ 스키드패드", path: "/wireless/skidpad", eventType: "스키드패드" },
-  { id: "wl-autocross", label: "🚧 오토크로스", path: "/wireless/autocross", eventType: "오토크로스" },
-  { id: "wl-endurance", label: "🏁 내구", path: "/wireless/endurance", eventType: "내구" },
-  { id: "wl-scoreboard", label: "📺 전광판", path: "/wireless/scoreboard" },
+  ...wiredNavItems.map(item => ({ ...item, id: `wl-${item.id}`, path: `/wireless${item.path}` })),
   { id: "wl-settings", label: "⚙️ 무선 설정", path: "/wireless/settings", permission: "traffic.manage" },
 ];
 

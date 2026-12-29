@@ -108,3 +108,12 @@ test("disabled and busy controls emit nothing", () => {
     } finally { c.unmount(); }
   }
 });
+
+test("a rounded zero time still clears a verdict without deleting the row", () => {
+  const c = mount({ status: "DNS", result: 0, allowCancel: true });
+  try {
+    c.click("DNS");
+    assert.deepEqual(c.prompts, []);
+    assert.deepEqual(c.emitted, [["select", null]]);
+  } finally { c.unmount(); }
+});

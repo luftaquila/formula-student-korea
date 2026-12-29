@@ -7,6 +7,7 @@ const ENDURANCE_TYPE = "내구";
 
 const props = defineProps({
   record: { type: Object, required: true },
+  readonly: { type: Boolean, default: false },
   busy: { type: Boolean, default: false },
 });
 const emit = defineEmits(["save", "close"]);
@@ -18,10 +19,10 @@ const detailInput = ref(null);
 watch(savedDetail, (next, previous) => {
   if (draft.value === previous) draft.value = next;
 });
-const editable = computed(() => props.record.type !== ENDURANCE_TYPE);
+const editable = computed(() => !props.readonly && props.record.type !== ENDURANCE_TYPE);
 const dirty = computed(() => editable.value && draft.value !== savedDetail.value);
 const resultLabel = computed(() =>
-  Number.isInteger(props.record.result) && props.record.result > 0 ? formatLapMs(props.record.result) : "—",
+  Number.isInteger(props.record.result) && props.record.result >= 0 ? formatLapMs(props.record.result) : "—",
 );
 
 function clockToMs(s) {
@@ -48,7 +49,7 @@ const lapRows = computed(() => (laps.value?.list ?? []).map((ms, i, list) => ({
   best: i + 1 === laps.value.bestIdx,
 })));
 // 랩으로 읽지 못한 부분(수동 메모 등)이 있으면 원문을 그대로 보여준다.
-const showRawDetail = computed(() => enduranceDetail.value != null && !enduranceDetail.value.complete);
+const showRawDetail = computed(() => props.record.type !== ENDURANCE_TYPE ? !!savedDetail.value : enduranceDetail.value != null && !enduranceDetail.value.complete);
 
 function formatDelta(ms) {
   const sign = ms > 0 ? "+" : ms < 0 ? "-" : "±";

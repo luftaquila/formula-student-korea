@@ -1,61 +1,38 @@
-import { readWirelessClock, wirelessProtocolClient } from "../helpers/wireless-fixtures.mjs";
-import { after, before, beforeEach, describe, it } from "node:test";
+import { healthyWirelessBatch, healthyWirelessTelemetry as healthy } from "../helpers/wireless-fixtures.mjs";
+import { beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import {
-  cleanup,
-  createClient,
-  makeAuthCookie,
-  setupTestEnv,
-  startServer,
-  stopServer,
-  tmpDbPath,
-  TRUST_JWT,
-} from "../helpers/test-utils.mjs";
-import { healthyWirelessTelemetry as healthy } from "../helpers/wireless-fixtures.mjs";
-
-setupTestEnv();
-
-import { createTrafficApp } from "../../competition/modules/traffic/index.mjs";
+import { makeAuthCookie, useTestApp } from "../helpers/test-utils.mjs";
+import { startTraffic } from "./fixture.mjs";
 
 const cookie = makeAuthCookie({ email: "quality@test.com", name: "Quality", role: "admin" });
-let appState;
-let server;
-let client;
-let dbPath;
 const emittedEvents = [];
-
-before(async () => {
-  dbPath = tmpDbPath();
-  appState = createTrafficApp({ readWirelessClock,
-    dbPath,
-    validateUser: TRUST_JWT,
-    onEvent: (event, data) => emittedEvents.push({ event, data }),
-  });
-  const started = await startServer(appState.app);
-  server = started.server;
-  client = wirelessProtocolClient(createClient(started.baseUrl));
+const fixture = useTestApp(() => startTraffic({
+  onEvent: (event, data) => emittedEvents.push({ event, data }),
+}), { perTest: true });
+let client;
+beforeEach(() => {
+  client = fixture.client;
+  emittedEvents.length = 0;
 });
 
-after(async () => {
-  for (const timer of appState.timers) clearInterval(timer);
-  appState.closeSse();
-  await stopServer(server);
-  appState.db.close();
-  cleanup(dbPath);
-});
-
-async function mapAccel() {
-  await client.put("/api/wireless/mapping/quality-start", {
-    body: { event_type: "가속", role: "start" }, cookie,
+async function reportHealthySensors() {
+  const ingest = await client.post("/api/wireless/ingest", {
+    body: healthyWirelessBatch(["quality-start", "quality-finish"]), cookie,
   });
-  await client.put("/api/wireless/mapping/quality-finish", {
-    body: { event_type: "가속", role: "finish" }, cookie,
-  });
+  assert.equal(ingest.status, 200);
 }
 
 describe("wireless quality gate", () => {
+  beforeEach(async () => {
+    for (const role of ["start", "finish"]) {
+      const response = await client.put(`/api/wireless/mapping/quality-${role}`, {
+        body: { event_type: "가속", role }, cookie,
+      });
+      assert.equal(response.status, 200);
+    }
+  });
+
   it("fails closed without fresh master and sensor health", async () => {
-    await mapAccel();
     const response = await client.post("/api/wireless/arm", {
       body: { event_type: "가속", action: "start", start_tick: "16000000" }, cookie,
     });
@@ -64,11 +41,7 @@ describe("wireless quality gate", () => {
   });
 
   it("arms only after all required nodes report healthy status", async () => {
-    const ingest = await client.post("/api/wireless/ingest", {
-      body: { telemetry: [healthy("0", { skew_ppm: 0, sync_age_ms: 0 }), healthy("quality-start"), healthy("quality-finish")] },
-      cookie,
-    });
-    assert.equal(ingest.status, 200);
+    await reportHealthySensors();
     const response = await client.post("/api/wireless/arm", {
       body: { event_type: "가속", action: "start", start_tick: "16000000" }, cookie,
     });
@@ -77,6 +50,7 @@ describe("wireless quality gate", () => {
   });
 
   it("rejects a stale sync even while uplink link_state is online", async () => {
+    await reportHealthySensors();
     await client.post("/api/wireless/ingest", {
       body: { telemetry: [healthy("quality-start", { sync_valid: 0, sync_age_ms: 5000 })] }, cookie,
     });
@@ -88,6 +62,7 @@ describe("wireless quality gate", () => {
   });
 
   it("does not invent sync age from diagnostic transit delay", async () => {
+    await reportHealthySensors();
     await client.post("/api/wireless/ingest", {
       body: { telemetry: [healthy("quality-start", { sync_age_ms: 100, last_seen_ms: 7001 })] }, cookie,
     });
@@ -111,6 +86,7 @@ describe("wireless quality gate", () => {
   });
 
   it("reliably delivered capture loss invalidates the run and the next start clears its fault", async () => {
+    await reportHealthySensors();
     assert.equal((await client.post("/api/wireless/arm", { cookie,
       body: {event_type: "가속", action: "start", start_tick: "16000000"} })).status, 200);
     const response = await client.post("/api/wireless/ingest", { cookie, body: { events: [

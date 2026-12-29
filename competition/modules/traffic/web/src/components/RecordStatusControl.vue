@@ -18,7 +18,7 @@ const options = Object.freeze([
   { value: "DNF", label: "DNF" },
   { value: "DSQ", label: "DSQ" },
 ]);
-const hasMeasuredTime = computed(() => Number.isInteger(props.result) && props.result > 0);
+const hasMeasuredTime = computed(() => Number.isInteger(props.result) && props.result >= 0);
 const clearDeletes = computed(() => props.allowCancel && !hasMeasuredTime.value);
 const clearHint = computed(() => (clearDeletes.value ? "다시 누르면 기록 삭제" : "다시 누르면 판정 해제"));
 

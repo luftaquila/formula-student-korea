@@ -25,10 +25,10 @@ export async function fetchRecord(name) {
 
 // 반환: { name, record } — name은 실제 테이블명("FSK <year> <이름>"), record는 rowid 포함 생성 행.
 // 내구처럼 같은 기록에 랩을 이어붙이는 호출자가 PATCH 대상(name/rowid)을 받는 데 쓴다.
-export async function addRecord(name, data) {
+export async function addRecord(name, data, expectedName) {
   const res = await request("/api/records", {
     method: "POST",
-    body: JSON.stringify({ name, data }),
+    body: JSON.stringify({ name, data, expectedName }),
   });
   return res.json();
 }
@@ -39,17 +39,18 @@ export async function deleteRecord(name) {
   });
 }
 
-export async function deleteRecordRow(name, rowid) {
+export async function deleteRecordRow(name, rowid, expectedRecordId) {
   const res = await request(`/api/records/${encodeURIComponent(name)}/${rowid}`, {
     method: "DELETE",
+    body: JSON.stringify({ expectedRecordId }),
   });
   return res.json();
 }
 
-export async function updateRecord(name, rowid, field, value) {
+export async function updateRecord(name, rowid, field, value, expectedRecordId) {
   const res = await request(`/api/records/${encodeURIComponent(name)}/${rowid}`, {
     method: "PATCH",
-    body: JSON.stringify({ field, value }),
+    body: JSON.stringify({ field, value, expectedRecordId }),
   });
   return res.json();
 }
@@ -78,16 +79,7 @@ export async function toggleEventMode(eventType) {
 
 /* ── 무선 LoRa 계측 ───────────────────────────────────────────────── */
 
-export async function fetchWirelessState() {
-  const res = await request("/api/wireless/state");
-  return res.json();
-}
-
-export async function fetchWirelessMapping() {
-  const res = await request("/api/wireless/mapping");
-  return res.json();
-}
-
+// State and mapping are refreshed by the authenticated SSE snapshot.
 export async function putWirelessMapping(nodeId, body) {
   const res = await request(`/api/wireless/mapping/${encodeURIComponent(nodeId)}`, {
     method: "PUT",
@@ -100,10 +92,11 @@ export async function deleteWirelessMapping(nodeId) {
   await request(`/api/wireless/mapping/${encodeURIComponent(nodeId)}`, { method: "DELETE" });
 }
 
-export async function ingestWireless(batch) {
+export async function ingestWireless(batch, signal) {
   const res = await request("/api/wireless/ingest", {
     method: "POST",
     body: JSON.stringify(batch),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000),
   });
   return res.json();
 }
@@ -116,7 +109,7 @@ export async function reportWirelessClock(clock) {
 
 // 브리지 연결 해제 시 서버에 즉시 오프라인 보고(15s 워치독 대기 없이).
 export async function reportBridgeOffline() {
-  await request("/api/wireless/bridge/offline", { method: "POST" });
+  await request("/api/wireless/bridge/offline", { method: "POST", signal: AbortSignal.timeout(5000) });
 }
 
 
@@ -130,8 +123,10 @@ export async function putWirelessDebounce(ms) {
 }
 
 export async function fetchWirelessEvents(since = 0, limit = 200) {
-  const res = await request(`/api/wireless/events?since=${since}&limit=${limit}`);
-  return res.json();
+  const res = await request(`/api/wireless/events?since=${since}&limit=${limit}`, {
+    signal: AbortSignal.timeout(15000),
+  });
+  return { rows: await res.json(), retentionFloor: Number(res.headers.get("X-Wireless-Retention-Floor")) };
 }
 
 // 경기 시작·정지·초기화. body: {event_type, action, team?, event_name?}
@@ -168,10 +163,10 @@ export async function selectWirelessEvent(body) {
 }
 
 // 현재 무선 런의 DNS/DNF/DSQ 판정을 저장한다. 세션 선택 정보로 귀속된다.
-export async function statusWirelessEvent(eventType, status) {
+export async function statusWirelessEvent(body) {
   const res = await ctrlRequest("/api/wireless/status", {
     method: "POST",
-    body: JSON.stringify({ event_type: eventType, status }),
+    body: JSON.stringify(body),
   });
   return res.json();
 }

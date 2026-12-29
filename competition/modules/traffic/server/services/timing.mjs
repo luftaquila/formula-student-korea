@@ -1,3 +1,4 @@
+import { healthyCheckpoint } from "../../lib/wireless-protocol.mjs";
 import {
   CAPTURE_CHECKPOINT,
   WIRELESS_PROTOCOL_VERSION,
@@ -30,6 +31,8 @@ export function createTimingService({
   SYS_ACTOR,
   getRecordFiles,
   getRecordRow,
+  recordTarget,
+  isRecordBoundToActiveTeam,
   publishWirelessQualityFault,
   getSessions,
   getDebounceMs,
@@ -132,7 +135,7 @@ export function createTimingService({
         if (
           !checkpoint ||
           (currentBoot != null && checkpoint.sensor_boot_id !== currentBoot) ||
-          (checkpoint.flags & 15) !== 15 ||
+          !healthyCheckpoint(checkpoint) ||
           telemetryAgeMs({ last_seen: checkpoint.server_time }) > WIRELESS_STATUS_MAX_AGE_MS
         ) {
           const error = new Error(
@@ -163,7 +166,36 @@ export function createTimingService({
       result: null,
       recordName: null,
       recordRowid: null,
+      recordId: null,
     });
+  }
+
+  // A missing link permits a first insert only. An incomplete or stale link
+  // must never fall back to a different row with the same display number.
+  function getBoundRecord(eventType, run) {
+    const session = db.prepare(`
+      SELECT run_id, saved_record_name, saved_record_rowid
+      FROM wireless_session WHERE event_type = ?
+    `).get(eventType);
+    const conflict = () => {
+      const error = new Error("시도와 저장 기록의 연결이 변경되었습니다. 초기화 후 다시 선택하세요.");
+      error.status = 409;
+      throw error;
+    };
+    if (!run?.runId || run.runId !== session?.run_id) conflict();
+    const { recordName: name, recordRowid: rowid, recordId, bound } = run;
+    if ([name, rowid, recordId, session.saved_record_name, session.saved_record_rowid]
+        .every(value => value == null)) return null;
+    const year = currentCompetitionYear();
+    if (!Number.isSafeInteger(recordId) || !bound?.team ||
+        name !== `FSK ${year} ${bound.event_name}` ||
+        name !== session.saved_record_name || rowid !== session.saved_record_rowid) conflict();
+    const target = recordTarget(name, rowid);
+    const teamId = bound.team.teamId ?? bound.team.id;
+    if (!target || target.id !== recordId || target.type !== eventType ||
+        !isRecordBoundToActiveTeam(year, target) ||
+        ("team_id" in target ? teamId !== target.team_id : bound.team.num !== target.num)) conflict();
+    return getRecordRow(name, rowid);
   }
 
   // 동적 기록 테이블에 한 줄 저장 + records 브로드캐스트.
@@ -186,7 +218,9 @@ export function createTimingService({
     if (!valid.valid) throw new Error(valid.error);
     const name = `FSK ${currentCompetitionYear()} ${nameCheck.value}`;
     const run = getRun(eventType);
+    if (getBoundRecord(eventType, run)) throw new Error("이미 저장된 시도입니다.");
     const record = insertRecordRow(name, data);
+    run.recordId = record.recordId;
     run.recordName = name;
     run.recordRowid = record.rowid;
     db.prepare(
@@ -216,18 +250,13 @@ export function createTimingService({
     const detail = formatEnduranceDetail(
       run.lapTicks.map((ticks) => masterTickDurationsMs([ticks])),
     );
-    const before = run.recordName && getRecordRow(run.recordName, run.recordRowid);
+    const before = getBoundRecord(eventType, run);
     if (!before) {
       engineSaveRecord(eventType, binding, total, detail);
       return;
     }
     if (before.result === total && before.detail === detail) return;
-    db.prepare("UPDATE record SET result = ?, detail = ? WHERE name = ? AND legacy_rowid = ?").run(
-      total,
-      detail,
-      run.recordName,
-      run.recordRowid,
-    );
+    db.prepare("UPDATE record SET result = ?, detail = ? WHERE id = ?").run(total, detail, run.recordId);
     const after = getRecordRow(run.recordName, run.recordRowid);
     logger.log(
       null,
@@ -353,7 +382,26 @@ export function createTimingService({
     }
   }
 
+  function processIngestedEvidence(inserted, masterBoot) {
+    if (inserted.length) {
+      broadcastEvent("wireless:event", { events: inserted });
+      processRecordEngine(inserted);
+    }
+    if (masterBoot == null) return;
+    for (const session of getSessions()) {
+      const run = getRun(session.event_type);
+      if (!session.armed || !run || run.closed || run.masterBootId === masterBoot) continue;
+      invalidateRun(
+        session.event_type, run,
+        [{ node_id: "0", reason: "마스터가 계측 중 재부팅되었습니다." }],
+        { awaitEvidence: true },
+      );
+      broadcastEvent("wireless:session", getSession(session.event_type));
+    }
+  }
+
   return {
+    processIngestedEvidence,
     readTimingContext: () => timingContext,
     broadcastEvent,
     getRun,
@@ -361,7 +409,7 @@ export function createTimingService({
     timingTransaction,
     resetEngineRun,
     engineSaveRecord,
-    invalidateRun,
+    getBoundRecord,
     processRecordEngine,
   };
 }

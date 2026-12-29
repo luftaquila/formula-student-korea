@@ -50,6 +50,7 @@ export function applyResetMarker(session, marker) {
     run_id: null,
     saved_record_name: null,
     saved_record_rowid: null,
+    saved_record_id: null,
     updated_at: marker.updated_at ?? session.updated_at,
   };
 }

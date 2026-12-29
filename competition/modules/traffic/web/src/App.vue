@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, provide, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import NavTabs from "./components/NavTabs.vue";
 import WirelessQualityAlert from "./components/WirelessQualityAlert.vue";
@@ -15,29 +15,13 @@ const { lastEntriesUpdate } = useSSE();
 const route = useRoute();
 const isWirelessRoute = computed(() => route.path.startsWith("/wireless"));
 const isScoreboardFullscreen = ref(false);
-
-function handleFullscreenChange() {
-  isScoreboardFullscreen.value = document.body.classList.contains("scoreboard-fullscreen");
-}
-
-let observer = null;
+provide("scoreboardFullscreen", isScoreboardFullscreen);
 
 watch(lastEntriesUpdate, (update) => {
   if (update?.year === currentCompetitionYear()) entryStore.loadEntries();
 });
 
-onMounted(() => {
-  entryStore.loadEntries();
-  // Watch for scoreboard fullscreen state
-  observer = new MutationObserver(handleFullscreenChange);
-  observer.observe(document.body, { attributes: true, attributeFilter: ["class"] });
-  handleFullscreenChange();
-});
-
-onUnmounted(() => {
-  if (observer) observer.disconnect();
-  document.body.classList.remove("scoreboard-fullscreen");
-});
+onMounted(() => entryStore.loadEntries());
 </script>
 
 <template>

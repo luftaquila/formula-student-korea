@@ -52,7 +52,7 @@ const routes = [
     path: "/accel",
     name: "Accel",
     component: () => import("../views/StartFinishView.vue"),
-    props: { config: { mode: "accel", type: "가속", defaultTitle: "Acceleration" } },
+    props: { config: { mode: "accel", defaultTitle: "Acceleration" } },
   },
   {
     path: "/skidpad",
@@ -63,7 +63,7 @@ const routes = [
     path: "/autocross",
     name: "Autocross",
     component: () => import("../views/StartFinishView.vue"),
-    props: { config: { mode: "autocross", type: "오토크로스", defaultTitle: "Autocross" } },
+    props: { config: { mode: "autocross", defaultTitle: "Autocross" } },
   },
   {
     path: "/endurance",

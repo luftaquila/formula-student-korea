@@ -21,3 +21,12 @@ export function acceptSensorTick(state, sensor, tick, windowMs) {
   state[sensor] = tick;
   return true;
 }
+
+// The wired controller emits HAL_GetTick() as uint32 milliseconds. Convert
+// its ordered reports to a continuous clock before debounce and subtraction.
+export function wiredTickAfter(previous, tick) {
+  if (!Number.isInteger(tick) || tick < 0 || tick > 0xffffffff) return null;
+  if (previous == null) return tick;
+  const delta = (tick - previous) >>> 0;
+  return delta > 0x7fffffff ? null : previous + delta;
+}

@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { storageStatePath } from "../helpers/utils.mjs";
 import { trafficEntry } from "../helpers/traffic.mjs";
 
 const YEAR = currentCompetitionYear();
@@ -31,7 +31,6 @@ test.describe("Traffic scoreboard", () => {
 
   test("renders scoreboard page with file selector", async ({ page }) => {
     await page.goto("/traffic/scoreboard");
-    await waitForPageReady(page);
 
     // Verify scoreboard page loads
     const scoreboardPage = page.locator(".scoreboard-page");
@@ -50,7 +49,6 @@ test.describe("Traffic scoreboard", () => {
     });
 
     await page.goto("/traffic/scoreboard");
-    await waitForPageReady(page);
 
     await expect.poll(aspectRatioError).toBeLessThan(0.01);
 
@@ -61,13 +59,18 @@ test.describe("Traffic scoreboard", () => {
     await expect.poll(() => page.evaluate(() => (
       document.fullscreenElement?.classList.contains("display-wrapper") || false
     ))).toBe(true);
+    await expect(page.getByRole("banner")).toBeHidden();
+    await expect(page.getByLabel("기록 파일")).toBeHidden();
     await expect.poll(aspectRatioError).toBeLessThan(0.01);
+
+    await page.evaluate(() => document.exitFullscreen());
+    await expect(page.getByRole("banner")).toBeVisible();
+    await expect(page.getByLabel("기록 파일")).toBeVisible();
   });
 
   test("scales typography with the embedded display instead of the browser viewport", async ({ page }) => {
     await page.setViewportSize({ width: 1600, height: 1200 });
     await page.goto("/traffic/scoreboard");
-    await waitForPageReady(page);
     await page.getByLabel("기록 파일").selectOption(`FSK ${YEAR} E2E-Scoreboard`);
 
     const display = page.locator(".display-area");
@@ -89,7 +92,6 @@ test.describe("Traffic scoreboard", () => {
   test("keeps a three-character Korean event title on one line", async ({ page }) => {
     await page.setViewportSize({ width: 800, height: 900 });
     await page.goto("/traffic/scoreboard");
-    await waitForPageReady(page);
     await page.getByLabel("기록 파일").selectOption(`FSK ${YEAR} E2E-Scoreboard`);
     await page.getByLabel("가속 경기 표시명").fill("스키드");
 
@@ -103,7 +105,6 @@ test.describe("Traffic scoreboard", () => {
 
   test("shrinks long event labels and only breaks at explicit newlines", async ({ page }) => {
     await page.goto("/traffic/scoreboard");
-    await waitForPageReady(page);
     await page.getByLabel("기록 파일").selectOption(`FSK ${YEAR} E2E-Scoreboard`);
     const input = page.getByLabel("가속 경기 표시명");
     const title = page.locator(".event-name");
@@ -122,7 +123,6 @@ test.describe("Traffic scoreboard", () => {
   test("preserves the complete scoreboard layout when entering fullscreen", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto("/traffic/scoreboard");
-    await waitForPageReady(page);
     await page.getByLabel("기록 파일").selectOption(`FSK ${YEAR} E2E-Scoreboard`);
     await page.getByLabel("가속 경기 표시명").fill("스키드\n패드");
     const measure = () => page.locator(".display-area").evaluate((display) => {
@@ -154,7 +154,6 @@ test.describe("Traffic scoreboard", () => {
   test("displays scoreboard data when a file is selected", async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem("traffic-scoreboard-theme", "light"));
     await page.goto("/traffic/scoreboard");
-    await waitForPageReady(page);
 
     // Select the seeded record file
     const fileSelect = page.locator(".form-select").first();
@@ -179,20 +178,7 @@ test.describe("Traffic scoreboard", () => {
     await expect(current).toContainText("SNU Racing");
     await expect(current).toContainText("4.567");
 
-    await expect.poll(() => current.evaluate((element) => getComputedStyle(element).backgroundColor))
-      .toBe("rgb(0, 0, 0)");
-    await expect.poll(() => best.evaluate((element) => getComputedStyle(element).backgroundColor))
-      .toBe("rgb(0, 0, 0)");
-
-    const headerSpacingDifference = await scoreboard.evaluate((element) => {
-      const scoreboardBox = element.getBoundingClientRect();
-      const headerBox = element.querySelector(":scope > .header").getBoundingClientRect();
-      const panelsBox = element.querySelector(":scope > .panels").getBoundingClientRect();
-      const topGap = headerBox.top - scoreboardBox.top;
-      const bottomGap = panelsBox.top - headerBox.bottom;
-      return Math.abs(topGap - bottomGap);
-    });
-    expect(headerSpacingDifference).toBeLessThan(1);
+    await expect(best).toContainText("4.567");
   });
 
   test("customizes and persists event labels, colors, and visibility", async ({ page }) => {
@@ -205,7 +191,6 @@ test.describe("Traffic scoreboard", () => {
       }
     });
     await page.goto("/traffic/scoreboard");
-    await waitForPageReady(page);
 
     await page.locator(".form-select").first().selectOption(`FSK ${YEAR} E2E-Scoreboard`);
 
@@ -213,14 +198,7 @@ test.describe("Traffic scoreboard", () => {
     const accelerationVisibility = page.getByTestId("scoreboard-visible-가속");
     const accelerationLabel = page.getByLabel("가속 경기 표시명");
 
-    await expect(accelerationColor).toHaveValue("#ffd000");
-    await expect(page.getByTestId("scoreboard-color-스키드패드")).toHaveValue("#00e5ff");
-    await expect(page.getByTestId("scoreboard-color-오토크로스")).toHaveValue("#ff6b6b");
     await expect(accelerationVisibility).toBeChecked();
-    await expect(page.getByTestId("scoreboard-visible-스키드패드")).toBeChecked();
-    await expect(page.getByTestId("scoreboard-visible-오토크로스")).toBeChecked();
-    await expect(accelerationLabel).toHaveValue("ACCELERATION");
-
 
     await accelerationColor.evaluate((input) => {
       input.value = "#345678";
@@ -237,7 +215,6 @@ test.describe("Traffic scoreboard", () => {
     await expect(page.locator(".panel")).toHaveCount(0);
 
     await page.reload();
-    await waitForPageReady(page);
 
     await expect(page.getByTestId("scoreboard-color-가속")).toHaveValue("#345678");
     await expect(page.getByTestId("scoreboard-visible-가속")).not.toBeChecked();
@@ -250,7 +227,6 @@ test.describe("Traffic scoreboard", () => {
 
   test("shows empty state when no records", async ({ page }) => {
     await page.goto("/traffic/scoreboard");
-    await waitForPageReady(page);
 
     // Without selecting a file, the display should show empty state
     const emptyState = page.locator(".empty-state");

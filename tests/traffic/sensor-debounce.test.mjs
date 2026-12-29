@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { acceptSensorTick } from "../../competition/modules/traffic/web/src/composables/sensorDebounce.js";
+import { acceptSensorTick, wiredTickAfter } from "../../competition/modules/traffic/web/src/composables/sensorDebounce.js";
 
 const WINDOW = 1000; // SENSOR_COOLDOWN_MS
 
@@ -56,4 +56,17 @@ describe("acceptSensorTick (sensor debounce, tick-based)", () => {
     acceptSensorTick(state, 1, 100000, WINDOW);
     assert.equal(acceptSensorTick(state, 1, 100000 + WINDOW, WINDOW), true);
   });
+});
+
+it("extends the wired HAL timer through uint32 rollover before debounce", () => {
+  const start = wiredTickAfter(null, 0xffffffff - 100);
+  const bounce = wiredTickAfter(start, 80);
+  const finish = wiredTickAfter(bounce, 950);
+  const state = {};
+  assert.equal(acceptSensorTick(state, 1, start, 1000), true);
+  assert.equal(acceptSensorTick(state, 1, bounce, 1000), false);
+  assert.equal(acceptSensorTick(state, 1, finish, 1000), true);
+  assert.equal(finish - start, 1051);
+  assert.equal(wiredTickAfter(finish, NaN), null);
+  assert.equal(wiredTickAfter(finish, 949), null);
 });

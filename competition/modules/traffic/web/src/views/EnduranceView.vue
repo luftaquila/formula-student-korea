@@ -1,33 +1,28 @@
 <script setup>
-import { ref, computed, watch, onMounted, onActivated, onDeactivated, onUnmounted } from "vue";
-import { useEntryStore } from "../stores/entry";
+import { useMeasurement } from "../composables/useMeasurement";
+import MeasurementControls from "../components/MeasurementControls.vue";
+import { ref, computed, toRefs, watch } from "vue";
 import { useSerialStore, msToClockStr } from "../stores/serial";
 import { useNotification } from "@shared/browser/useNotification.js";
 import { currentCompetitionYear } from "@shared/common/competition-year.mjs";
 import { site } from "@shared/browser/site.js";
 import { formatEnduranceDetail, enduranceTotal } from "@lib/event-timing.mjs";
 import { addRecord, updateRecord } from "../composables/useApi";
-import { useAutoSavedRecord } from "../composables/useAutoSavedRecord";
-import EventNameField from "../components/EventNameField.vue";
 import RecordQuickEdit from "../components/RecordQuickEdit.vue";
-import EventStatusPanel from "../components/EventStatusPanel.vue";
 
 const { notyf } = useNotification();
-const entryStore = useEntryStore();
 const props = defineProps({ source: { type: Object, default: null }, wireless: { type: Boolean, default: false } });
 const serial = props.source ?? useSerialStore();
 
-const eventName = ref("다이나믹");
-const selectedTeam = ref(null);
 const targetLaps = ref(null); // 미리 정해진 목표 랩 수(표시용, 클라 로컬). 0/빈값=미설정.
 const lapTimes = ref([]);
 const lastTick = ref(null);
 const quickEditSaveState = ref("ready");
-const attemptFinalized = ref(false);
 
 // 유선: 랩을 기록 1건에 이어붙인다. 첫 랩 INSERT 시 받은 테이블명/rowid를 보관해 이후 랩마다 UPDATE.
 const recordName = ref(null);
 const recordRowid = ref(null);
+const recordId = ref(null);
 // 저장 직렬화: 빠른 연속 랩이 INSERT를 중복 생성하지 않도록 순차 실행(첫 INSERT 완료 후 UPDATE).
 let persistChain = Promise.resolve();
 
@@ -36,7 +31,7 @@ function clearRun() {
   lastTick.value = null;
   recordName.value = null;
   recordRowid.value = null;
-  attemptFinalized.value = false;
+  recordId.value = null;
   persistChain = Promise.resolve();
 }
 
@@ -50,7 +45,7 @@ async function persistLap(entry, runToken) {
     if (recordRowid.value == null) {
       const { name, record } = await addRecord(eventName.value.trim(), {
         time: new Date(),
-        type: "내구",
+        type: control.eventType,
         entry: { id: entry.id, num: entry.num, univ: entry.univ, team: entry.team },
         result: total,
         detail,
@@ -58,10 +53,14 @@ async function persistLap(entry, runToken) {
       if (runToken !== getRunToken()) return;
       recordName.value = name;
       recordRowid.value = record.rowid;
+      recordId.value = record.recordId;
       captureRecord({ name, record }, runToken);
     } else {
-      await updateRecord(recordName.value, recordRowid.value, "result", total);
-      await updateRecord(recordName.value, recordRowid.value, "detail", detail);
+      const name = recordName.value;
+      const row = recordRowid.value;
+      const id = recordId.value;
+      await updateRecord(name, row, "result", total, id);
+      await updateRecord(name, row, "detail", detail, id);
     }
   } catch (e) {
     notyf.error(`기록 저장 실패: ${e.message}`);
@@ -69,7 +68,6 @@ async function persistLap(entry, runToken) {
 }
 
 function onSensor({ sensor, tick, startTick }) {
-  if (props.wireless) return;
   if (attemptFinalized.value) return;
   if (sensor !== 1) return;
 
@@ -83,12 +81,7 @@ function onSensor({ sensor, tick, startTick }) {
   lastTick.value = tick;
   if (lap < 0) return; // 음수/역순 가드
 
-  // 유효한 랩 측정 시 센서 쿨다운(유선만 — 무선 source는 no-op)
-  serial.setSensorCooldown(sensor);
   lapTimes.value.push({ lap: lapTimes.value.length + 1, time: lap, display: msToClockStr(lap) });
-
-  // 무선: 서버 기록 엔진이 랩을 이어붙여 저장. 클라는 표시만 — 이중 저장 방지.
-  if (props.wireless) return;
 
   // 유선: 이벤트명+팀이 선택된 경우에만 저장. 미선택이면 표시만(테스트 모드).
   const entry = selectedEntry.value;
@@ -97,58 +90,27 @@ function onSensor({ sensor, tick, startTick }) {
   persistChain = persistChain.then(() => persistLap(entry, runToken));
 }
 
-onMounted(() => {
-  serial.setMode("endurance", onSensor);
-  if (!entryStore.isLoaded) entryStore.loadEntries();
+const control = useMeasurement({
+  serial, wireless: props.wireless,
+  mode: () => "endurance",
+  onSensor, clear: clearRun,
+  showSession(s) {
+    lapTimes.value = (s.lap_times || []).map((time, i) => ({ lap: i + 1, time, display: msToClockStr(time) }));
+  },
 });
-
-onActivated(() => {
-  serial.setMode("endurance", onSensor);
-});
+const {
+  eventName, selectedEntry, session, recentRecord, attemptFinalized,
+  resetSubmitting: resetInProgress,
+} = toRefs(control);
+const { captureRecord, getRunToken, mergeRecord, clearRecord } = control;
 
 const currentYear = computed(() => currentCompetitionYear());
 const titleText = computed(() => `${currentYear.value} ${site.shortName} ${eventName.value.trim() || "Endurance"}`);
-const selectedEntry = computed(() => (selectedTeam.value ? entryStore.getEntryByNum(selectedTeam.value) : null));
-const isLocked = computed(() => serial.green.active);
-// 컨트롤러(무선=lease 보유자, 유선=로컬)만 선택·제어. 관찰자는 read-only — 세션에서 미러.
-const isController = computed(() => (props.wireless ? serial.isController : true));
-const lightReady = computed(() => (props.wireless ? isController.value : serial.connected));
-const canStopLight = computed(() => (props.wireless ? isController.value : serial.connected));
-const session = computed(() => serial.session);
-const resetSubmitting = ref(false);
-const resetInProgress = computed(() => props.wireless && resetSubmitting.value);
-watch(session, (s, previous) => {
-  if (!props.wireless || !s) return;
-  if (!isController.value) {
-    eventName.value = s.event_name || "";
-    selectedTeam.value = s.team?.num ?? null;
-  }
-  if (s.run_id !== previous?.run_id) {
-    clearRun();
-  } else if (previous?.saved_record_name && !s.saved_record_name) attemptFinalized.value = false;
-  lapTimes.value = (s.lap_times || []).map((time, i) => ({ lap: i + 1, time, display: msToClockStr(time) }));
-}, { immediate: true });
-const entries = computed(() => entryStore.entries);
-const canSave = computed(() => eventName.value.trim() && selectedTeam.value);
-
 // 통계
 const lapMsList = computed(() => lapTimes.value.map((l) => l.time));
 const lapCount = computed(() => lapMsList.value.length);
 const totalMs = computed(() => props.wireless ? session.value?.result ?? 0 : enduranceTotal(lapMsList.value));
 const totalDisplay = computed(() => msToClockStr(totalMs.value));
-const {
-  recentRecord,
-  captureRecord,
-  adoptRecord,
-  mergeRecord,
-  clearRecord,
-  beginRun,
-  endRun,
-  getRunToken,
-} = useAutoSavedRecord({
-  wireless: () => props.wireless,
-  session: () => serial.session,
-});
 // 내구는 첫 랩부터 저장 행을 만든 뒤 같은 행에 후속 랩을 누적한다. 따라서 저장 행의
 // 존재만으로 런을 종료하지 않고, 복구한 행에 명시적 특수 상태가 있을 때만 센서 수신을 막는다.
 watch(() => recentRecord.value?.status, (status) => {
@@ -166,187 +128,17 @@ function deltaStr(ms) {
   return `+${((ms - bestLapMs.value) / 1000).toFixed(3)}`;
 }
 
-function handleConnect() {
-  serial.connect();
-}
-function handleGreen() {
-  if (!canSave.value) {
-    notyf.open({ type: "warning", message: "테스트 모드 — 기록이 저장되지 않습니다" });
-  }
-  clearRun();
-  if (!props.wireless) {
-    beginRun();
-  }
-  if (props.wireless) serial.selectEvent?.(selectedEntry.value, eventName.value.trim() || null);
-  serial.sendGreen(selectedEntry.value, eventName.value.trim() || null);
-}
-function handleRed() {
-  serial.sendRed();
-}
-function handleOff() {
-  serial.sendOff();
-}
-async function handleReset() {
-  if (!props.wireless) {
-    endRun();
-    clearRun();
-    serial.reset();
-    return;
-  }
-  resetSubmitting.value = true;
-  try {
-    await serial.reset();
-  } finally {
-    resetSubmitting.value = false;
-  }
-}
-
-// 무선: 선택(팀·이벤트명)을 세션에 공유(컨트롤러만). 디바운스.
-let selectTimer = null;
-watch([eventName, selectedTeam], () => {
-  if (!props.wireless) return;
-  clearTimeout(selectTimer);
-  selectTimer = setTimeout(() => {
-    serial.selectEvent?.(selectedEntry.value, eventName.value.trim() || null);
-  }, 400);
-});
-onDeactivated(() => clearTimeout(selectTimer));
-onUnmounted(() => clearTimeout(selectTimer));
-
 </script>
 
 <template>
   <div class="page-layout">
-    <aside class="sidebar">
-      <!-- 컨트롤러 연결 카드 (무선 모드에선 숨김 — 마스터 연결은 무선 설정 탭) -->
-      <div v-if="!wireless" class="card">
-        <div class="card-header">
-          <h3>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="header-icon">
-              <rect x="2" y="7" width="20" height="14" rx="2" />
-              <path d="M12 3v4M8 7V5M16 7V5" />
-            </svg>
-            컨트롤러
-          </h3>
-        </div>
-        <div class="card-body">
-          <button
-            class="btn btn-block"
-            :class="serial.connected && !serial.manualMode ? 'btn-success' : 'btn-danger'"
-            :disabled="serial.connected"
-            @click="handleConnect"
-          >
-            {{ serial.connected && !serial.manualMode ? "연결됨" : "컨트롤러 연결" }}
-          </button>
-          <button
-            class="btn btn-block mt-1"
-            :class="serial.manualMode ? 'btn-success' : 'btn-ghost'"
-            :disabled="serial.connected && !serial.manualMode"
-            @click="serial.manualMode ? serial.disableManualMode() : serial.enableManualMode()"
-            data-testid="manual-mode-toggle"
-          >
-            {{ serial.manualMode ? "매뉴얼 모드 ON" : "매뉴얼 모드" }}
-          </button>
-        </div>
+    <MeasurementControls :control="control" :serial="serial" :wireless="wireless"
+      :has-measurements="lapTimes.length > 0">
+      <div class="form-group">
+        <label class="form-label">목표 랩 수</label>
+        <input v-model.number="targetLaps" type="number" min="0" class="form-input" placeholder="예: 22" />
       </div>
-
-      <div class="card">
-        <div class="card-header">
-          <h3>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="header-icon">
-              <rect x="6" y="2" width="12" height="20" rx="2" />
-              <circle cx="12" cy="8" r="2" />
-              <circle cx="12" cy="16" r="2" />
-            </svg>
-            {{ wireless ? "계측 제어" : "신호등 제어" }}
-          </h3>
-        </div>
-        <div class="card-body">
-          <!-- 경기 제어권(lease): 보유자만 제어. 비-브리지 PC도 제어권을 잡아 네트워크 제어 가능. -->
-          <div v-if="wireless" class="lease-row">
-            <button v-if="!serial.controller" class="btn btn-block btn-ghost" @click="serial.claimLease()">제어</button>
-            <button v-else-if="isController" class="btn btn-block btn-success" @click="serial.releaseLease()">제어 해제</button>
-            <div v-else class="lease-locked">
-              🔒 {{ serial.controller }} 제어 중
-              <button class="btn btn-ghost lease-take" @click="serial.takeoverLease()">가로채기</button>
-            </div>
-          </div>
-          <div class="btn-group">
-            <button class="btn btn-success" :disabled="!lightReady || serial.green.active || resetInProgress" @click="handleGreen">
-              {{ wireless ? "시작" : "녹색등" }}
-            </button>
-            <button
-              class="btn btn-ghost"
-              :disabled="!canStopLight || serial.lightColor === 'grey'"
-              v-if="!wireless"
-              @click="handleOff"
-            >
-              OFF
-            </button>
-            <button
-              class="btn btn-danger"
-              :disabled="!canStopLight || serial.lightColor === 'red'"
-              @click="handleRed"
-            >
-              {{ wireless ? "중단" : "적색등" }}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <h3>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="header-icon">
-              <circle cx="12" cy="12" r="3" />
-              <path
-                d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"
-              />
-            </svg>
-            경기 설정
-          </h3>
-        </div>
-        <div class="card-body">
-          <div class="form-group">
-            <label class="form-label">이벤트 이름</label>
-            <EventNameField v-model="eventName" :disabled="isLocked || !isController" />
-          </div>
-          <div class="form-group">
-            <label class="form-label">참가팀</label>
-            <select v-model="selectedTeam" class="form-input" data-testid="event-team" :disabled="isLocked || !isController">
-              <option :value="null">팀 선택</option>
-              <option v-for="entry in entries" :key="entry.num" :value="entry.num">
-                {{ entry.num }} {{ entry.univ }} {{ entry.team }}
-              </option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label class="form-label">목표 랩 수</label>
-            <input v-model.number="targetLaps" type="number" min="0" class="form-input" placeholder="예: 22" />
-          </div>
-          <EventStatusPanel
-            :event-name="eventName"
-            :entry="selectedEntry"
-            event-type="내구"
-            :wireless="wireless"
-            :source="serial"
-            :record="recentRecord"
-            :disabled="!isController || resetInProgress"
-            @record="adoptRecord"
-            @update="mergeRecord"
-            @remove="clearRecord"
-            @finalize="attemptFinalized = $event"
-          />
-          <button
-            class="btn btn-warning btn-block mt-1"
-            :disabled="!isController || resetSubmitting || (!lapTimes.length && !serial.green.active && !recentRecord)"
-            @click="handleReset"
-          >
-            {{ resetSubmitting ? "초기화 요청 중…" : "초기화" }}
-          </button>
-        </div>
-      </div>
-    </aside>
+    </MeasurementControls>
 
     <section class="content">
       <div class="monitor-header">
@@ -441,6 +233,7 @@ onUnmounted(() => clearTimeout(selectTimer));
             </table>
           </div>
           <RecordQuickEdit
+            :key="recentRecord?.recordId"
             v-if="recentRecord"
             :record="recentRecord"
             :disabled="resetInProgress"
@@ -458,26 +251,6 @@ onUnmounted(() => clearTimeout(selectTimer));
 
 <style scoped>
 @import "../assets/styles/event-view.css";
-
-.lease-row {
-  margin-bottom: 0.75rem;
-}
-.lease-locked {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-  padding: 0.5rem 0.75rem;
-  border-radius: 8px;
-  background: var(--bg-secondary);
-  color: var(--text-tertiary);
-  font-size: 0.875rem;
-}
-.lease-take {
-  padding: 0.4rem 0.85rem;
-  font-size: 0.8125rem;
-}
 
 .team-card {
   text-align: center;

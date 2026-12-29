@@ -96,7 +96,8 @@ async function toggle(field) {
   beginMutation();
   let succeeded = false;
   try {
-    const result = await updateRecord(props.record.name, props.record.rowid, field);
+    const result = await updateRecord(props.record.name, props.record.rowid, field, undefined, props.record.recordId);
+    if (disposed) return;
     mergeResult(result);
     succeeded = true;
   } catch (e) {
@@ -113,7 +114,8 @@ async function selectStatus(status) {
   beginMutation();
   let succeeded = false;
   try {
-    const result = await updateRecord(props.record.name, props.record.rowid, "status", status);
+    const result = await updateRecord(props.record.name, props.record.rowid, "status", status, props.record.recordId);
+    if (disposed) return;
     mergeResult(result);
     // Quick edit always operates on a saved attempt. A classification change
     // finalizes it; restoring a measured row to normal must not reopen sensors.
@@ -133,9 +135,11 @@ async function cancelStatus() {
   beginMutation();
   let succeeded = false;
   try {
-    await deleteRecordRow(props.record.name, props.record.rowid);
+    const { name, rowid, recordId } = props.record;
+    await deleteRecordRow(name, rowid, recordId);
     succeeded = true;
-    emit("remove", { name: props.record.name, rowid: props.record.rowid });
+    if (disposed) return;
+    emit("remove", { name, rowid, recordId });
     notyf.success("판정 기록을 삭제했습니다.");
   } catch (e) {
     notyf.error(`판정 해제 실패: ${e.message}`);
@@ -157,7 +161,8 @@ async function saveCount(field, value, input = null) {
   state[field] = next;
   let succeeded = false;
   try {
-    const result = await updateRecord(props.record.name, props.record.rowid, field, next);
+    const result = await updateRecord(props.record.name, props.record.rowid, field, next, props.record.recordId);
+    if (disposed) return;
     mergeResult(result);
     succeeded = true;
   } catch (e) {

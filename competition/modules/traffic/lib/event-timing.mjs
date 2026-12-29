@@ -1,9 +1,8 @@
-/* 경기별 타이밍 규칙(순수 함수/상수). Vue·Pinia·DOM 비의존 — 클라 store와
- * (후속 단계의) 서버 기록 엔진이 동일 규칙을 공유한다. 컴포넌트가 아니라 로직을 재사용.
- *
- * 규칙은 "어느 센서가 t0(출발)인가 / 어느 센서를 무시하나 / 기록 시간 산식"만 담는다.
- * 상태는 호출자(store)가 소유하고, 이 모듈은 값 in → 값 out.
- */
+// 계측 화면과 서버 기록 엔진이 공유하는 종목별 센서 역할과 타이밍 규칙.
+
+import { EVENT_TYPE_BY_MODE } from "../../../../shared/common/constants.js";
+import { MASTER_TICKS_PER_MS } from "./wireless-protocol.mjs";
+export { EVENT_TYPE_BY_MODE, MASTER_TICKS_PER_MS };
 
 // 경기 키 → 규칙.
 //  - accel/autocross: 출발 센서(1)가 t0, 도착 센서(2) 통과로 기록(finish − start).
@@ -19,7 +18,20 @@ export const TIMING_RULES = {
   endurance: { startSensor: 1, latchStart: true, singleSensor: true },
 };
 
-export const MASTER_TICKS_PER_MS = 16000n;
+export const MODE_BY_EVENT_TYPE = Object.fromEntries(
+  Object.entries(EVENT_TYPE_BY_MODE).map(([mode, type]) => [type, mode]),
+);
+
+export const WIRELESS_REQUIRED_ROLES = Object.freeze(Object.fromEntries(
+  Object.entries(EVENT_TYPE_BY_MODE).map(([mode, type]) =>
+    [type, TIMING_RULES[mode].singleSensor ? ["start"] : ["start", "finish"]]),
+));
+
+export function roleToSensor(mode, role) {
+  const rule = ruleFor(mode);
+  return rule && !rule.singleSensor && role === "finish" ? 2 : 1;
+}
+
 const MASTER_TICK_MAX = (1n << 64n) - 1n;
 
 function masterTick(value) {

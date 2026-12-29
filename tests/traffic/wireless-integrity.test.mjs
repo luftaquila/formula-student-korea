@@ -53,6 +53,10 @@ async function fixture(t, clockReader = readWirelessClock) {
     get db() { return state.db; },
     get client() { return client; },
     post, refresh,
+    decision(event_type, status) {
+      const { run_id } = state.db.prepare("SELECT run_id FROM wireless_session WHERE event_type = ?").get(event_type);
+      return { event_type, status, expectedRunId: run_id, expectedTeamId: 1, expectedEventName: "INTEGRITY" };
+    },
     async restart({ refreshHealth = true } = {}) {
       await close();
       await open();
@@ -60,7 +64,7 @@ async function fixture(t, clockReader = readWirelessClock) {
     },
     arm: (ms = 90000) => post("/api/wireless/arm", {
       event_type: "가속", action: "start", start_tick: tick(ms),
-      team: { num: 1, univ: "Integrity University", team: "Team A" }, event_name: "INTEGRITY",
+      team: { id: 1, num: 1, univ: "Integrity University", team: "Team A" }, event_name: "INTEGRITY",
     }),
     ingest: (events, telemetry = []) => post("/api/wireless/ingest", { events, telemetry }),
     records: () => state.db.prepare("SELECT num, result FROM record ORDER BY id").all(),
@@ -136,16 +140,17 @@ test("quality disarm DB failure must not allow an unhealthy finish to become off
   assert.equal(f.records().length, 0, "the unacknowledged loss evidence is retried after restart");
 });
 
-test("start keeps the selected team after a selection change and restart", async t => {
+test("an armed session rejects a delayed selection and keeps its team across restart", async t => {
   const f = await fixture(t);
-  const select = num => f.post("/api/wireless/select", {
+  const select = num => f.client.post("/api/wireless/select", { cookie, body: {
     event_type: "가속", team: { num, univ: "Integrity University", team: `Team ${num}` },
     event_name: "INTEGRITY",
-  });
-  await select(1);
+  } });
+  assert.equal((await select(1)).status, 200);
   await f.arm();
   await f.ingest([edge("AABB0001", 100000, 1)]);
-  await select(2);
+  assert.equal((await select(2)).status, 409);
+  assert.equal(JSON.parse(f.db.prepare("SELECT team_json FROM wireless_session WHERE event_type='가속'").get().team_json).num, 1);
   await f.restart();
   await f.ingest([edge("AABB0002", 105000, 1)]);
   assert.equal(f.records()[0]?.num, 1);
@@ -190,7 +195,7 @@ async function enduranceFixture(t) {
   });
   await f.post("/api/wireless/arm", {
     event_type: "내구", action: "start", start_tick: tick(90000),
-    team: { num: 1, univ: "Integrity University", team: "Team A" }, event_name: "INTEGRITY",
+    team: { id: 1, num: 1, univ: "Integrity University", team: "Team A" }, event_name: "INTEGRITY",
   });
   await f.ingest([edge("AABB0001", 100000, 1), edge("AABB0001", 160000, 2)]);
   const row = f.db.prepare("SELECT name, legacy_rowid FROM record").get();
@@ -200,10 +205,19 @@ async function enduranceFixture(t) {
   return { f, patch };
 }
 
+test("restart stops a legacy endurance run without a record ID and keeps its completed laps", async t => {
+  const { f } = await enduranceFixture(t);
+  f.db.exec("UPDATE wireless_session SET engine_state = json_remove(engine_state, '$.recordId') WHERE event_type = '내구'");
+  await f.restart();
+  assert.equal(f.db.prepare("SELECT armed FROM wireless_session WHERE event_type = '내구'").get().armed, 0);
+  await f.ingest([edge("AABB0001", 220000, 3), edge("AABB0002", 220000, 1)]);
+  assert.deepEqual(f.records().map(row => row.result), [60000]);
+});
+
 for (const classify of ["status", "patch"]) {
   test(`${classify} finalization stays final after restoring normal status and restarting`, async t => {
     const { f, patch } = await enduranceFixture(t);
-    if (classify === "status") await f.post("/api/wireless/status", { event_type: "내구", status: "DNF" });
+    if (classify === "status") await f.post("/api/wireless/status", f.decision("내구", "DNF"));
     else assert.equal((await patch("DNF")).status, 200);
     assert.equal((await patch(null)).status, 200);
     await f.restart();
@@ -218,7 +232,7 @@ for (const classify of ["status", "patch"]) {
     f.db.exec(`CREATE TEMP TRIGGER fail_finalization BEFORE UPDATE OF engine_state ON wireless_session
       BEGIN SELECT RAISE(ABORT, 'injected finalization failure'); END`);
     const response = classify === "status"
-      ? await f.client.post("/api/wireless/status", { body: { event_type: "내구", status: "DNF" }, cookie })
+      ? await f.client.post("/api/wireless/status", { body: f.decision("내구", "DNF"), cookie })
       : await patch("DNF");
     assert.equal(response.status, 500);
     assert.equal(f.db.prepare("SELECT status FROM record").get().status, null);
@@ -340,7 +354,7 @@ for (const relevant of [true, false]) {
   });
 }
 
-for (const duration of [1n, 8000000n, 496000000n]) {
+for (const duration of [1n, 7999n, 8000n, 8000000n, 496000000n]) {
   test(`accepts a verified positive interval of ${duration} ticks without race-time bounds`, async t => {
     const f = await fixture(t);
     await f.arm();
@@ -364,15 +378,15 @@ test("wireless controls only expose start, stop, and reset", async t => {
 
 test("first DNS failure rolls back the run identity as well as the record", async t => {
   const f = await fixture(t);
-  await f.post("/api/wireless/select", { event_type: "가속", team: {num: 1, univ: "Integrity University", team: "Team A"}, event_name: "INTEGRITY" });
+  await f.post("/api/wireless/select", { event_type: "가속", team: { id: 1, num: 1, univ: "Integrity University", team: "Team A" }, event_name: "INTEGRITY" });
   f.db.exec(`CREATE TEMP TRIGGER fail_engine BEFORE UPDATE OF engine_state ON wireless_session
     BEGIN SELECT RAISE(ABORT, 'injected engine failure'); END`);
-  const response = await f.client.post("/api/wireless/status", { cookie, body: {event_type: "가속", status: "DNS"} });
+  const response = await f.client.post("/api/wireless/status", { cookie, body: f.decision("가속", "DNS") });
   assert.equal(response.status, 500);
   assert.equal(f.db.prepare("SELECT run_id FROM wireless_session WHERE event_type = '가속'").get().run_id, null);
   assert.equal(f.records().length, 0);
   f.db.exec("DROP TRIGGER fail_engine");
-  await f.post("/api/wireless/status", {event_type: "가속", status: "DNS"});
+  await f.post("/api/wireless/status", f.decision("가속", "DNS"));
   assert.equal(f.records().length, 1);
 });
 
@@ -523,8 +537,54 @@ test('late proof recovery rolls back with a failed record write and remains retr
 
 test('explicit classification prevents late proof from replacing the decision after restart', async t => {
   const {f, send} = await interruptedInterval(t, 'master clock fault');
-  await f.post('/api/wireless/status', {event_type: '가속', status: 'DNF'});
+  await f.post('/api/wireless/status', f.decision('가속', 'DNF'));
   await f.restart({refreshHealth: false});
   await send([evidence('AABB0002', 1, 110000), evidence('AABB0002', 1, 120000, 47)]);
   assert.deepEqual(f.db.prepare('SELECT status, result FROM record').all(), [{status: 'DNF', result: null}]);
+});
+
+for (const outcome of ["selection", "release", "expiry", "heartbeat"]) {
+  test("START rechecks " + outcome + " after the clock response", async t => {
+    const requested = Promise.withResolvers();
+    const clock = Promise.withResolvers();
+    const f = await fixture(t, () => { requested.resolve(); return clock.promise; });
+    const claim = "/api/wireless/lease/가속";
+    await f.post(claim, {});
+    const arming = f.client.post("/api/wireless/arm", {
+      body: { event_type: "가속", action: "start" }, cookie,
+    });
+    await requested.promise;
+    if (outcome === "selection") {
+      await f.post("/api/wireless/select", { event_type: "가속", event_name: "Changed", team: null });
+    } else if (outcome === "expiry") {
+      f.db.exec("UPDATE wireless_session SET lease_expires_at = '2000-01-01T00:00:00.000Z'");
+    } else if (outcome === "release") {
+      assert.equal((await f.client.delete(claim, { cookie })).status, 200);
+    } else {
+      await f.post(claim, {});
+    }
+    clock.resolve({ master_tick: tick(90000), master_boot_id: 1 });
+    assert.equal((await arming).status, outcome === "heartbeat" ? 200 : 409);
+    const session = f.db.prepare("SELECT armed,event_name FROM wireless_session WHERE event_type='가속'").get();
+    assert.equal(!!session.armed, outcome === "heartbeat");
+    if (outcome === "selection") assert.equal(session.event_name, "Changed");
+  });
+}
+
+test("malformed lines cannot suppress valid evidence or leak into the ACK list", async t => {
+  const f = await fixture(t);
+  const valid = {
+    ...edge("AABB0001", 100000, 23), sensor_boot_id: 123, capture_seq: 1, end_seq: 1,
+    end_tick: tick(100000), sync_age_ms: 7000,
+  };
+  const payload = {
+    rawProtocol: true, events: [null, valid, { ...valid, node_id: null }, valid],
+    telemetry: [null, { node_id: "bad", last_seen_ms: 1e100 }, healthy("AABB0001")],
+  };
+  const response = await f.post("/api/wireless/ingest", payload);
+  assert.equal(response.stored, 1);
+  assert.equal(response.rejected, 4);
+  assert.equal(response.deduped, 1);
+  assert.deepEqual(response.acknowledged.map(e => e.node_id), [valid.node_id, valid.node_id]);
+  assert.equal((await f.post("/api/wireless/ingest", payload)).stored, 0);
 });

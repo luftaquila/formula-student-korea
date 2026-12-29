@@ -41,7 +41,8 @@ export function scoreboardLiveAttempt({ selectedFile, year, session, timing, rec
 
   const finalizedRecordLoaded = session.saved_record_name === selectedFile
     && session.saved_record_rowid != null
-    && (records || []).some((record) => record.rowid === session.saved_record_rowid);
+    && (records || []).some((record) => record.rowid === session.saved_record_rowid &&
+      (session.saved_record_id == null || record.recordId === session.saved_record_id));
   if (finalizedRecordLoaded) return null;
 
   return {

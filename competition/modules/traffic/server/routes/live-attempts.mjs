@@ -2,6 +2,7 @@ import { EVENT_TYPES } from "../../../../../shared/common/constants.js";
 
 export function registerLiveAttemptsRoutes({
   app,
+  write,
   rejectMutation,
   validateSelectionRequest,
   liveAttemptPayload,
@@ -11,7 +12,7 @@ export function registerLiveAttemptsRoutes({
 }) {
   // 유선 컨트롤러와 유선 매뉴얼 모드는 같은 센서 처리 경로를 사용한다. 출발 센서가
   // 래치된 시점만 서버에 공유하고, 전광판 클라이언트는 SSE 수신 시점부터 로컬로 시간을 증가시킨다.
-  app.post("/api/live-attempts", (req, res) => {
+  app.post("/api/live-attempts", write.current, (req, res) => {
     const { action, event_type, attempt_id } = req.body || {};
     const reject = (message) =>
       rejectMutation(req, res, {

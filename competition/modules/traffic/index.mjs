@@ -1,3 +1,4 @@
+import { createWriteYears } from "../../lib/year-guard.mjs";
 import {
   CONTROLLER_MAX_ROWS,
   RETAIN_EVENTS,
@@ -90,6 +91,8 @@ export function createTrafficApp(options = {}) {
     getRecordRows,
     getYearRecordGroups,
     getRecordRow,
+    recordTarget,
+    detachRecordSessions,
     recordFileExists,
     insertRecordRow,
     getEventModes,
@@ -112,15 +115,11 @@ export function createTrafficApp(options = {}) {
 
   const {
     wirelessActor,
-    controllerEmail,
     rejectMutation,
     runRecordPreflight,
     runMutationPreflight,
     currentRecordYear,
     resolveCanonicalTeam,
-    validateNodeId,
-    tickToText,
-    validBootId,
     ALLOWED_ROLE,
     validateRecordName,
     recordYearFromName,
@@ -129,22 +128,23 @@ export function createTrafficApp(options = {}) {
     validateSelectionRequest,
   } = createTrafficValidation({ logger, dbRun, options, db });
 
-  // An older in-flight run has no v9 source frontier. Preserve official records,
-  // but do not join new captures onto unverifiable pre-upgrade state.
-  const interruptedRuns = db
-    .prepare(
-      "SELECT event_type, run_id FROM wireless_session WHERE armed = 1 AND (engine_state IS NULL OR json_extract(engine_state, '$.version') IS NOT ?)",
-    )
-    .all(WIRELESS_PROTOCOL_VERSION);
+  // Early v9 endurance runs persisted a reusable row number, but no record ID.
+  // A disarmed run can still process late evidence until verification closes.
+  const interruptedRuns = db.prepare(`
+    UPDATE wireless_session SET armed = 0, engine_state = NULL
+    WHERE (armed = 1 AND json_extract(engine_state, '$.version') IS NOT ?)
+       OR (event_type = '내구' AND engine_state IS NOT NULL
+           AND json_extract(engine_state, '$.closed') IS NOT 1
+           AND (saved_record_rowid IS NOT NULL OR json_extract(engine_state, '$.recordRowid') IS NOT NULL)
+           AND json_extract(engine_state, '$.recordId') IS NULL)
+    RETURNING event_type, run_id
+  `).all(WIRELESS_PROTOCOL_VERSION);
 
   if (interruptedRuns.length) {
-    db.prepare(
-      "UPDATE wireless_session SET armed = 0, engine_state = NULL WHERE armed = 1 AND (engine_state IS NULL OR json_extract(engine_state, '$.version') IS NOT ?)",
-    ).run(WIRELESS_PROTOCOL_VERSION);
     logger.warn(
       null,
       "wireless.run.recovery",
-      { error: "기존 계측에 캡처 검증 정보가 없어 중단했습니다.", runs: interruptedRuns },
+      { error: "캡처 또는 저장 기록과의 연결을 검증할 수 없어 기존 계측을 중단했습니다.", runs: interruptedRuns },
       "wireless",
     );
   }
@@ -194,7 +194,8 @@ export function createTrafficApp(options = {}) {
     timingTransaction,
     resetEngineRun,
     engineSaveRecord,
-    invalidateRun,
+    getBoundRecord,
+    processIngestedEvidence,
     processRecordEngine,
   } = createTimingService({
     broadcastSSEEvent,
@@ -214,6 +215,8 @@ export function createTrafficApp(options = {}) {
     SYS_ACTOR,
     getRecordFiles,
     getRecordRow,
+    recordTarget,
+    isRecordBoundToActiveTeam,
     publishWirelessQualityFault,
     getSessions,
     getDebounceMs,
@@ -253,6 +256,8 @@ export function createTrafficApp(options = {}) {
     for (const timer of timers) timer.unref?.();
   }
 
+  const write = createWriteYears({ db, logger, check: options.assertWriteYear });
+
   registerEventsRoutes({
     app,
     logger,
@@ -272,6 +277,7 @@ export function createTrafficApp(options = {}) {
 
   registerLiveAttemptsRoutes({
     app,
+    write,
     rejectMutation,
     validateSelectionRequest,
     liveAttemptPayload,
@@ -280,8 +286,16 @@ export function createTrafficApp(options = {}) {
     broadcastEvent,
   });
 
+  write.record = write.from("record.name", req => {
+    const year = recordYearFromName(req.params.name);
+    if (year == null) throw Object.assign(new Error("기록 이름에서 대회 연도를 확인할 수 없습니다."), {
+      status: 400, code: "INVALID_RECORD_YEAR",
+    });
+    return year;
+  });
   registerRecordsRoutes({
     app,
+    write,
     dbRun,
     getRecordFiles,
     getRecordVisibility,
@@ -302,6 +316,8 @@ export function createTrafficApp(options = {}) {
     timingTransaction,
     getRun,
     getRecordRow,
+    recordTarget,
+    detachRecordSessions,
     recordFileExists,
     getSession,
     reservedSql,
@@ -309,6 +325,7 @@ export function createTrafficApp(options = {}) {
 
   registerEventModesRoutes({
     app,
+    write,
     dbRun,
     getEventModes,
     runMutationPreflight,
@@ -319,8 +336,7 @@ export function createTrafficApp(options = {}) {
 
   registerWirelessControlRoutes({
     app,
-    tickToText,
-    validBootId,
+    write,
     rejectMutation,
     wirelessClock,
     logger,
@@ -337,7 +353,6 @@ export function createTrafficApp(options = {}) {
     runMutationPreflight,
     getSession,
     wirelessActor,
-    controllerEmail,
     validateSelectionRequest,
     rejectWirelessQuality,
     getLastEventId,
@@ -350,49 +365,41 @@ export function createTrafficApp(options = {}) {
     setRun,
     LEASE_TTL_MS,
     getMapping,
-    validateNodeId,
     ALLOWED_ROLE,
   });
 
   registerWirelessIngestRoutes({
     app,
+    write,
     rejectMutation,
     timingTransaction,
     stageBridgeSeen,
     db,
-    validateNodeId,
-    tickToText,
-    validBootId,
     liveTelemetry,
     readTimingContext,
     broadcastEvent,
     enforceArmedWirelessQuality,
-    processRecordEngine,
-    getSessions,
-    getRun,
-    invalidateRun,
-    getSession,
+    processIngestedEvidence,
     logger,
     readLastBridgeSeenIso,
   });
 
   registerWirelessStateRoutes({
     app,
+    write,
     rejectMutation,
     runMutationPreflight,
     getSession,
     wirelessActor,
-    controllerEmail,
     timingTransaction,
     getRun,
     db,
     resetEngineRun,
     getRecordRow,
-    recordYearFromName,
-    currentRecordYear,
     broadcastEvent,
     getRecordFiles,
     engineSaveRecord,
+    getBoundRecord,
     logger,
     dbRun,
     getLightState,

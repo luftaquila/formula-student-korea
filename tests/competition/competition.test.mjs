@@ -781,6 +781,22 @@ describe("Competition modular monolith", () => {
       });
       assert.equal(historicalSelection.status, 409);
 
+      const selection = { event_type: "오토크로스", team: { id: currentTeam.id, num: 7, univ: "U", team: "T" }, event_name: "CANONICAL-TEAM" };
+      const selected = await client.post("/competition/api/v1/traffic/wireless/select", { cookie: admin, body: selection });
+      assert.equal(selected.status, 200);
+      const expected = { expectedTeamId: currentTeam.id, expectedEventName: selection.event_name };
+      for (const mismatch of [
+        { expectedTeamId: historicalId }, { expectedEventName: "other" },
+        { expectedTeamId: undefined }, { expectedRunId: undefined },
+      ]) {
+        const rejected = await client.post("/competition/api/v1/traffic/wireless/status", {
+          cookie: admin,
+          body: { event_type: selection.event_type, status: "DNS", expectedRunId: null, ...expected, ...mismatch },
+        });
+        assert.equal(rejected.status, 409);
+      }
+      assert.equal(created.db.prepare("SELECT count(*) AS n FROM record").get().n, 0);
+
       for (const [node, role] of [["canonical-start", "start"], ["canonical-finish", "finish"]]) {
         const mapping = await client.put(`/competition/api/v1/traffic/wireless/mapping/${node}`, {
           cookie: admin, body: { event_type: "오토크로스", role },
@@ -848,6 +864,19 @@ describe("Competition modular monolith", () => {
         type: "오토크로스",
         result: 10000,
       }]);
+
+      const classify = await client.post("/competition/api/v1/traffic/wireless/status", {
+        cookie: admin, body: { event_type: "오토크로스", status: "DNF", ...expected, expectedRunId: (await armed.json()).run_id },
+      });
+      assert.equal(classify.status, 200, await classify.clone().text());
+      const classified = await classify.json();
+      assert.equal(classified.record.num, 17);
+      assert.equal(classified.session.saved_record_id, classified.record.recordId);
+      assert.equal(created.db.prepare("SELECT team_id FROM record WHERE id = ?").get(classified.record.recordId).team_id, currentTeam.id);
+      const stale = await client.post("/competition/api/v1/traffic/wireless/status", {
+        cookie: admin, body: { event_type: "오토크로스", status: "DSQ", ...expected, expectedRunId: "old" },
+      });
+      assert.equal(stale.status, 409);
 
       for (const name of ["trg_wireless_session_bind_team_update", "trg_booth_validate_team_update"]) {
         const sql = created.db.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?").get(name).sql;

@@ -1,12 +1,17 @@
 import { ref, watch } from "vue";
 import { createServiceSSE, parseSSEData } from "@shared/browser/useSSE.js";
 import { fetchWirelessEvents } from "./useApi";
+import { createWirelessReplay } from "../../../lib/wireless-replay.mjs";
 
 const {
   on,
   useSSE: useConnection,
   reconnected,
-} = createServiceSSE("/competition/api/v1/traffic");
+  connected: streamConnected,
+} = createServiceSSE("/competition/api/v1/traffic", "/api/events", data =>
+  Array.isArray(data?.recordFiles) && Array.isArray(data?.wireless?.sessions) &&
+  Number.isSafeInteger(data.wireless.lastEventId) && data.wireless.lastEventId >= 0,
+);
 
 // Shared state across all components
 const recordFiles = ref([]);
@@ -45,55 +50,20 @@ export {
   wirelessQualityFaults,
 };
 
-// ── 무선 이벤트 디스패치 + 재연결 백필 ──────────────────────────────────────
-// SSE가 잠깐 끊기면 그동안 broadcast된 wireless:event를 놓친다(브라우저 EventSource는
-// 재연결 시 누락분을 재생하지 않음). 재연결마다 서버 백필 API로 누락 id 구간을 다시 받아
-// 같은 fan-out으로 재생한다. 라이브와 백필이 같은 이벤트를 두 번 처리(이중 기록)하지 않도록
-// id seen-set으로 정확히 한 번만 디스패치. id는 단조 증가라 set은 한도에서 오래된 것부터 정리.
-let lastWirelessEventId = null; // null = 첫 연결 전(첫 연결 시 과거 전체 재생 방지)
-let backfillInProgress = false;
-const seenEventIds = new Set();
-
-function dispatchWirelessEvent(ev) {
-  const id = ev && ev.id;
-  if (id != null) {
-    if (seenEventIds.has(id)) return; // 백필/라이브 중복 — 한 번만
-    seenEventIds.add(id);
-    if (seenEventIds.size > 4096) {
-      const arr = [...seenEventIds].sort((a, b) => a - b);
-      for (let i = 0; i < arr.length - 2048; i++) seenEventIds.delete(arr[i]);
+const replay = createWirelessReplay({
+  fetchPage: fetchWirelessEvents,
+  deliver(event) {
+    for (const fn of wirelessEventSubs) {
+      try { fn(event); } catch (error) { console.error("무선 이벤트 표시 실패", error); }
     }
-    if (lastWirelessEventId == null || id > lastWirelessEventId) lastWirelessEventId = id;
-  }
-  for (const fn of wirelessEventSubs) {
-    try { fn(ev); } catch { /* subscriber error ignored */ }
-  }
-}
-
-async function backfillWirelessEvents() {
-  if (backfillInProgress || lastWirelessEventId == null) return;
-  backfillInProgress = true;
-  try {
-    // 로컬 커서: 백필 중 라이브 이벤트가 lastWirelessEventId를 앞당겨도 갭을 건너뛰지 않도록
-    // 백필은 자기 커서로만 전진한다. 라이브와의 중복은 seenEventIds가 제거.
-    let cursor = lastWirelessEventId;
-    for (;;) {
-      let rows;
-      try { rows = await fetchWirelessEvents(cursor, 1000); }
-      catch { break; } // best-effort: 다음 재연결이 다시 시도
-      if (!Array.isArray(rows) || rows.length === 0) break;
-      for (const ev of rows) {
-        // 디바운스는 wireless store가 tick 기준으로 처리하므로 백필 클러스터도 올바르게
-        // 접힌다 — 별도 우회 표시 불필요.
-        dispatchWirelessEvent(ev);
-        if (ev.id != null && ev.id > cursor) cursor = ev.id;
-      }
-      if (rows.length < 1000) break;
-    }
-  } finally {
-    backfillInProgress = false;
-  }
-}
+  },
+  onRetentionLimit(since, first) {
+    console.warn("무선 통과 목록의 조회 범위가 보존 한도를 벗어났습니다.", { since, first });
+  },
+});
+watch(streamConnected, connected => {
+  if (!connected) replay.disconnect();
+}, { flush: "sync" });
 
 watch(selectedFile, (v) => {
   if (v) localStorage.setItem("traffic-last-file", v);
@@ -134,20 +104,14 @@ on("init", (e) => {
       if (fault?.event_type && fault?.fault_id) fmap[fault.event_type] = fault;
     }
     wirelessQualityFaults.value = fmap;
-    // 첫 연결: 현재 위치만 기준점으로 잡고 백필 안 함. 재연결: init이 다시 와도 기준점은
-    // 유지하고, 끊긴 동안 누락분을 백필. (mapping은 위에서 이미 갱신돼 라우팅이 최신값 사용.)
-    if (lastWirelessEventId == null) {
-      lastWirelessEventId = Number.isFinite(data.wireless.lastEventId) ? data.wireless.lastEventId : 0;
-    } else {
-      backfillWirelessEvents();
-    }
+    replay.init(data.wireless.lastEventId);
   }
 });
 
 on("wireless:event", (e) => {
   const data = parseSSEData(e);
   if (!data) return;
-  for (const ev of data.events || []) dispatchWirelessEvent(ev);
+  for (const ev of data.events || []) replay.live(ev);
 });
 
 on("wireless:telemetry", (e) => {

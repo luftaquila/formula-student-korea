@@ -65,7 +65,8 @@ export function useAutoSavedRecord({
     const runId = currentSession?.run_id;
     const name = currentSession?.saved_record_name;
     const rowid = Number(currentSession?.saved_record_rowid);
-    if (!runId || dismissedRunId === runId || !name || !Number.isInteger(rowid)) return;
+    const recordId = currentSession?.saved_record_id;
+    if (!runId || dismissedRunId === runId || !name || !Number.isInteger(rowid) || !Number.isSafeInteger(recordId)) return;
 
     let rows;
     try {
@@ -84,18 +85,19 @@ export function useAutoSavedRecord({
       dismissedRunId === runId
     ) return;
 
-    const record = rows.find((row) => Number(row.rowid) === rowid);
+    const record = rows.find((row) => Number(row.rowid) === rowid && row.recordId === recordId);
     if (record) assignRecord({ name, record });
   }
 
   watch(lastUpdate, (update) => {
+    if (update?.type === "delete" && update.name === recentRecord.value?.name) clearRecord();
     if (!update?.name || !update?.record) return;
 
     // 이 카드에서 저장한 수정이나 내구의 후속 랩 갱신을 최신 상태로 반영한다.
     if (
       recentRecord.value &&
       update.name === recentRecord.value.name &&
-      update.record.rowid === recentRecord.value.rowid
+      update.record.recordId === recentRecord.value.recordId
     ) {
       if (update.type === "remove") {
         clearRecord();
@@ -119,7 +121,7 @@ export function useAutoSavedRecord({
   watch(() => session(), (currentSession) => {
     if (!wireless()) return;
     const runId = currentSession?.run_id ?? null;
-    const active = !!runId && !!currentSession?.armed && currentSession?.light_color === "green";
+    const active = !!runId && !!currentSession?.armed && !currentSession?.finished;
 
     if (runId !== trackedRunId) {
       trackedRunId = runId;

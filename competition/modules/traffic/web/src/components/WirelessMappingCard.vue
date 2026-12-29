@@ -3,17 +3,13 @@ import { reactive, computed, watch } from "vue";
 import { useWirelessStore } from "../stores/wireless";
 import { putWirelessMapping, deleteWirelessMapping } from "../composables/useApi";
 import { useNotification } from "@shared/browser/useNotification.js";
-import { EVENT_TYPE } from "../composables/useEventTiming";
+import { EVENT_TYPES } from "@shared/common/constants.js";
+import { WIRELESS_REQUIRED_ROLES } from "@lib/event-timing.mjs";
 
 const { notyf } = useNotification();
 const store = useWirelessStore();
-const eventTypes = Object.values(EVENT_TYPE);
-
-function roleOptions(et) {
-  if (et === "가속" || et === "오토크로스") return ["start", "finish"];
-  return ["start"];
-}
 const roleLabel = { start: "출발", finish: "도착" };
+const roleOptions = (type) => WIRELESS_REQUIRED_ROLES[type] ?? ["start"];
 
 // 발견된 노드 = 진단 수신 노드 ∪ 기존 매핑 노드. node 0 = 마스터(자가진단)라 센서 할당 대상에서 제외.
 const nodes = computed(() => {
@@ -30,15 +26,17 @@ function seed() {
     const m = store.mapping.find((x) => x.node_id === node);
     draft[node] = m
       ? { event_type: m.event_type, role: m.role, label: m.label || "", enabled: m.enabled !== 0, _dirty: false }
-      : { event_type: eventTypes[0], role: "start", label: "", enabled: true, _dirty: false };
+      : { event_type: EVENT_TYPES[0], role: "start", label: "", enabled: true, _dirty: false };
   }
 }
 watch([nodes, () => store.mapping], seed, { immediate: true, deep: true });
 
 function markDirty(node) {
   const d = draft[node];
-  if (d && !roleOptions(d.event_type).includes(d.role)) d.role = roleOptions(d.event_type)[0];
-  if (d) d._dirty = true;
+  if (!d) return;
+  const roles = roleOptions(d.event_type);
+  if (!roles.includes(d.role)) d.role = roles[0];
+  d._dirty = true;
 }
 
 // 행의 저장 상태. saved = DB와 일치(저장됨), 그 외(편집 미저장 or 미할당) = 저장 필요.
@@ -80,7 +78,7 @@ async function remove(node) {
             <td class="mono node">{{ node }}</td>
             <td>
               <select v-model="draft[node].event_type" class="form-input" @change="markDirty(node)">
-                <option v-for="et in eventTypes" :key="et" :value="et">{{ et }}</option>
+                <option v-for="et in EVENT_TYPES" :key="et" :value="et">{{ et }}</option>
               </select>
             </td>
             <td>

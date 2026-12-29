@@ -1,10 +1,12 @@
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted, onActivated, onDeactivated } from "vue";
+import { useRecordFile } from "../composables/useRecordFile.js";
+import { ref, computed, inject, watch, onMounted, onUnmounted, onActivated, onDeactivated } from "vue";
 import { useRoute } from "vue-router";
 
 import { useSSE } from "../composables/useSSE";
 import { fetchRecord } from "../composables/useApi";
 import { useWirelessStore } from "../stores/wireless";
+import { MODE_BY_EVENT_TYPE } from "@lib/event-timing.mjs";
 import { currentCompetitionYear } from "@shared/common/competition-year.mjs";
 import { site } from "@shared/browser/site.js";
 import {
@@ -31,21 +33,21 @@ const wirelessStore = useWirelessStore();
 const competitionYear = currentCompetitionYear();
 const isWirelessScoreboard = computed(() => route.path.startsWith("/wireless/"));
 
-const records = ref([]);
-const loading = ref(false);
-const isFullscreen = ref(false);
+const { records, loading, lastLoadedFile, read } = useRecordFile(
+  selectedFile, fetchRecord, error => console.error("기록 조회 실패:", error),
+);
+const isFullscreen = inject("scoreboardFullscreen");
 const trackTemp = ref("");
 const isActive = ref(true);
 const missedUpdate = ref(false);
-const lastLoadedFile = ref(null);
 const scoreboardNow = ref(Date.now());
 const currentRecordEffects = ref({});
 const bestRecordEffects = ref({});
 
 const EVENT_CONFIG = {
-  가속: { mode: "accel", label: "ACCELERATION", color: "#ffd000" },
-  스키드패드: { mode: "skidpad", label: "SKIDPAD", color: "#00e5ff" },
-  오토크로스: { mode: "autocross", label: "AUTOCROSS", color: "#ff6b6b" },
+  가속: { label: "ACCELERATION", color: "#ffd000" },
+  스키드패드: { label: "SKIDPAD", color: "#00e5ff" },
+  오토크로스: { label: "AUTOCROSS", color: "#ff6b6b" },
 };
 
 const recordFiles = computed(() => scoreboardRecordFiles({
@@ -118,7 +120,6 @@ watch(eventLabels, (labels) => {
   localStorage.setItem(SCOREBOARD_LABELS_KEY, JSON.stringify(labels));
 }, { deep: true });
 
-let fetchSeq = 0;
 let effectBaseline = null;
 let effectsPrimed = false;
 
@@ -152,34 +153,12 @@ function clearBestRecordEffect(type, event) {
   clearRecordEffect(bestRecordEffects, type, event);
 }
 
-async function loadRecords() {
-  if (!selectedFile.value) {
-    records.value = [];
-    lastLoadedFile.value = null;
-    return;
-  }
-  if (
-    !allRecordFiles.value.includes(selectedFile.value)
-    && recordFiles.value.includes(selectedFile.value)
-  ) {
-    records.value = [];
-    lastLoadedFile.value = selectedFile.value;
-    return;
-  }
-
-  loading.value = true;
-  const seq = ++fetchSeq;
-  try {
-    const data = await fetchRecord(selectedFile.value);
-    if (seq !== fetchSeq) return;
-    records.value = data;
-    lastLoadedFile.value = selectedFile.value;
-  } catch (err) {
-    if (seq !== fetchSeq) return;
-    console.error("기록 조회 실패:", err);
-  } finally {
-    if (seq === fetchSeq) loading.value = false;
-  }
+function loadRecords() {
+  const name = selectedFile.value;
+  return read({
+    background: name === lastLoadedFile.value,
+    empty: !allRecordFiles.value.includes(name) && recordFiles.value.includes(name),
+  });
 }
 
 watch(selectedFile, () => {
@@ -229,12 +208,12 @@ const liveAttempts = computed(() => {
     return attempts;
   }
 
-  for (const [type, config] of Object.entries(EVENT_CONFIG)) {
+  for (const type of Object.keys(EVENT_CONFIG)) {
     const attempt = scoreboardLiveAttempt({
       selectedFile: selectedFile.value,
       year: competitionYear,
       session: wirelessStore.sessions?.[type],
-      timing: wirelessStore.timing?.[config.mode],
+      timing: wirelessStore.timing?.[MODE_BY_EVENT_TYPE[type]],
       records: records.value,
     });
     if (attempt) attempts[type] = attempt;
@@ -387,11 +366,6 @@ function toggleFullscreen() {
 
 function handleFullscreenChange() {
   isFullscreen.value = !!document.fullscreenElement;
-  if (isFullscreen.value) {
-    document.body.classList.add("scoreboard-fullscreen");
-  } else {
-    document.body.classList.remove("scoreboard-fullscreen");
-  }
 }
 
 let scoreboardClockFrame = null;
@@ -411,24 +385,20 @@ function stopScoreboardClock() {
 }
 
 onMounted(() => {
-  document.addEventListener("fullscreenchange", handleFullscreenChange);
   startScoreboardClock();
   if (selectedFile.value) {
     loadRecords();
   }
 });
 
-onUnmounted(() => {
-  stopScoreboardClock();
-  document.removeEventListener("fullscreenchange", handleFullscreenChange);
-  document.body.classList.remove("scoreboard-fullscreen");
-});
+onUnmounted(stopScoreboardClock);
 
 onActivated(() => {
   isActive.value = true;
   startScoreboardClock();
   document.addEventListener("fullscreenchange", handleFullscreenChange);
-  if (missedUpdate.value || lastLoadedFile.value !== selectedFile.value) {
+  handleFullscreenChange();
+  if (missedUpdate.value || (!loading.value && lastLoadedFile.value !== selectedFile.value)) {
     missedUpdate.value = false;
     loadRecords();
   }
@@ -438,7 +408,7 @@ onDeactivated(() => {
   isActive.value = false;
   stopScoreboardClock();
   document.removeEventListener("fullscreenchange", handleFullscreenChange);
-  document.body.classList.remove("scoreboard-fullscreen");
+  isFullscreen.value = false;
 });
 </script>
 

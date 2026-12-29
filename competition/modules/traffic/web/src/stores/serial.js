@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import { ref } from "vue";
 import { useNotification } from "@shared/browser/useNotification.js";
-import { acceptSensorTick } from "../composables/sensorDebounce";
+import { acceptSensorTick, wiredTickAfter } from "../composables/sensorDebounce";
 import { ruleFor, shouldLatchStart, shouldIgnore, lapTime } from "@lib/event-timing.mjs";
 
 // Utility function for time formatting (분:초.밀리초, 분은 60 이상 가능)
@@ -140,6 +140,7 @@ export const useSerialStore = defineStore("serial", () => {
     lastSensorTrigger.value = {};
   }
 
+  let lastWiredTick = null;
   function parse(data) {
     if (data.startsWith("$E")) {
       notyf.error("컨트롤러 프로토콜 오류 컨트롤러 전원을 껐다 켜세요.");
@@ -149,13 +150,17 @@ export const useSerialStore = defineStore("serial", () => {
       clockDisplay.value = "00:00.000";
       notyf.success("컨트롤러 연결 완료");
     } else if (data.startsWith("$OK G")) {
-      handleGreenLight(Number(data.slice(6)));
+      lastWiredTick = wiredTickAfter(null, Number(data.slice(6)));
+      if (lastWiredTick != null) handleGreenLight(lastWiredTick);
     } else if (data.startsWith("$OK R")) {
       handleRedLight();
     } else if (data.startsWith("$OK X")) {
       handleLightOff();
     } else if (data.startsWith("$S")) {
-      handleSensorReport(Number(data.slice(3, 4)), Number(data.slice(5)));
+      const tick = wiredTickAfter(lastWiredTick, Number(data.slice(5)));
+      if (tick == null) return;
+      lastWiredTick = tick;
+      handleSensorReport(Number(data.slice(3, 4)), tick);
     }
   }
 
@@ -191,7 +196,6 @@ export const useSerialStore = defineStore("serial", () => {
     if (!green.value.active) return;
 
     // 디바운스(수신 계층, tick 기준): 한 통과의 다중 엣지(바운스, ~30~150ms)를 접는다.
-    // 뷰의 setSensorCooldown에 의존하지 않으므로 첫 통과 등 모든 경로가 보호된다.
     if (!acceptSensorTick(lastSensorTrigger.value, sensor, tick, SENSOR_COOLDOWN_MS)) return;
 
     // Call the callback with sensor data
@@ -238,9 +242,6 @@ export const useSerialStore = defineStore("serial", () => {
       clockInterval.value = null;
     }
   }
-
-  // 디바운스는 handleSensorReport가 tick 기준으로 직접 처리. 뷰 호환용 no-op.
-  function setSensorCooldown() {}
 
   async function transmit(data) {
     if (!port.value) return false;
@@ -315,7 +316,6 @@ export const useSerialStore = defineStore("serial", () => {
     sendRed,
     sendOff,
     reset,
-    setSensorCooldown,
     enableManualMode,
     disableManualMode,
     manualSensor,

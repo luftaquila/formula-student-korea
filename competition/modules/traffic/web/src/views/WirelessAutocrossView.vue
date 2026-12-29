@@ -4,7 +4,7 @@ import StartFinishView from "./StartFinishView.vue";
 import { useWirelessStore } from "../stores/wireless";
 
 const source = useWirelessStore().sourceFor("autocross");
-const config = { mode: "autocross", type: "오토크로스", defaultTitle: "Autocross" };
+const config = { mode: "autocross", defaultTitle: "Autocross" };
 </script>
 
 <template>

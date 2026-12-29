@@ -10,8 +10,10 @@ import {
   toggleRecordVisibility,
 } from "../composables/useApi";
 import { EVENT_TYPES } from "@shared/common/constants.js";
+import { MODE_BY_EVENT_TYPE } from "@lib/event-timing.mjs";
 import { useNotification } from "@shared/browser/useNotification.js";
 import { useSSE } from "../composables/useSSE";
+import { editableFileName, useRecordFile } from "../composables/useRecordFile.js";
 import { useEntryStore } from "../stores/entry";
 import { msToClockStr } from "../stores/serial";
 import { useRoute } from "vue-router";
@@ -29,11 +31,14 @@ const measureToggle = computed(() =>
     ? { to: "/record", label: "🔌 유선 계측" }
     : { to: "/wireless/record", label: "📡 무선 계측" },
 );
-const { recordFiles, selectedFile, lastUpdate, lastEntriesUpdate, eventModes, recordVisibility } = useSSE();
+const { recordFiles, selectedFile, lastUpdate, reconnected, lastEntriesUpdate, eventModes, recordVisibility } = useSSE();
 const entryStore = useEntryStore();
 
-const records = ref([]);
-const loading = ref(false);
+const { records, loading, reading, read, capture, change } = useRecordFile(
+  selectedFile, fetchRecord, () => notyf.error("기록을 불러오지 못했습니다."),
+);
+const editable = computed(() => !!editableFileName(selectedFile.value));
+const refreshRecords = () => read({ background: true });
 const sortKey = ref("time");
 const sortOrder = ref("desc");
 
@@ -65,13 +70,22 @@ const typeFilters = ref({
 // keep-alive 활성 상태 추적
 const isActive = ref(true);
 const missedUpdate = ref(false);
-let fetchSeq = 0;
+watch(selectedFile, () => {
+  sortKey.value = "time";
+  sortOrder.value = "desc";
+  detailPopup.value = null;
+  detailSaving.value = false;
+  editingConesId.value = editingOcId.value = null;
+  resetAddForm();
+  missedUpdate.value = !isActive.value;
+  if (isActive.value) read();
+}, { flush: "sync" });
 
 // 컴포넌트 마운트 시 엔트리 로드 및 이전에 선택한 파일이 있으면 로드
 onMounted(() => {
   if (!entryStore.isLoaded) entryStore.loadEntries();
   if (selectedFile.value) {
-    loadRecords();
+    read();
   }
 });
 
@@ -85,7 +99,7 @@ onActivated(() => {
 
 onDeactivated(() => {
   isActive.value = false;
-  detailPopup.value = null;
+  closeDetailPopup();
   editingConesId.value = null;
   editingOcId.value = null;
 });
@@ -131,14 +145,14 @@ const sortedRecords = computed(() => {
   });
 });
 
-function isEditingRow(rowid) {
-  return editingConesId.value === rowid || editingOcId.value === rowid;
+function isEditingRow(recordId) {
+  return editingConesId.value === recordId || editingOcId.value === recordId;
 }
 
 // 편집 종료 시 호출: 편집 중 보류된 SSE 갱신이 있고 그 행 편집이 끝났으면 데이터 재동기.
 // (낙관적 저장 PATCH 완료 후에 호출해야 refetch가 방금 저장분을 포함 — 레이스 없음.)
-function flushMissedUpdate(rowid) {
-  if (missedUpdate.value && !isEditingRow(rowid)) {
+function flushMissedUpdate(recordId) {
+  if (missedUpdate.value && isActive.value && !isEditingRow(recordId)) {
     missedUpdate.value = false;
     refreshRecords();
   }
@@ -148,42 +162,29 @@ function flushMissedUpdate(rowid) {
 watch(lastUpdate, (update) => {
   if (!update || !updateMatchesSelectedFile(update)) return;
 
+  if (update.type === "delete" || (update.type === "remove" && !recordFiles.value.includes(selectedFile.value))) {
+    selectedFile.value = null;
+    return;
+  }
   if (!isActive.value) {
     missedUpdate.value = true;
     return;
   }
+  if (reading.value || !update.record) return refreshRecords();
+  const row = update.record;
+  const idx = records.value.findIndex(r => r.recordId === row.recordId);
+  if (update.type === "remove") {
+    if (idx >= 0) records.value.splice(idx, 1);
+  } else if (update.type === "add" && idx < 0) {
+    records.value = [...records.value.filter(r => r.rowid !== row.rowid), row];
+  } else if (update.type === "update" && idx >= 0) {
+    if (isEditingRow(row.recordId)) missedUpdate.value = true;
+    else records.value[idx] = row;
+  } else if (update.type !== "add") refreshRecords();
+}, { flush: "sync" });
 
-  if (update.type === "add" && update.record) {
-    // rowid 중복 방어: 로컬 refetch와 add SSE가 겹치면 같은 행이 두 번 들어올 수 있다.
-    if (!records.value.some((r) => r.rowid === update.record.rowid)) {
-      records.value = [...records.value, update.record];
-    }
-  } else if (update.type === "update" && update.record) {
-    if (isEditingRow(update.record.rowid)) {
-      missedUpdate.value = true;
-      return;
-    }
-    const idx = records.value.findIndex((r) => r.rowid === update.record.rowid);
-    if (idx !== -1) {
-      records.value[idx] = { ...records.value[idx], ...update.record };
-      records.value = [...records.value];
-    } else {
-      refreshRecords();
-    }
-  } else if (update.type === "remove" && update.record) {
-    records.value = records.value.filter((record) => record.rowid !== update.record.rowid);
-  } else if (update.type === "delete") {
-    if (!recordFiles.value.includes(selectedFile.value)) {
-      selectedFile.value = null;
-      records.value = [];
-    }
-  } else {
-    refreshRecords();
-  }
-});
-
-watch(lastEntriesUpdate, (update) => {
-  if (!update || !selectedFile.value) return;
+watch([lastEntriesUpdate, reconnected], () => {
+  if (!selectedFile.value) return;
   if (!isActive.value) {
     missedUpdate.value = true;
     return;
@@ -191,47 +192,16 @@ watch(lastEntriesUpdate, (update) => {
   refreshRecords();
 });
 
-// 데이터만 갱신 (정렬 상태 유지, fetch 순서 역전 방지)
-async function refreshRecords() {
-  if (!selectedFile.value) return;
-  const seq = ++fetchSeq;
-  try {
-    const data = await fetchRecord(selectedFile.value);
-    if (seq === fetchSeq) records.value = data;
-  } catch (e) {
-    if (seq === fetchSeq) notyf.error(`기록을 불러오지 못했습니다.`);
-  }
-}
-
-// 파일 선택 시 데이터 로드 (정렬 상태 초기화, fetch 순서 역전 방지)
-async function loadRecords() {
-  if (!selectedFile.value) return;
-  loading.value = true;
-  sortKey.value = "time";
-  sortOrder.value = "desc";
-  const seq = ++fetchSeq;
-  try {
-    const data = await fetchRecord(selectedFile.value);
-    if (seq === fetchSeq) records.value = data;
-  } catch (e) {
-    if (seq === fetchSeq) {
-      notyf.error(`기록을 불러오지 못했습니다.`);
-      records.value = [];
-    }
-  } finally {
-    if (seq === fetchSeq) loading.value = false;
-  }
-}
-
 async function handleDelete() {
   if (!canManage.value || !selectedFile.value) return;
   if (!confirm(`"${selectedFile.value}" 기록을 삭제하시겠습니까?`)) return;
 
+  const target = capture();
   try {
-    await deleteRecord(selectedFile.value);
+    await deleteRecord(target.name);
+    if (!target.active()) return;
     notyf.success("기록이 삭제되었습니다.");
     selectedFile.value = null;
-    records.value = [];
   } catch (e) {
     notyf.error(`삭제 실패: ${e.message}`);
   }
@@ -298,138 +268,76 @@ function formatTime(time) {
 }
 
 function formatResult(result) {
-  if (!Number.isInteger(result) || result <= 0) return "—";
+  if (!Number.isInteger(result) || result < 0) return "—";
   return msToClockStr(result);
 }
 
-const typeMap = { [EVENT_TYPES[0]]: "accel", [EVENT_TYPES[1]]: "skidpad", [EVENT_TYPES[2]]: "autocross", [EVENT_TYPES[3]]: "endurance" };
-
 function getTypeClass(type) {
-  return typeMap[type] || type;
+  return MODE_BY_EVENT_TYPE[type] || type;
 }
 
-function applyUpdateResult(record, result) {
-  const idx = records.value.findIndex((r) => r.rowid === record.rowid);
-  if (idx !== -1) {
-    records.value[idx] = { ...records.value[idx], ...result };
-    records.value = [...records.value];
-  }
-}
-
-async function handleStatus(record, status) {
+async function saveField(record, field, value, label) {
   try {
-    const result = await updateRecord(selectedFile.value, record.rowid, "status", status);
-    applyUpdateResult(record, result);
-  } catch (e) {
-    notyf.error(`판정 변경 실패: ${e.message}`);
+    return await change(record, field, ({ name, rowid, recordId }) =>
+      updateRecord(name, rowid, field, value, recordId));
+  } catch (error) {
+    notyf.error(`${label} 실패: ${error.message}`);
+    return false;
   }
 }
 
 async function handleStatusCancel(record) {
   try {
-    await deleteRecordRow(selectedFile.value, record.rowid);
-    records.value = records.value.filter((row) => row.rowid !== record.rowid);
-    notyf.success("판정 기록을 삭제했습니다.");
+    const removed = await change(record, "remove", ({ name, rowid, recordId }) =>
+      deleteRecordRow(name, rowid, recordId));
+    if (removed) notyf.success("판정 기록을 삭제했습니다.");
   } catch (e) {
     notyf.error(`판정 해제 실패: ${e.message}`);
   }
 }
 
-// 기록 셀 클릭 → 상세 팝업. rowid는 파일별이므로 파일 이름과 함께 고정한다.
-const detailPopupRecord = computed(() => {
-  const key = detailPopup.value;
-  if (!key || key.name !== selectedFile.value) return null;
-  return records.value.find((r) => r.rowid === key.rowid) || null;
-});
-// 기록이 삭제되거나 파일이 바뀌면 팝업을 닫는다(같은 rowid가 다시 나타나도 재오픈하지 않음).
+const detailPopupRecord = computed(() => detailPopup.value?.find() || null);
 watch(detailPopupRecord, (record) => {
-  if (!record) detailPopup.value = null;
+  if (!record) closeDetailPopup();
 });
 
 function openDetailPopup(record) {
-  detailPopup.value = { name: selectedFile.value, rowid: record.rowid };
+  detailPopup.value = capture(record);
 }
 
 function closeDetailPopup() {
   detailPopup.value = null;
+  detailSaving.value = false;
 }
 
 async function handleDetailSave(detail) {
   const key = detailPopup.value;
-  if (!key || detailSaving.value) return;
+  const record = key?.find();
+  if (!record || detailSaving.value) return;
   detailSaving.value = true;
-  try {
-    const result = await updateRecord(key.name, key.rowid, "detail", detail);
-    const idx = records.value.findIndex((r) => r.rowid === key.rowid);
-    if (idx !== -1 && key.name === selectedFile.value) {
-      records.value[idx].detail = result.detail;
-    }
-    if (detailPopup.value === key) detailPopup.value = null;
+  const saved = await saveField(record, "detail", detail, "상세 저장");
+  if (detailPopup.value !== key) return;
+  detailSaving.value = false;
+  if (saved) {
+    closeDetailPopup();
     notyf.success("상세를 저장했습니다.");
-  } catch (e) {
-    notyf.error(`상세 저장 실패: ${e.message}`);
-  } finally {
-    detailSaving.value = false;
   }
 }
 
-function startConesEdit(rowid) {
-  editingConesId.value = rowid;
-}
-
-function conesInputRef(el) {
+function focusPenalty(el) {
   if (el) { el.focus(); el.select(); }
 }
 
-async function handleConesChange(record, value) {
-  editingConesId.value = null;
-  const numValue = parseInt(value, 10) || 0;
-  if (numValue !== (record.cones || 0)) {
-    try {
-      const result = await updateRecord(selectedFile.value, record.rowid, "cones", String(numValue));
-      const idx = records.value.findIndex((r) => r.rowid === record.rowid);
-      if (idx !== -1) {
-        records.value[idx].cones = result.cones;
-      }
-    } catch (e) {
-      notyf.error(`콘터치 저장 실패: ${e.message}`);
-    }
+async function savePenalty(record, field, value) {
+  const edit = field === "cones" ? editingConesId : editingOcId;
+  if (edit.value !== record.recordId) return;
+  edit.value = null;
+  const count = parseInt(value, 10) || 0;
+  const { active } = capture();
+  if (count !== (record[field] || 0)) {
+    await saveField(record, field, count, field === "cones" ? "콘터치 저장" : "코스 이탈 저장");
   }
-  flushMissedUpdate(record.rowid);
-}
-
-function startOcEdit(rowid) {
-  editingOcId.value = rowid;
-}
-
-function ocInputRef(el) {
-  if (el) { el.focus(); el.select(); }
-}
-
-async function handleOcChange(record, value) {
-  editingOcId.value = null;
-  const numValue = parseInt(value, 10) || 0;
-  if (numValue !== (record.oc || 0)) {
-    try {
-      const result = await updateRecord(selectedFile.value, record.rowid, "oc", String(numValue));
-      const idx = records.value.findIndex((r) => r.rowid === record.rowid);
-      if (idx !== -1) {
-        records.value[idx].oc = result.oc;
-      }
-    } catch (e) {
-      notyf.error(`코스 이탈 저장 실패: ${e.message}`);
-    }
-  }
-  flushMissedUpdate(record.rowid);
-}
-
-async function handleScoreboardToggle(record) {
-  try {
-    const result = await updateRecord(selectedFile.value, record.rowid, "scoreboard");
-    applyUpdateResult(record, result);
-  } catch (e) {
-    notyf.error(`전광판 설정 실패: ${e.message}`);
-  }
+  if (active()) flushMissedUpdate(record.recordId);
 }
 
 async function handleToggleVisibility() {
@@ -450,7 +358,9 @@ async function handleToggleEventMode(eventType) {
 }
 
 async function handleAddRecord() {
-  if (!selectedFile.value || !addEntry.value) return;
+  const target = capture();
+  const nameForApi = editableFileName(target.name);
+  if (!nameForApi || !addEntry.value) return;
 
   const entry = entryStore.getEntryByNum(addEntry.value);
   if (!entry) {
@@ -469,8 +379,6 @@ async function handleAddRecord() {
   }
 
   try {
-    // 서버가 "FSK {year} " 접두사를 자동으로 붙이므로 제거
-    const nameForApi = selectedFile.value.replace(/^FSK \d{4} /, "");
     await addRecord(nameForApi, {
       time: new Date().toISOString(),
       type: addType.value,
@@ -478,18 +386,22 @@ async function handleAddRecord() {
       result: resultValue,
       status: addStatus.value,
       detail: addDetail.value ? `${addDetail.value} (수동)` : "(수동)",
-    });
+    }, target.name);
+    if (!target.active()) return;
     notyf.success("기록이 추가되었습니다.");
-    // 폼 초기화
-    addType.value = EVENT_TYPES[0];
-    addEntry.value = null;
-    addResult.value = "";
-    addStatus.value = null;
-    addDetail.value = "";
-    showAddForm.value = false;
+    resetAddForm();
   } catch (e) {
     notyf.error(`기록 추가 실패: ${e.message}`);
   }
+}
+
+function resetAddForm() {
+  addType.value = EVENT_TYPES[0];
+  addEntry.value = null;
+  addResult.value = "";
+  addStatus.value = null;
+  addDetail.value = "";
+  showAddForm.value = false;
 }
 </script>
 
@@ -523,7 +435,7 @@ async function handleAddRecord() {
             <line x1="16" y1="13" x2="8" y2="13" />
             <line x1="16" y1="17" x2="8" y2="17" />
           </svg>
-          <select v-model="selectedFile" class="form-select" @change="loadRecords">
+          <select v-model="selectedFile" class="form-select">
             <option disabled :value="null">파일을 선택하세요</option>
             <option v-for="file in recordFiles" :key="file" :value="file">{{ file }}</option>
           </select>
@@ -549,7 +461,7 @@ async function handleAddRecord() {
             </svg>
             성적 반영
           </button>
-          <button class="btn btn-primary" @click="showAddForm = !showAddForm">
+          <button class="btn btn-primary" :disabled="!editable" @click="showAddForm = !showAddForm">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="btn-icon">
               <line x1="12" y1="5" x2="12" y2="19" />
               <line x1="5" y1="12" x2="19" y2="12" />
@@ -576,13 +488,13 @@ async function handleAddRecord() {
         <div v-if="records.length" class="type-filters">
           <label v-for="t in EVENT_TYPES" :key="t" class="filter-checkbox">
             <input type="checkbox" v-model="typeFilters[t]" />
-            <span class="filter-label" :class="typeMap[t]">{{ t }}</span>
+            <span class="filter-label" :class="getTypeClass(t)">{{ t }}</span>
           </label>
         </div>
       </div>
 
       <!-- 수동 기록 추가 폼 -->
-      <div v-if="showAddForm" class="add-form">
+      <div v-if="showAddForm && editable" class="add-form">
         <div class="add-form-fields">
           <div class="form-group">
             <label class="form-label">경기 유형</label>
@@ -670,7 +582,7 @@ async function handleAddRecord() {
           <tbody>
             <tr
               v-for="(record, index) in sortedRecords"
-              :key="record.rowid"
+              :key="record.recordId"
               :class="record.status ? `is-${record.status.toLowerCase()}` : ''"
             >
               <td class="time-cell">{{ formatTime(record.time) }}</td>
@@ -692,28 +604,28 @@ async function handleAddRecord() {
                   {{ formatResult(record.result) }}
                 </button>
               </td>
-              <td class="penalty-cell center col-shrink" @click="startConesEdit(record.rowid)">
+              <td class="penalty-cell center col-shrink" @click="editable && (editingConesId = record.recordId)">
                 <input
-                  v-if="editingConesId === record.rowid"
-                  :ref="conesInputRef"
+                  v-if="editable && editingConesId === record.recordId"
+                  :ref="focusPenalty"
                   class="penalty-input"
                   type="number"
                   min="0"
                   :value="record.cones || 0"
-                  @blur="handleConesChange(record, $event.target.value)"
+                  @blur="savePenalty(record, 'cones', $event.target.value)"
                   @keyup.enter="$event.target.blur()"
                 />
                 <span v-else class="penalty-text">{{ record.cones || 0 }}</span>
               </td>
-              <td class="penalty-cell center col-shrink" @click="startOcEdit(record.rowid)">
+              <td class="penalty-cell center col-shrink" @click="editable && (editingOcId = record.recordId)">
                 <input
-                  v-if="editingOcId === record.rowid"
-                  :ref="ocInputRef"
+                  v-if="editable && editingOcId === record.recordId"
+                  :ref="focusPenalty"
                   class="penalty-input"
                   type="number"
                   min="0"
                   :value="record.oc || 0"
-                  @blur="handleOcChange(record, $event.target.value)"
+                  @blur="savePenalty(record, 'oc', $event.target.value)"
                   @keyup.enter="$event.target.blur()"
                 />
                 <span v-else class="penalty-text">{{ record.oc || 0 }}</span>
@@ -724,7 +636,8 @@ async function handleAddRecord() {
                   :result="record.result"
                   compact
                   allow-cancel
-                  @select="handleStatus(record, $event)"
+                  :disabled="!editable"
+                  @select="saveField(record, 'status', $event, '판정 변경')"
                   @cancel="handleStatusCancel(record)"
                 />
               </td>
@@ -732,7 +645,8 @@ async function handleAddRecord() {
                 <button
                   class="btn-scoreboard"
                   :class="{ active: record.scoreboard }"
-                  @click="handleScoreboardToggle(record)"
+                  :disabled="!editable"
+                  @click="saveField(record, 'scoreboard', undefined, '전광판 설정')"
                   :title="record.scoreboard ? '전광판 숨김' : '전광판 표시'"
                 >
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -756,7 +670,8 @@ async function handleAddRecord() {
     <!-- 기록 상세 팝업 -->
     <RecordDetailPopup
       v-if="detailPopupRecord"
-      :key="`${detailPopup.name}:${detailPopup.rowid}`"
+      :key="detailPopup.recordId"
+      :readonly="!editable"
       :record="detailPopupRecord"
       :busy="detailSaving"
       @save="handleDetailSave"

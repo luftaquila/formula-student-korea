@@ -406,14 +406,16 @@ mutation endpoint. `answer_updated_by`, `answer_updated_at`, `memo_updated_by`, 
 | Method | Path | Role | Request | Response | Description |
 |--------|------|------|---------|----------|-------------|
 | GET | `/records` | `traffic.operate` | — | `["FSK 2025 가속 1차", ...]` | List all record table names |
-| GET | `/records/:name` | `traffic.operate` | — | `[{ rowid, time, num, univ, team, type, result, status, detail, cones, oc, scoreboard }]` | Get records. `status` is `null` (normal), `DNS`, `DNF`, or `DSQ`; a classified row may retain its positive raw `result` |
+| GET | `/records/:name` | `traffic.operate` | — | `[{ recordId, rowid, time, num, univ, team, type, result, status, detail, cones, oc, scoreboard }]` | Get records. `status` is `null` (normal), `DNS`, `DNF`, or `DSQ`; a classified row may retain its positive raw `result` |
 | GET | `/records/year/:year` | `traffic.operate` | — | `[{ name, records: [...] }]` | 연도별 기록 일괄 조회 (visibility 필터 적용, score 집계용) |
 | GET | `/records/visibility` | `traffic.operate` | — | `{ name: bool }` | 기록 파일별 성적 반영 여부 |
 | PUT | `/records/:name/visibility` | `traffic.manage` | — | `{ name, visible }` | 기록 파일 성적 반영 토글 |
-| POST | `/records` | `traffic.operate` | `{ name, data: { time, type, entry: { id, num, univ, team }, result?, status?, detail? } }` | `{ name, record }` (201) | Add record (auto-creates table with `FSK {year}` prefix). `status=null` requires a positive integer `result`; `DNS`/`DNF`/`DSQ` allow a null or positive raw result. The stable team `id` is re-resolved at save time |
-| PATCH | `/records/:name/:rowid` | `traffic.operate` | `{ field, value }` | `{ num, ... }` | Update `status`, `scoreboard`, `detail`, `cones`, `oc`, or `result`. `status` is explicit and scoreboard visibility is independent. An untimed status row cannot be restored to normal; cancel it with DELETE |
-| DELETE | `/records/:name/:rowid` | `traffic.operate` | — | `{ name, rowid, deleted }` | Cancel and delete an untimed (`result=null`) status row only. Timed rows must be retained and reclassified |
+| POST | `/records` | `traffic.operate` | `{ name, expectedName?, data: { time, type, entry: { id, num, univ, team }, result?, status?, detail? } }` | `{ name, record }` (201) | Add record (auto-creates table with `FSK {year}` prefix). `status=null` requires a positive integer `result`; `DNS`/`DNF`/`DSQ` allow a null or positive raw result. The stable team `id` is re-resolved at save time |
+| PATCH | `/records/:name/:rowid` | `traffic.operate` | `{ field, value, expectedRecordId? }` | `{ num, ... }` | Update `status`, `scoreboard`, `detail`, `cones`, `oc`, or `result`. `status` is explicit and scoreboard visibility is independent. An untimed status row cannot be restored to normal; cancel it with DELETE |
+| DELETE | `/records/:name/:rowid` | `traffic.operate` | `{ expectedRecordId? }` | `{ name, rowid, deleted }` | Cancel and delete an untimed (`result=null`) status row only. Timed rows must be retained and reclassified |
 | DELETE | `/records/:name` | `traffic.manage` | — | 200 | Drop record table |
+
+기존 파일에 수동으로 추가할 때 `expectedName`은 `FSK YYYY ` 접두사를 포함한 전체 이름이다. 현재 한국 시각 기준 연도와 파일 이름이 모두 일치하고 파일이 존재해야 한다. 파일 내 `rowid`는 재사용되므로 편집·취소 시 조회한 `recordId`를 `expectedRecordId`로 전송한다. 대상이 교체된 요청은 409다. 판정 행을 삭제하면 연결된 무선 시도만 해제하고 팀·이벤트 선택은 유지한다. 파일 전체를 삭제하면 선택도 해제한다. 기록 판정 변경으로 무선 시도가 종료되면 `wireless:session`을 발행한다. 자동 계측의 0ms는 실측값으로 취급한다.
 
 ### Event Modes
 
@@ -430,7 +432,7 @@ mutation endpoint. `answer_updated_by`, `answer_updated_at`, `memo_updated_by`, 
 
 종목별 시간 상·하한은 없다. 원시 tick 차이가 양수인지 확인하고 마지막에 한 번 ms로 반올림한다. 양수 구간이 0ms로 반올림되는 것도 자동 기록에서 허용한다. 수동 기록 입력은 양의 ms 정수다.
 
-세션 객체: `{ event_type, armed, start_tick, master_boot_id, run_id, armed_at, team, event_name, controller, lease_expires_at, updated_at, verification: pending|verified|invalid, result, lap_times, finished, saved_record_name, saved_record_rowid }`. 시작 전 `verification`은 null이며 `lap_times`는 ms 배열이다. `finished`는 추가 증거 검증까지 종료되었음을 뜻한다. 자동 오류 뒤에는 `armed: false`, `verification: invalid`, `finished: false`로 이전 증거를 기다릴 수 있으며 별도 대기 시간 제한은 없다.
+세션 객체: `{ event_type, armed, start_tick, master_boot_id, run_id, armed_at, team, event_name, controller, lease_expires_at, updated_at, verification: pending|verified|invalid, result, lap_times, finished, saved_record_name, saved_record_rowid, saved_record_id }`. 시작 전 `verification`은 null이며 `lap_times`는 ms 배열이다. `finished`는 추가 증거 검증까지 종료되었음을 뜻한다. 자동 오류 뒤에는 `armed: false`, `verification: invalid`, `finished: false`로 이전 증거를 기다릴 수 있으며 별도 대기 시간 제한은 없다.
 
 | Method | Path | Role | Request | Response | Description |
 |--------|------|------|---------|----------|-------------|
@@ -441,16 +443,16 @@ mutation endpoint. `answer_updated_by`, `answer_updated_at`, `memo_updated_by`, 
 | PUT | `/wireless/mapping/:node_id` | `traffic.manage` | `{ event_type, role(start\|finish\|lane1~lane9), label?, enabled? }` | `{ ...row }` | 매핑 upsert (`wireless:mapping` 브로드캐스트). 가속·오토크로스=start+finish, 스키드패드·내구=start(단일 센서 멀티랩). 기록 엔진은 finish만 센서2로 취급, 그 외(start·lane*)는 센서1 |
 | DELETE | `/wireless/mapping/:node_id` | `traffic.manage` | — | 200 | 매핑 삭제 |
 | GET | `/wireless/state` | `traffic.operate` | — | `{ light, mapping, telemetry, bridge, sessions, qualityFaults, lastEventId }` | 재연결용 스냅샷. `light`는 기존 이름의 브리지/디바운스 설정 객체이며 색·물리 제어 의미는 없다. `qualityFaults`는 다음 정상 START까지 유지되는 확정 오류다. |
-| GET | `/wireless/events` | `traffic.operate` | `?since=<id>&limit=<n≤1000>` | `[{ id, ...event, server_time }]` | 캡처·유실·checkpoint 원본 백필. 화면은 건강한 캡처만 통과 목록에 표시하고 공식 결과는 session에서 읽는다. |
+| GET | `/wireless/events` | `traffic.operate` | `?since=<id>&limit=<n≤1000>` | `[{ id, ...event, server_time }]` | 캡처·유실·checkpoint 원본 백필. `X-Wireless-Retention-Floor`는 보존이 보장되는 구간의 하한이다. 중복 수신으로 ID가 건너뛸 수 있으므로 조회 완료한 위치에서만 복구를 재개한다. 화면은 건강한 캡처만 통과 목록에 표시하고 공식 결과는 session에서 읽는다. |
 | POST | `/wireless/arm` | `traffic.operate` | `{ event_type, action: start\|stop\|reset, team?, event_name? }` | `{ ...session }` | START는 필수 매핑·최신 HFXO/동기/skew·건강한 checkpoint와 브리지·마스터 `T` 왕복 시각을 확인하고 팀/이벤트를 고정한다. 이미 armed이거나 준비되지 않으면 409. 클라이언트 tick은 시작 기준으로 신뢰하지 않는다. STOP은 현재 수집을 닫고 결과를 보존한다. RESET은 현재 런과 화면을 즉시 초기화하며 저장 기록은 보존한다. |
-| POST | `/wireless/select` | `traffic.operate` | `{ event_type, team?: { id, num, univ, team }\|null, event_name?: string\|null }` | `{ ...session }` | 경기 선택(팀·이벤트명) 공유 — 서버 기록 귀속. 안정적 팀 ID를 현재 활성 팀으로 재확인하며 오래되거나 유효하지 않으면 409, null=해제. lease 점유자만. `wireless:session` 브로드캐스트 |
-| POST | `/wireless/status` | `traffic.operate` | `{ event_type, status: DNS\|DNF\|DSQ }` | `{ name, record, session }` | 선택된 팀/이벤트의 현재 시도를 판정한다. arm 단계와 무관하게 가능하며, 부분·완료 기록이 있으면 raw result를 보존한 같은 행을 갱신하고 없으면 untimed status 행을 만든다. lease 점유자만 |
+| POST | `/wireless/select` | `traffic.operate` | `{ event_type, team?: { id, num, univ, team }\|null, event_name?: string\|null }` | `{ ...session }` | 제어권 점유자가 팀과 이벤트명을 공유하며 null로 해제한다. 팀 ID가 현재 활성 팀과 일치하지 않거나 계측 중 선택을 변경·해제하면 409를 반환한다. 성공 시 `wireless:session`을 발행한다. |
+| POST | `/wireless/status` | `traffic.operate` | `{ event_type, status: DNS\|DNF\|DSQ, expectedRunId: string\|null, expectedTeamId, expectedEventName }` | `{ name, record, session }` | 화면의 시도 ID(시작 전 null), 팀 ID, 정규화된 이벤트명이 서버 선택과 일치해야 한다. 누락·불일치 또는 저장 행과의 연결이 불명확하면 409다. arm 단계와 무관하게 가능하며, 부분·완료 기록이 있으면 raw result를 보존한 같은 행을 갱신하고 없으면 untimed status 행을 만든다. lease 점유자만 |
 | POST | `/wireless/lease/:event` | `traffic.operate` | — | `{ ...session }` | 경기 독점 제어 lease 획득/갱신(heartbeat). 타인 점유 시 409. 점유자 변경 시만 `wireless:session` 브로드캐스트(heartbeat는 조용히 만료 연장) |
 | DELETE | `/wireless/lease/:event` | `traffic.operate` | — | `{ ...session }` | lease 해제(보유자 또는 admin 강제 회수). `wireless:session` 브로드캐스트 |
 | GET | `/time` | public | — | `{ now }` | 서버 epoch ms — 클라가 라이브 클럭을 서버 기준으로 동기화(오프셋 추정). 인증 면제 |
 | POST | `/wireless/bridge/offline` | `traffic.operate` | — | `{ ...bridge }` | 브리지가 종료 직전 오프라인을 즉시 보고 (15초 무수신 감지 대기 없이) |
 
-무선 프로토콜은 v9다. 서버·웹 브리지·마스터·전 센서는 같은 버전을 사용한다. 업그레이드 시 캡처 검증 정보가 없는 진행 런은 중단하고 저장된 공식 기록은 보존한다.
+무선 프로토콜은 v9다. 서버·웹 브리지·마스터·전 센서는 같은 버전을 사용한다. 서버 시작 시 캡처 검증 정보가 없는 진행 런이나 저장 행의 `recordId`가 없는 미완료 내구 런은 중단하고, 이미 저장된 공식 기록은 보존한다.
 
 시작 시각 확인 중 성공한 정지·초기화나 다른 경기 제어 요청으로 상태가 바뀌면 해당 START는 `409`로 거부된다. 서버는 시각 확인 전후에 계측 준비 상태를 검사하고, 확인 중 저장된 캡처도 새 런에서 한 번만 처리한다.
 

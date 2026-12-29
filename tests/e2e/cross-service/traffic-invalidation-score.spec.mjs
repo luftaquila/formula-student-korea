@@ -1,7 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
 import { storageStatePath, waitForPageReady, scoreTable } from "../helpers/utils.mjs";
-import { getAuthCookie, BASE_URL } from "../helpers/auth.mjs";
 import { trafficEntry } from "../helpers/traffic.mjs";
 
 const YEAR = currentCompetitionYear();
@@ -11,7 +10,6 @@ test.describe("Traffic record status -> Score recalculation", () => {
   test.use({ storageState: storageStatePath("admin") });
 
   let fastRowid;
-  let slowRowid;
 
   test.beforeAll(async ({ browser }) => {
     const context = await browser.newContext({ storageState: storageStatePath("admin") });
@@ -51,7 +49,7 @@ test.describe("Traffic record status -> Score recalculation", () => {
     const fastRecord = records.find((r) => r.result === 4000);
     const slowRecord = records.find((r) => r.result === 7000);
     fastRowid = fastRecord.rowid;
-    slowRowid = slowRecord.rowid;
+    expect(slowRecord).toBeDefined();
 
     await context.close();
   });
