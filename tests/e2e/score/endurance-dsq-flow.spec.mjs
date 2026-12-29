@@ -70,7 +70,7 @@ test.describe("Endurance DSQ -> Score dashboard exclusion", () => {
 
     // Expand detail to check endurance — the explicit status is preserved.
     await teamRow.click();
-    const detailRow = teamRow.locator("+ tr.detail-row");
+    await expect(table.locator("tr.detail-row")).toBeVisible();
 
     // The endurance column in the team row should show "DSQ".
     await expect(async () => {

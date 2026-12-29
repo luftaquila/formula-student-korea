@@ -15,7 +15,10 @@ export function calculateAdjustedResult(eventType, record, penalty = {}) {
     ? measuredResult / 2
     : measuredResult;
 
-  return scoringResult
-    + (Number(record.cones) || 0) * (Number(penalty.cone_penalty) || 0) * 1000
+  return scoringResult + coursePenaltyMs(record, penalty);
+}
+
+export function coursePenaltyMs(record, penalty = {}) {
+  return (Number(record.cones) || 0) * (Number(penalty.cone_penalty) || 0) * 1000
     + (Number(record.oc) || 0) * (Number(penalty.oc_penalty) || 0) * 1000;
 }

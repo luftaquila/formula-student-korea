@@ -1,4 +1,8 @@
+import { categoryAppliesTo } from "../../../../../../shared/common/inspection-category.js";
 import { calculateAdjustedResult } from "../../../lib/adjusted-result.mjs";
+
+import { calculateEnduranceTimes } from "../../../lib/endurance-time.mjs";
+import { finishedRun } from "../../../lib/event-results.mjs";
 
 export const OFFICIAL_EVENT_TYPES = Object.freeze(["가속", "스키드패드", "오토크로스"]);
 export const STARTING_ORDER_FIRST_GROUP_SIZE = 7;
@@ -146,28 +150,6 @@ function buildEventSheet(entries, events, penalties, eventType) {
   };
 }
 
-export function calculateEnduranceTimes(row, penalty = {}) {
-  if (row?.driver1_time == null || row?.driver2_time == null) {
-    return { driving: null, penaltyTime: null, final: null };
-  }
-
-  const driving = Number(row.driver1_time)
-    + Number(row.driver2_time)
-    + Number(row.driver_change_time || 0);
-  const penaltyTime = (
-    (Number(row.driver1_start_delay || 0) + Number(row.driver2_start_delay || 0))
-      * Number(penalty.start_delay || 0)
-    + Number(row.driver1_penalty || 0)
-    + Number(row.driver2_penalty || 0)
-    + (Number(row.driver1_cones || 0) + Number(row.driver2_cones || 0))
-      * Number(penalty.cone_penalty || 0)
-    + (Number(row.driver1_oc || 0) + Number(row.driver2_oc || 0))
-      * Number(penalty.oc_penalty || 0)
-  ) * 1000;
-
-  return { driving, penaltyTime, final: driving + penaltyTime };
-}
-
 function buildEnduranceSheet(entries, endurance, penalties) {
   const penalty = penalties?.["내구"] || {};
   const qualified = Object.entries(endurance || {})
@@ -175,7 +157,10 @@ function buildEnduranceSheet(entries, endurance, penalties) {
     .sort(([left], [right]) => Number(left) - Number(right));
   const ranks = competitionRanks(
     qualified,
-    ([, row]) => row.status ? null : calculateEnduranceTimes(row, penalty).final,
+    ([, row]) => {
+      const { final } = calculateEnduranceTimes(row, penalty);
+      return final > 0 ? final : null;
+    },
     ([num]) => Number(num),
   );
 
@@ -192,7 +177,7 @@ function buildEnduranceSheet(entries, endurance, penalties) {
         ranks.get(Number(num)) || "",
         row.status || formatOfficialResult(times.final),
         classified ? "" : formatOfficialResult(times.driving),
-        classified ? "" : formatOfficialResult(times.penaltyTime),
+        classified || times.driving == null ? "" : formatOfficialResult(times.penaltyTime),
         formatOfficialResult(row.driver1_time),
         row.driver1_start_delay ?? "",
         row.driver1_cones ?? "",
@@ -223,12 +208,6 @@ function buildEnduranceSheet(entries, endurance, penalties) {
   };
 }
 
-function validRuns(record) {
-  return (record?.allRuns || []).filter((run) => (
-    !run.status && Number.isInteger(run.result) && run.result > 0
-  ));
-}
-
 function buildStartingOrderSheet(entries, events, endurance) {
   const eventType = "오토크로스";
   const event = eventByType(events, eventType);
@@ -238,7 +217,7 @@ function buildStartingOrderSheet(entries, events, endurance) {
       const teamNum = Number(num);
       const entry = entries[num];
       const record = event.records?.[teamNum] || null;
-      const finished = validRuns(record);
+      const finished = (record?.allRuns || []).filter(finishedRun);
       const bestRaw = finished.reduce((best, run) => (
         !best || run.result < best.result ? run : best
       ), null);
@@ -358,7 +337,7 @@ function buildOverallSheet(score, scoreCache) {
     const inspectionResults = inspectionTeams[num]?.results || {};
 
     for (const category of categories) {
-      if ((category.excluded_types || []).includes(entry.type)) values.push("");
+      if (!categoryAppliesTo(category, entry.type)) values.push("");
       else values.push(inspectionResults[category.id] === "FAIL" ? "O" : "");
     }
 

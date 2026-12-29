@@ -162,6 +162,48 @@ describe("Competition modular monolith", () => {
     assert.equal(audit.current.canonical_team.team_num, 72);
   });
 
+  it("rejects stale inspection and score edits when another team has taken the number", async (t) => {
+    const fixture = fixtureRoot();
+    fixtures.push(fixture);
+    const created = createCompetitionApp({
+      dbPath: fixture.dbPath, staticRoots: fixture.staticRoots, uploadRoot: fixture.uploadRoot,
+      validateUser: TRUST_JWT, enableNotificationScheduler: false,
+    });
+    const { server, baseUrl } = await startServer(created.app);
+    t.after(async () => { await stopServer(server); await created.close(); });
+    const client = createClient(baseUrl);
+    const cookie = makeAuthCookie({ email: "admin@test.invalid", name: "Admin", role: "admin" });
+    const original = created.teams.createTeam(YEAR, { number: 71, university: "A", name: "Original" });
+    created.teams.updateTeam(original.id, { number: 72 });
+    const replacement = created.teams.createTeam(YEAR, { number: 71, university: "B", name: "Replacement" });
+    const insert = created.db.prepare(`
+      INSERT INTO sheet_template (year, level, parent_id, name, sort_order, answer_type)
+      VALUES (?, ?, ?, 'test', 0, ?)
+    `);
+    const category_id = insert.run(YEAR, "category", null, null).lastInsertRowid;
+    const sub = insert.run(YEAR, "subcategory", category_id, null).lastInsertRowid;
+    const group = insert.run(YEAR, "group", sub, null).lastInsertRowid;
+    const item_id = insert.run(YEAR, "item", group, "passfail").lastInsertRowid;
+
+    const writes = [
+      ["inspection/sheet/answer", { item_id, value: "PASS", expectedValue: "" }],
+      ["inspection/sheet/memo", { item_id, memo: "check", expectedMemo: "" }],
+      ["inspection/sheet/category-result", { category_id, result: "FAIL" }],
+      ["score/score/manual", { score_type: "report", value: 5 }],
+      ["score/score/endurance", { field: "driver1_name", value: "Lee" }],
+    ];
+    for (const [team_id, status] of [[original.id, 409], [null, 409], [replacement.id, 200]]) {
+      const results = {};
+      for (const [route, edit] of writes) {
+        const response = await client.put(`/competition/api/v1/${route}`, {
+          cookie, body: { year: YEAR, team_num: 71, team_id, ...edit },
+        });
+        results[route] = response.status;
+      }
+      assert.deepEqual(results, Object.fromEntries(writes.map(([route]) => [route, status])));
+    }
+  });
+
   it("exposes one flat API with stable team IDs and no finalize or legacy Entry routes", async () => {
     const fixture = fixtureRoot();
     fixtures.push(fixture);

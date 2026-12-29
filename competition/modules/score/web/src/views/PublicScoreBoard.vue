@@ -1,22 +1,25 @@
 <script setup>
+import { teamRows, teamLabel, compareTeamRows } from "@shared/browser/team-table.js";
+import TeamSummary from "@shared/browser/TeamSummary.vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
+import { createScoreRefresh, useTypeColors } from "../composables/useScoreSnapshot.js";
+import { formatScoreResult as formatResult } from "../lib/scoreExport.js";
 import { useRoute } from "vue-router";
-import { fetchPublicScore, fetchVehicleTypes } from "../api";
+import { fetchPublicScore, fetchVehicleTypes, publicScoreUrl } from "../api";
 import { createSSEConnection, parseSSEData } from "@shared/browser/useSSE.js";
 import { useTableHeadBand } from "@shared/browser/useTableHeadBand.js";
 import { usePersistentTypeFilters } from "@shared/browser/usePersistentTypeFilters.js";
 
 const route = useRoute();
 const year = Number(route.params.year);
-const base = "/competition/api/v1/score";
 
 const loading = ref(true);
 const unavailable = ref(false);
 const loadFailed = ref(false);
 const entries = ref({});
 const events = ref([]);
-const typeColorMap = ref({});
-const configuredVehicleTypes = ref([]);
+const palette = useTypeColors(ref(year), fetchVehicleTypes);
+const { colors: typeColorMap, types: configuredVehicleTypes } = palette;
 const sortKey = ref(null);
 const sortOrder = ref("asc");
 
@@ -25,39 +28,33 @@ const headScrollerRef = ref(null);
 const headBandRef = ref(null);
 useTableHeadBand({ tableRef, scrollerRef: headScrollerRef, bandRef: headBandRef });
 
-const { on, useSSE, reconnect } = createSSEConnection(`${base}/score/public/${year}/events`);
+const { on, useSSE, reconnect } = createSSEConnection(`${publicScoreUrl(year)}/events`);
 
-let requestSeq = 0;
-let refreshTimer = null;
-const vehicleTypesRequest = fetchVehicleTypes(year).catch(() => []);
-
-async function loadData() {
-  const seq = ++requestSeq;
+const { load: loadData, refresh: scheduleRefresh, reset: cancelReads } = createScoreRefresh(async current => {
   try {
-    const [data, vehicleTypes] = await Promise.all([fetchPublicScore(year), vehicleTypesRequest]);
-    if (seq !== requestSeq) return;
+    palette.load();
+    const data = await fetchPublicScore(year);
+    if (!current()) return;
     entries.value = data.entries || {};
     events.value = (data.events || []).filter((event) => event.type !== "내구");
-    configuredVehicleTypes.value = vehicleTypes;
-    typeColorMap.value = Object.fromEntries(vehicleTypes.map((type) => [type.name, type.color]));
     unavailable.value = false;
     loadFailed.value = false;
   } catch (error) {
-    if (seq !== requestSeq) return;
-    if (error.status === 404) unavailable.value = true;
-    else loadFailed.value = true;
+    if (!current()) return;
+    unavailable.value = error.status === 404;
+    loadFailed.value = !unavailable.value;
+    entries.value = {};
+    events.value = [];
   } finally {
-    if (seq === requestSeq) loading.value = false;
+    if (current()) loading.value = false;
   }
-}
-
-function scheduleRefresh() {
-  clearTimeout(refreshTimer);
-  refreshTimer = setTimeout(loadData, 250);
-}
+});
 
 // 최초 연결이 지연되거나 재연결된 동안 놓친 변경까지 최신 스냅샷으로 동기화한다.
-on("init", scheduleRefresh);
+on("init", () => {
+  palette.load({ force: true });
+  loadData();
+});
 on("refresh", scheduleRefresh);
 on("publication", (event) => {
   const data = parseSSEData(event);
@@ -65,9 +62,9 @@ on("publication", (event) => {
   if (data.enabled) scheduleRefresh();
   else {
     // 이미 진행 중인 HTTP 응답이 비공개 전환 후 테이블을 되살리지 못하게 무효화한다.
-    requestSeq++;
-    clearTimeout(refreshTimer);
+    cancelReads();
     // 현재 슬롯은 즉시 반납하되 비공개 상태에서도 재시도하여 재공개를 자동 감지한다.
+    palette.reset();
     reconnect();
     unavailable.value = true;
     loadFailed.value = false;
@@ -79,7 +76,10 @@ on("publication", (event) => {
 useSSE();
 
 onMounted(loadData);
-onUnmounted(() => clearTimeout(refreshTimer));
+onUnmounted(() => {
+  cancelReads();
+  palette.reset();
+});
 
 function recordFor(event, teamNum) {
   return event?.records?.[teamNum] || null;
@@ -89,18 +89,6 @@ function getTypeColor(type) {
   return typeColorMap.value[type] || "blue";
 }
 
-function formatResult(result, status = null) {
-  if (status) return status;
-  if (result == null) return "-";
-  const milliseconds = Number(result);
-  if (!Number.isFinite(milliseconds)) return String(result);
-  const rounded = Math.round(Math.abs(milliseconds));
-  const millis = String(rounded % 1000).padStart(3, "0");
-  const seconds = String(Math.floor(rounded / 1000) % 60).padStart(2, "0");
-  const minutes = String(Math.floor(rounded / 60000)).padStart(2, "0");
-  return `${minutes}:${seconds}.${millis}`;
-}
-
 const availableTypes = computed(() => [...new Set([
   ...configuredVehicleTypes.value.map((type) => type.name),
   ...Object.values(entries.value).map((entry) => entry.type),
@@ -108,34 +96,23 @@ const availableTypes = computed(() => [...new Set([
 const typeFilters = usePersistentTypeFilters("score-public-type-filter", availableTypes);
 
 const entryList = computed(() => {
-  const list = Object.entries(entries.value)
-    .map(([num, entry]) => ({ num: Number(num), ...entry }))
+  const list = teamRows(entries.value)
     .filter((entry) => !entry.type || typeFilters.value[entry.type] !== false);
   if (!sortKey.value) return list.sort((a, b) => a.num - b.num);
 
   return list.sort((a, b) => {
-    let left;
-    let right;
-    if (sortKey.value === "num") {
-      left = a.num;
-      right = b.num;
-    } else if (sortKey.value === "team") {
-      left = `${a.univ || ""} ${a.team || ""}`.toLowerCase();
-      right = `${b.univ || ""} ${b.team || ""}`.toLowerCase();
-    } else if (sortKey.value === "type") {
-      left = (a.type || "").toLowerCase();
-      right = (b.type || "").toLowerCase();
-    } else {
-      const eventType = sortKey.value.slice(6);
-      const event = events.value.find((item) => item.type === eventType);
-      const normalize = (record) => {
-        if (record?.status === "DNF" || record?.status === "DSQ") return Number.MAX_SAFE_INTEGER;
-        if (record?.status === "DNS" || record?.result == null) return Number.MAX_VALUE;
-        return Number(record.result);
-      };
-      left = normalize(recordFor(event, a.num));
-      right = normalize(recordFor(event, b.num));
+    if (["num", "team", "type"].includes(sortKey.value)) {
+      return compareTeamRows(a, b, sortKey.value, sortOrder.value) || a.num - b.num;
     }
+    const eventType = sortKey.value.slice(6);
+    const event = events.value.find((item) => item.type === eventType);
+    const normalize = (record) => {
+      if (record?.status === "DNF" || record?.status === "DSQ") return Number.MAX_SAFE_INTEGER;
+      if (record?.status === "DNS" || record?.result == null) return Number.MAX_VALUE;
+      return Number(record.result);
+    };
+    const left = normalize(recordFor(event, a.num));
+    const right = normalize(recordFor(event, b.num));
     if (left < right) return sortOrder.value === "asc" ? -1 : 1;
     if (left > right) return sortOrder.value === "asc" ? 1 : -1;
     return a.num - b.num;
@@ -207,16 +184,9 @@ function sortIcon(key) {
               <tbody>
                 <tr v-for="entry in entryList" :key="entry.num">
                   <td class="col-num">
-                    <div class="team-entry-summary">
-                      <div class="team-entry-summary-top">
-                        <span class="entry-num">{{ entry.num }}</span>
-                        <span v-if="entry.type" class="badge team-mobile-entry-type" :class="'badge-type-' + getTypeColor(entry.type)">{{ entry.type }}</span>
-                      </div>
-                      <span class="team-mobile-entry-univ">{{ entry.univ }}</span>
-                      <span class="team-mobile-entry-name">{{ entry.team }}</span>
-                    </div>
+                    <TeamSummary :number="entry.num" :entry="entry" :color="getTypeColor(entry?.type)" />
                   </td>
-                  <td class="col-team"><span class="entry-name">{{ entry.univ }} {{ entry.team }}</span></td>
+                  <td class="col-team"><span class="entry-name">{{ teamLabel(entry) }}</span></td>
                   <td class="col-type"><span v-if="entry.type" class="badge" :class="'badge-type-' + getTypeColor(entry.type)">{{ entry.type }}</span></td>
                   <td v-for="event in events" :key="event.type" class="col-event">
                     <span

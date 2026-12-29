@@ -1,14 +1,17 @@
 import { createApiClient } from "@shared/browser/api-base.js";
 
-const { request, fetchEntryYears, fetchEntries, fetchVehicleTypes } = createApiClient("/competition/api/v1/score");
+const { request, url, fetchEntryYears, fetchVehicleTypes } = createApiClient("/competition/api/v1/score");
 
-export { fetchEntryYears, fetchEntries, fetchVehicleTypes };
+export { fetchEntryYears, fetchVehicleTypes };
 
 /* ============================================
    Score API
    ============================================ */
+// A queued refresh waits for the current snapshot, even while SSE is healthy.
+const SCORE_TIMEOUT_MS = 15_000;
+
 export async function fetchScore(year) {
-  const res = await request(`/api/score?year=${year}`);
+  const res = await request(`/api/score?year=${year}`, { signal: AbortSignal.timeout(SCORE_TIMEOUT_MS) });
   return res.json();
 }
 
@@ -25,8 +28,12 @@ export async function updateScorePublication(year, enabled) {
   return res.json();
 }
 
+export function publicScoreUrl(year) {
+  return url(`/api/score/public/${year}`);
+}
+
 export async function fetchPublicScore(year) {
-  const res = await fetch(`/competition/api/v1/score/score/public/${year}`);
+  const res = await fetch(publicScoreUrl(year), { signal: AbortSignal.timeout(SCORE_TIMEOUT_MS) });
   if (!res.ok) {
     const requestError = new Error(await res.text() || `요청 실패 (${res.status})`);
     requestError.status = res.status;
@@ -35,10 +42,10 @@ export async function fetchPublicScore(year) {
   return res.json();
 }
 
-export async function updateManualScore(year, team_num, score_type, value) {
+export async function updateManualScore(year, team_num, score_type, value, team_id) {
   await request("/api/score/manual", {
     method: "PUT",
-    body: JSON.stringify({ year, team_num, score_type, value }),
+    body: JSON.stringify({ year, team_num, score_type, value, team_id }),
   });
 }
 
@@ -61,9 +68,9 @@ export async function fetchEndurance(year) {
   return res.json();
 }
 
-export async function updateEndurance(year, team_num, field, value) {
+export async function updateEndurance(year, team_num, field, value, team_id) {
   await request("/api/score/endurance", {
     method: "PUT",
-    body: JSON.stringify({ year, team_num, field, value }),
+    body: JSON.stringify({ year, team_num, field, value, team_id }),
   });
 }

@@ -1,5 +1,7 @@
+import { competitionYearOrNull } from "../../../../../shared/common/competition-year.mjs";
 export function registerSettingsRoutes({
   app,
+  write,
   validateKey,
   scoreTeamPreflight,
   dbRun,
@@ -8,14 +10,14 @@ export function registerSettingsRoutes({
   broadcastEvent,
 }) {
   // PUT /api/score/manual — 수동 입력 점수 저장 (보고서, 가점, 감점)
-  app.put("/api/score/manual", (req, res) => {
+  app.put("/api/score/manual", write.body, (req, res) => {
     const { year, team_num, score_type, value } = req.body;
     if (!year || team_num == null || !score_type) {
       return res.status(400).send("필수 필드가 누락되었습니다.");
     }
-    const numYear = Number(year);
+    const numYear = competitionYearOrNull(year);
     const numTeamNum = Number(team_num);
-    if (!Number.isInteger(numYear) || numYear < 2000 || numYear > 2099)
+    if (numYear == null)
       return res.status(400).send("올바르지 않은 연도입니다.");
     if (!Number.isInteger(numTeamNum) || numTeamNum < 1)
       return res.status(400).send("올바르지 않은 팀 번호입니다.");
@@ -121,13 +123,13 @@ export function registerSettingsRoutes({
   });
 
   // PUT /api/score/penalty — 경기 종목별 페널티 설정 저장
-  app.put("/api/score/penalty", (req, res) => {
+  app.put("/api/score/penalty", write.body, (req, res) => {
     const { year, event_type, cone_penalty, oc_penalty, start_delay } = req.body;
     if (!year || !event_type) {
       return res.status(400).send("필수 필드가 누락되었습니다.");
     }
-    const numYear = Number(year);
-    if (!Number.isInteger(numYear) || numYear < 2000 || numYear > 2099)
+    const numYear = competitionYearOrNull(year);
+    if (numYear == null)
       return res.status(400).send("올바르지 않은 연도입니다.");
     const keyErr = validateKey(event_type, "event_type");
     if (keyErr) return res.status(400).send(keyErr);
@@ -175,13 +177,13 @@ export function registerSettingsRoutes({
   });
 
   // PUT /api/score/setting — 경기 종목별 점수 설정 저장
-  app.put("/api/score/setting", (req, res) => {
+  app.put("/api/score/setting", write.body, (req, res) => {
     const { year, event_type, setting_key, value } = req.body;
     if (!year || !event_type || !setting_key) {
       return res.status(400).send("필수 필드가 누락되었습니다.");
     }
-    const numYear = Number(year);
-    if (!Number.isInteger(numYear) || numYear < 2000 || numYear > 2099)
+    const numYear = competitionYearOrNull(year);
+    if (numYear == null)
       return res.status(400).send("올바르지 않은 연도입니다.");
     const etErr = validateKey(event_type, "event_type");
     if (etErr) return res.status(400).send(etErr);

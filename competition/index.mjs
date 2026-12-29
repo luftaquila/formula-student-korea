@@ -156,8 +156,7 @@ export function createCompetitionApp(options = {}) {
     ...common,
     staticRoot: staticRoots.score,
     teamStore: teams.store,
-    mutationGuard: guarded("score"),
-    skipSSESubscriptions: true,
+    assertWriteYear: assertCurrentCompetitionYear,
     competitionQueries: {
       teams: teams.store,
       inspection: inspection.queries,

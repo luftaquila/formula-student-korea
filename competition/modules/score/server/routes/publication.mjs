@@ -1,6 +1,7 @@
+import { competitionYearOrNull } from "../../../../../shared/common/competition-year.mjs";
 export function registerPublicationRoutes({
   app,
-  parseScoreYear,
+  write,
   isScorePublished,
   dbRun,
   db,
@@ -15,14 +16,14 @@ export function registerPublicationRoutes({
 }) {
   // GET /api/score/publication?year=YYYY — 관리자용 공개 상태 조회
   app.get("/api/score/publication", (req, res) => {
-    const year = parseScoreYear(req.query.year);
+    const year = competitionYearOrNull(req.query.year);
     if (year == null) return res.status(400).send("올바르지 않은 연도입니다.");
     res.json({ year, enabled: isScorePublished(year) });
   });
 
   // PUT /api/score/publication — 관리자용 연도별 공개 상태 변경
-  app.put("/api/score/publication", (req, res) => {
-    const year = parseScoreYear(req.body.year);
+  app.put("/api/score/publication", write.body, (req, res) => {
+    const year = competitionYearOrNull(req.body.year);
     const { enabled } = req.body;
     if (year == null) return res.status(400).send("올바르지 않은 연도입니다.");
     if (typeof enabled !== "boolean")
@@ -63,7 +64,7 @@ export function registerPublicationRoutes({
 
   // GET /api/score/public/:year — 공개용 최소 데이터. 공개 중인 연도만 인증 없이 조회 가능하다.
   app.get("/api/score/public/:year", async (req, res) => {
-    const year = parseScoreYear(req.params.year);
+    const year = competitionYearOrNull(req.params.year);
     if (year == null) return res.status(400).send("올바르지 않은 연도입니다.");
     if (!isScorePublished(year)) return res.status(404).send("공개 중인 성적표가 아닙니다.");
     try {
@@ -79,7 +80,7 @@ export function registerPublicationRoutes({
   });
 
   app.get("/public/:year", (req, res, next) => {
-    const year = parseScoreYear(req.params.year);
+    const year = competitionYearOrNull(req.params.year);
     if (year == null || !isScorePublished(year)) {
       return res.status(404).send("공개 중인 성적표가 아닙니다.");
     }

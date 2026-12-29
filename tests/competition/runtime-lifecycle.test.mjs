@@ -180,3 +180,23 @@ test("public read failures are audited once per operation without SQL in respons
     await stopServer(server);
   }
 });
+
+test("Score uses one year-specific active roster, even with a matching number in another year", async t => {
+  const { app, teams } = runtime(t);
+  const started = await startServer(app);
+  t.after(() => stopServer(started.server));
+  const client = createClient(started.baseUrl);
+  const read = async target => {
+    const res = await client.get("/competition/api/v1/score/score?year=" + target, { cookie });
+    assert.equal(res.status, 200);
+    return (await res.json()).entries;
+  };
+  assert.deepEqual(await read(year), {});
+  for (const target of [year, year + 1]) {
+    const type = teams.createVehicleType(target, { name: "EV", color: "red" });
+    const team = teams.createTeam(target, { number: 1, name: "Team " + target, university: "U", vehicleTypeId: type.id });
+    if (target === year) teams.updateTeam(team.id, { active: false });
+  }
+  assert.deepEqual(await read(year), {});
+  assert.equal((await read(year + 1))[1].team, "Team " + (year + 1));
+});

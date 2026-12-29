@@ -1,8 +1,5 @@
-import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
 import { storageStatePath, waitForPageReady, scoreTable } from "../helpers/utils.mjs";
-
-const YEAR = currentCompetitionYear();
 
 async function fillAndSave(page, input, value) {
   const savePromise = page.waitForResponse((res) => res.url().includes("/competition/api/v1/score/score/manual") && res.status() === 200);

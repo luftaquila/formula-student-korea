@@ -171,6 +171,10 @@ stream uses only its own visibility rules. Inspection, Score, Traffic and Course
 operator streams recheck their operate grant every 30 seconds and close if
 access is lost or Auth cannot confirm it. Reconnect through the HTTP guard.
 
+Inspection and Score pin the stable team ID on browser edits. A number reused
+by a different team invalidates drafts and stale writes return 409. Inspection
+reconnects use the ID returned with the sheet data.
+
 ## Inspection concurrent edits
 
 Inspection saves compare last-read values (`expectedValue` / `expectedMemo`) with

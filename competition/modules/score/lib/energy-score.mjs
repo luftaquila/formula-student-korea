@@ -1,3 +1,5 @@
+import { calculateAdjustedResult } from "./adjusted-result.mjs";
+
 const ELECTRIC_CO2_FACTOR = 1.3;
 const MAX_CO2_PER_100KM = 60.06;
 const MAX_LAP_TIME_RATIO = 1.45;
@@ -32,9 +34,7 @@ export function calculateEnergyScores({ rows, entries, enduranceRecords, enduran
   // 페널티 반영 최종 기록의 비율과 같다: (Tmin / N) / (Tyours / N).
   for (const [num, record] of Object.entries(enduranceRecords || {})) {
     if (record?.status || !Number.isFinite(record?.result) || record.result <= 0) continue;
-    adjustedTimes[num] = record.result
-      + (record.cones || 0) * (endurancePenalty?.cone_penalty || 0) * 1000
-      + (record.oc || 0) * (endurancePenalty?.oc_penalty || 0) * 1000;
+    adjustedTimes[num] = calculateAdjustedResult("내구", record, endurancePenalty);
   }
   const finishedTimes = Object.values(adjustedTimes).filter((value) => Number.isFinite(value) && value > 0);
   const fastestFinishedTime = finishedTimes.length ? Math.min(...finishedTimes) : null;

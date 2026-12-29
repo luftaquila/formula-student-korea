@@ -1,7 +1,8 @@
+import { competitionYearOrNull } from "../../../../../shared/common/competition-year.mjs";
 export function registerScoresRoutes({ app, getComputedScore, logger }) {
   // GET /api/score?year=YYYY — 메인 집계 엔드포인트
   app.get("/api/score", async (req, res) => {
-    const year = Number(req.query.year);
+    const year = competitionYearOrNull(req.query.year);
     if (!year) return res.status(400).send("연도를 지정해야 합니다.");
     try {
       res.json(await getComputedScore(year));

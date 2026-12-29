@@ -1,6 +1,14 @@
 <script setup>
+import { teamRows, teamLabel, teamMatches } from "@shared/browser/team-table.js";
+import TeamSummary from "@shared/browser/TeamSummary.vue";
+import { isGridArrow, focusAdjacentInput } from "@shared/browser/input-grid.js";
 import { ref, onMounted, onUnmounted, computed, watch } from "vue";
-import { fetchEntryYears, fetchEntries, fetchEndurance, fetchScore, fetchVehicleTypes, updateEndurance, updateSetting } from "../api";
+import { fetchEntryYears, fetchEndurance, fetchScore, fetchVehicleTypes, updateEndurance, updateSetting } from "../api";
+import { calculateEnduranceTimes } from "../../../lib/endurance-time.mjs";
+import { useScoreYear } from "../composables/useScoreYear.js";
+import { useScoreDraft } from "../composables/useScoreDraft.js";
+import { useScoreSnapshot, useTypeColors } from "../composables/useScoreSnapshot.js";
+import { useEnduranceCells } from "../composables/useEnduranceCells.js";
 import { exportTable } from "../composables/exportTable";
 import { useNotification } from "@shared/browser/useNotification.js";
 import { usePersistentTypeFilters } from "@shared/browser/usePersistentTypeFilters.js";
@@ -12,7 +20,7 @@ import { permissionComputed } from "@shared/browser/officialsStore.js";
 
 const { error } = useNotification();
 const canManage = permissionComputed("score.manage");
-const { lastEnduranceUpdate, lastPenaltyUpdate, lastSettingUpdate, reconnected } = useSSE();
+const { lastEntryUpdate, lastEnduranceUpdate, lastPenaltyUpdate, lastSettingUpdate, reconnected } = useSSE();
 
 const tableRef = ref(null);
 const headScrollerRef = ref(null);
@@ -20,29 +28,22 @@ const headBandRef = ref(null);
 useTableHeadBand({ tableRef, scrollerRef: headScrollerRef, bandRef: headBandRef });
 
 const selectedYear = ref(currentCompetitionYear());
-const availableYears = ref([]);
-const loading = ref(true);
 const searchQuery = ref("");
-const typeColorMap = ref({});
+const palette = useTypeColors(selectedYear, fetchVehicleTypes);
+const typeColorMap = palette.colors;
 const showQualifiedOnly = ref(false);
 
-const entries = ref({});
-const endurance = ref({});
-const penalties = ref({});
-const settings = ref({});
-const energy = ref({ teams: {}, config: {}, references: {} });
-const focusedCell = ref(null); // { num, field }
+const snapshot = useScoreSnapshot(selectedYear, fetchScore, error);
+const { entries, penalties, settings, energy } = snapshot;
+const cells = useEnduranceCells(selectedYear, {
+  entries, read: fetchEndurance, write: updateEndurance, refresh: snapshot.refresh, error,
+});
+const endurance = cells.rows;
 const confirmedCell = ref(null); // Enter 저장을 끝낸 뒤 화살표 이동의 기준이 되는 셀
 let confirmedInput = null;
 let confirmedNavigationAnchor = null;
-const deferredEnduranceUpdate = ref(null);
 const configEditing = ref(false);
 const configEditingValue = ref(null);
-let cellEdited = false;
-// score 스냅샷과 내구 입력 조회는 적용 세대를 따로 관리한다.
-// 부분 score 재조회가 더 최신이어도 진행 중이던 전체 조회의 내구 입력은 안전하게 적용한다.
-let scoreSnapshotSeq = 0;
-let enduranceFetchSeq = 0;
 
 const isReadOnly = computed(() => selectedYear.value !== currentCompetitionYear());
 
@@ -56,7 +57,7 @@ const vehicleTypes = computed(() => {
 const typeFilters = usePersistentTypeFilters("score-endurance-type-filter", vehicleTypes);
 
 const entryList = computed(() => {
-  let list = Object.entries(entries.value).map(([num, e]) => ({ num: Number(num), ...e }));
+  let list = teamRows(entries.value);
   if (vehicleTypes.value.length > 0) {
     list = list.filter((entry) => !entry.type || typeFilters.value[entry.type] !== false);
   }
@@ -64,200 +65,51 @@ const entryList = computed(() => {
     list = list.filter((entry) => !!getField(entry.num, "qualified"));
   }
   if (searchQuery.value) {
-    const q = searchQuery.value.toLowerCase();
-    list = list.filter(e => String(e.num).includes(q) || (e.univ || "").toLowerCase().includes(q) || (e.team || "").toLowerCase().includes(q));
+    list = list.filter(teamMatches(searchQuery.value));
   }
   return list.sort((a, b) => a.num - b.num);
 });
 
-watch(entryList, (list) => {
-  const editingNum = focusedCell.value?.num;
-  if (editingNum != null && !list.some(({ num }) => num === editingNum)) handleCellBlur();
-}, { flush: "sync" });
+const {
+  cell: focusedCell, value: editingValue, editing: isEditing, display: displayValue,
+  focus: beginEdit, input: handleCellInput, clear: handleCellBlur,
+} = useScoreDraft(entryList, clearConfirmedCell);
 
-onMounted(async () => {
-  try {
-    availableYears.value = await fetchEntryYears();
-    if (availableYears.value.length && !availableYears.value.includes(selectedYear.value)) {
-      selectedYear.value = availableYears.value[0];
-    }
-    await loadData();
-  } catch {
-    error("데이터를 가져올 수 없습니다.");
-  }
-  loading.value = false;
+const { availableYears, loading, initialize, onYearChange, dispose } = useScoreYear(selectedYear, {
+  fetchEntryYears, reset: resetYear, load: loadData, error,
 });
+onMounted(initialize);
+onUnmounted(dispose);
 
-async function loadData() {
-  const year = selectedYear.value;
-  const scoreSeq = ++scoreSnapshotSeq;
-  const enduranceSeq = ++enduranceFetchSeq;
-  try {
-    const [entryData, enduranceData, scoreData, vehicleTypeData] = await Promise.all([
-      fetchEntries(year),
-      fetchEndurance(year),
-      fetchScore(year),
-      fetchVehicleTypes(year).catch(() => []),
-    ]);
-    if (selectedYear.value !== year) return;
-    if (enduranceSeq === enduranceFetchSeq) endurance.value = enduranceData;
-    if (scoreSeq === scoreSnapshotSeq) {
-      // 입력 적용 유형과 에너지 계산 결과를 동일한 score 스냅샷에서 가져온다.
-      entries.value = scoreData.entries || entryData;
-      penalties.value = scoreData.penalties || {};
-      settings.value = scoreData.settings || {};
-      energy.value = scoreData.energy || { teams: {}, config: {}, references: {} };
-      typeColorMap.value = Object.fromEntries(vehicleTypeData.map((type) => [type.name, type.color]));
-    }
-  } catch {
-    if (selectedYear.value === year && (scoreSeq === scoreSnapshotSeq || enduranceSeq === enduranceFetchSeq)) {
-      error("데이터를 가져올 수 없습니다.");
-    }
-  }
+function loadData() {
+  return Promise.all([cells.load(), snapshot.load(), palette.load({ force: true })]);
 }
 
-async function onYearChange() {
-  clearTimeout(scoreRefreshTimer);
+function resetYear() {
   cancelConfigEdit();
   handleCellBlur();
-  loading.value = true;
-  await loadData();
-  loading.value = false;
+  cells.reset();
+  snapshot.reset();
+  palette.reset();
 }
 
-// SSE (편집 가드: 포커스된 셀은 deferred)
-watch(lastEnduranceUpdate, (update) => {
-  if (!update || update.year !== selectedYear.value) return;
-  if (update.deleted) {
-    delete endurance.value[update.team_num];
-    if (focusedCell.value?.num === update.team_num) {
-      focusedCell.value = null;
-      deferredEnduranceUpdate.value = null;
-      cellEdited = false;
-    }
-    loadData();
-    return;
-  }
-  if (update.renumbered) {
-    if (endurance.value[update.prevNum]) {
-      endurance.value[update.team_num] = endurance.value[update.prevNum];
-      delete endurance.value[update.prevNum];
-    }
-    if (focusedCell.value?.num === update.prevNum) {
-      focusedCell.value = { ...focusedCell.value, num: update.team_num };
-    }
-    if (deferredEnduranceUpdate.value?.team_num === update.prevNum) {
-      deferredEnduranceUpdate.value = { ...deferredEnduranceUpdate.value, team_num: update.team_num };
-    }
-    loadData();
-    return;
-  }
-  const { team_num, field, value } = update;
-  // 이 이벤트보다 먼저 시작한 전체 조회의 내구 스냅샷은 적용하지 않는다.
-  enduranceFetchSeq++;
-  if (focusedCell.value && focusedCell.value.num === team_num && focusedCell.value.field === field) {
-    deferredEnduranceUpdate.value = update;
-    return;
-  }
-  if (!endurance.value[team_num]) endurance.value[team_num] = {};
-  endurance.value[team_num][field] = value;
-  scheduleScoreRefresh();
+watch(reconnected, loadData);
+watch(lastEntryUpdate, update => {
+  if (update?.year !== selectedYear.value) return;
+  loadData();
 });
 
-watch(lastPenaltyUpdate, (update) => {
+watch(lastEnduranceUpdate, update => {
   if (!update || update.year !== selectedYear.value) return;
-  const { event_type, cone_penalty, oc_penalty, start_delay } = update;
-  if (!penalties.value[event_type]) penalties.value[event_type] = {};
-  penalties.value[event_type].cone_penalty = cone_penalty;
-  penalties.value[event_type].oc_penalty = oc_penalty;
-  penalties.value[event_type].start_delay = start_delay;
-  scheduleScoreRefresh();
-});
+  cells.receive(update);
+  if (affectsScore(update.field)) snapshot.refresh();
+}, { flush: "sync" });
 
-watch(lastSettingUpdate, (update) => {
-  if (!update || update.year !== selectedYear.value) return;
-  const { event_type, setting_key, value } = update;
-  if (!settings.value[event_type]) settings.value[event_type] = {};
-  settings.value[event_type][setting_key] = value;
-  scheduleScoreRefresh();
-});
-
-let scoreRefreshTimer = null;
-function scheduleScoreRefresh() {
-  // 직접 반영한 내구·설정 SSE보다 먼저 시작한 score 스냅샷을 즉시 무효화한다.
-  scoreSnapshotSeq++;
-  clearTimeout(scoreRefreshTimer);
-  scoreRefreshTimer = setTimeout(refreshScoreData, 250);
-}
-
-async function refreshScoreData() {
-  const year = selectedYear.value;
-  const seq = ++scoreSnapshotSeq;
-  try {
-    const data = await fetchScore(year);
-    if (seq !== scoreSnapshotSeq || selectedYear.value !== year) return;
-    entries.value = data.entries || {};
-    penalties.value = data.penalties || {};
-    settings.value = data.settings || {};
-    energy.value = data.energy || { teams: {}, config: {}, references: {} };
-  } catch {
-    if (seq === scoreSnapshotSeq && selectedYear.value === year) error("에너지 점수를 다시 계산할 수 없습니다.");
-  }
-}
-
-onUnmounted(() => clearTimeout(scoreRefreshTimer));
-
-// Deferred SSE recovery
-function applyDeferredCell(prevCell) {
-  const deferred = deferredEnduranceUpdate.value;
-  if (deferred && deferred.team_num === prevCell.num && deferred.field === prevCell.field && !cellEdited) {
-    if (!endurance.value[deferred.team_num]) endurance.value[deferred.team_num] = {};
-    endurance.value[deferred.team_num][deferred.field] = deferred.value;
-  }
-  deferredEnduranceUpdate.value = null;
-  cellEdited = false;
-}
-
-function handleCellBlur() {
-  const prev = focusedCell.value;
-  // 확인 없이 포커스를 옮기면 편집 버퍼만 버리고 저장된 값을 다시 표시한다.
-  editingValue.value = null;
-  if (prev) applyDeferredCell(prev);
-  focusedCell.value = null;
-  clearConfirmedCell();
-}
-
-// 편집 중인 칸의 화면 값. Vue 3는 `value` prop만 특수 취급해서, 바인딩 결과가 그대로여도
-// 리렌더링마다 DOM에 다시 쓴다(runtime-core patchProps: `if ("value" in newProps)` 무조건 호출
-// → runtime-dom이 `el.value !== newValue`로 살아있는 DOM 값과 비교해 덮어씀). 그래서 경기 중
-// SSE로 다른 팀 기록이 들어오기만 해도 운영자가 타이핑 중이던 값이 스토어 값으로 되돌아갔다.
-// 실패도 에러도 아니라 입력이 조용히 사라졌다.
-//
-// focusedCell의 defer 가드로는 못 막는다. 그건 같은 칸의 업데이트만 미루는데, 리렌더링은
-// 같은 행의 다른 필드·다른 팀·재조회 등 어디서든 발생하기 때문이다.
-const editingValue = ref(null);
-
-function isEditing(num, field) {
-  return focusedCell.value?.num === num && focusedCell.value?.field === field;
-}
-
-// 포커스된 칸만 스토어 대신 편집 버퍼를 쓴다. 나머지는 종전대로 스토어를 따른다.
-function displayValue(num, field, stored) {
-  return isEditing(num, field) && editingValue.value !== null ? editingValue.value : stored;
-}
-
-function handleCellInput(num, field, event) {
-  if (isEditing(num, field)) {
-    editingValue.value = event.target.value;
-    clearConfirmedCell();
-  }
-}
+watch(lastPenaltyUpdate, snapshot.acceptPenalty);
+watch(lastSettingUpdate, snapshot.acceptSetting);
 
 function handleCellFocus(num, field, event) {
-  focusedCell.value = { num, field };
-  clearConfirmedCell();
-  editingValue.value = event.target.value;
-  cellEdited = false;
+  beginEdit(num, field, event);
   event.target.select();
 }
 
@@ -299,47 +151,20 @@ function cancelConfigEdit() {
   configEditingValue.value = null;
 }
 
-// Safety net watcher
-watch(focusedCell, (newVal, oldVal) => {
-  if (newVal !== null || !oldVal) return;
-  applyDeferredCell(oldVal);
-});
+function times(num) {
+  return calculateEnduranceTimes(endurance.value[num], penalties.value["내구"]);
+}
 
-// SSE 재연결 시 전체 데이터 동기화
-watch(reconnected, () => {
-  if (!reconnected.value) return;
-  deferredEnduranceUpdate.value = null;
-  cellEdited = false;
-  loadData();
-});
-
-// 계산 헬퍼
 function getDrivingTime(num) {
-  const d = endurance.value[num];
-  if (!d || d.driver1_time == null || d.driver2_time == null) return null;
-  return d.driver1_time + d.driver2_time + (d.driver_change_time || 0);
+  return times(num).driving;
 }
 
 function getPenaltyTime(num) {
-  const d = endurance.value[num];
-  if (!d) return null;
-  const pen = penalties.value["내구"] || {};
-  const startDelayMs = ((d.driver1_start_delay || 0) + (d.driver2_start_delay || 0)) * (pen.start_delay || 0) * 1000;
-  const manualPenaltyMs = ((d.driver1_penalty || 0) + (d.driver2_penalty || 0)) * 1000;
-  const cones = (d.driver1_cones || 0) + (d.driver2_cones || 0);
-  const oc = (d.driver1_oc || 0) + (d.driver2_oc || 0);
-  const conePenaltyMs = cones * (pen.cone_penalty || 0) * 1000;
-  const ocPenaltyMs = oc * (pen.oc_penalty || 0) * 1000;
-  const total = startDelayMs + manualPenaltyMs + conePenaltyMs + ocPenaltyMs;
-  return total > 0 ? total : null;
+  return times(num).penaltyTime || null;
 }
 
 function getFinalTime(num) {
-  const s = getStatus(num);
-  if (s) return null;
-  const driving = getDrivingTime(num);
-  if (driving == null) return null;
-  return driving + (getPenaltyTime(num) || 0);
+  return times(num).final;
 }
 
 // 필드 헬퍼
@@ -394,13 +219,15 @@ async function saveEnergySetting(key, rawValue) {
   const oldValue = getEnergySetting(key);
   if (oldValue === value) return true;
   if (!settings.value["에너지"]) settings.value["에너지"] = {};
-  settings.value["에너지"][key] = value;
+  const target = settings.value["에너지"];
+  target[key] = value;
   try {
     await updateSetting(selectedYear.value, "에너지", key, value);
-    scheduleScoreRefresh();
+    if (target !== settings.value["에너지"]) return false;
+    snapshot.refresh();
     return true;
   } catch {
-    settings.value["에너지"][key] = oldValue;
+    if (target === settings.value["에너지"] && target[key] === value) target[key] = oldValue;
     error("에너지 설정 저장에 실패했습니다.");
     return false;
   }
@@ -457,144 +284,70 @@ function parseTimeInput(str) {
   return minutes * 60000 + seconds * 1000 + millis;
 }
 
-// 상태 토글
-async function toggleStatus(num, status) {
+function affectsScore(field) {
+  return !["driver1_name", "driver2_name", "qualified"].includes(field);
+}
+
+async function saveField(num, field, value, confirmation) {
   if (isReadOnly.value) return;
-  const current = getStatus(num);
-  const newValue = current === status ? null : status;
-
-  if (!endurance.value[num]) endurance.value[num] = {};
-  endurance.value[num].status = newValue;
-
-  try {
-    await updateEndurance(selectedYear.value, num, "status", newValue);
-    scheduleScoreRefresh();
-  } catch {
-    endurance.value[num].status = current;
-    error("저장에 실패했습니다.");
+  if (confirmation && !isEditing(num, field)) return;
+  const focused = focusedCell.value;
+  const draft = editingValue.value;
+  const saved = value === getField(num, field)
+    ? true
+    : await cells.save(num, field, value, affectsScore(field));
+  if (!confirmation || saved === undefined || focusedCell.value !== focused || editingValue.value !== draft) return;
+  const { input, navigationAnchor, enableNavigation } = confirmation;
+  if (saved) {
+    completeCellConfirmation(num, field, input, navigationAnchor, enableNavigation);
+  } else {
+    clearCellConfirmed(num, field);
+    if (isEditing(num, field)) input?.select();
   }
 }
 
-// 시간 필드 저장
-async function saveTimeField(num, field, { input, navigationAnchor, enableNavigation }) {
-  const rawValue = editingValue.value ?? input?.value ?? "";
-  const parsed = parseTimeInput(rawValue);
+function toggleStatus(num, status) {
+  return saveField(num, "status", getStatus(num) === status ? null : status);
+}
+
+function saveTimeField(num, field, confirmation) {
+  const parsed = parseTimeInput(editingValue.value ?? confirmation.input?.value ?? "");
   if (parsed === undefined) {
-    input?.select();
+    confirmation.input?.select();
     error("시간 형식: M:SS.mmm");
     return;
   }
-
-  const oldValue = getField(num, field);
-  if (parsed === oldValue) {
-    completeCellConfirmation(num, field, input, navigationAnchor, enableNavigation);
-    return;
-  }
-  cellEdited = true;
-
-  if (!endurance.value[num]) endurance.value[num] = {};
-  endurance.value[num][field] = parsed;
-
-  try {
-    await updateEndurance(selectedYear.value, num, field, parsed);
-    scheduleScoreRefresh();
-    completeCellConfirmation(num, field, input, navigationAnchor, enableNavigation);
-  } catch {
-    endurance.value[num][field] = oldValue;
-    cellEdited = false;
-    clearCellConfirmed(num, field);
-    error("저장에 실패했습니다.");
-    if (isEditing(num, field)) input?.select();
-  }
+  return saveField(num, field, parsed, confirmation);
 }
 
-// 드라이버 이름 저장
-async function saveNameField(num, field, { input, navigationAnchor, enableNavigation }) {
-  const newValue = String(editingValue.value ?? input?.value ?? "").trim() || null;
-  if (newValue && newValue.length > 100) {
+function saveNameField(num, field, confirmation) {
+  const name = String(editingValue.value ?? confirmation.input?.value ?? "").trim() || null;
+  if (name?.length > 100) {
     error("드라이버 이름은 100자 이하여야 합니다.");
-    input?.select();
+    confirmation.input?.select();
     return;
   }
-
-  const oldValue = getField(num, field);
-  if (newValue === oldValue) {
-    completeCellConfirmation(num, field, input, navigationAnchor, enableNavigation);
-    return;
-  }
-  cellEdited = true;
-
-  if (!endurance.value[num]) endurance.value[num] = {};
-  endurance.value[num][field] = newValue;
-
-  try {
-    await updateEndurance(selectedYear.value, num, field, newValue);
-    completeCellConfirmation(num, field, input, navigationAnchor, enableNavigation);
-  } catch {
-    endurance.value[num][field] = oldValue;
-    cellEdited = false;
-    clearCellConfirmed(num, field);
-    error("저장에 실패했습니다.");
-    if (isEditing(num, field)) input?.select();
-  }
+  return saveField(num, field, name, confirmation);
 }
 
-// 숫자 필드 저장
-async function saveNumField(num, field, { input, navigationAnchor, enableNavigation }, isInteger = false, allowNegative = false) {
-  const rawValue = String(editingValue.value ?? input?.value ?? "").trim();
-  let newValue = rawValue === "" ? null : Number(rawValue);
-  if (newValue !== null && (isNaN(newValue) || (!allowNegative && newValue < 0) || (isInteger && !Number.isInteger(newValue)))) {
+function saveNumField(num, field, confirmation, isInteger = false, allowNegative = false) {
+  const raw = String(editingValue.value ?? confirmation.input?.value ?? "").trim();
+  const value = raw === "" ? null : Number(raw);
+  if (value != null && (!Number.isFinite(value) || (!allowNegative && value < 0)
+      || (isInteger && !Number.isSafeInteger(value)))) {
     error(isInteger ? "0 이상의 정수를 입력하세요." : "올바른 숫자를 입력하세요.");
-    input?.select();
+    confirmation.input?.select();
     return;
   }
-
-  const oldValue = getField(num, field);
-  if (newValue === oldValue) {
-    completeCellConfirmation(num, field, input, navigationAnchor, enableNavigation);
-    return;
-  }
-  cellEdited = true;
-
-  if (!endurance.value[num]) endurance.value[num] = {};
-  endurance.value[num][field] = newValue;
-
-  try {
-    await updateEndurance(selectedYear.value, num, field, newValue);
-    scheduleScoreRefresh();
-    completeCellConfirmation(num, field, input, navigationAnchor, enableNavigation);
-  } catch {
-    endurance.value[num][field] = oldValue;
-    cellEdited = false;
-    clearCellConfirmed(num, field);
-    error("저장에 실패했습니다.");
-    if (isEditing(num, field)) input?.select();
-  }
+  return saveField(num, field, value, confirmation);
 }
 
-async function saveDirectField(num, field, value) {
-  const normalized = value === "" ? null : value;
-  const oldValue = getField(num, field);
-  if (normalized === oldValue) return;
-  if (!endurance.value[num]) endurance.value[num] = {};
-  endurance.value[num][field] = normalized;
-  try {
-    await updateEndurance(selectedYear.value, num, field, normalized);
-    scheduleScoreRefresh();
-  } catch {
-    endurance.value[num][field] = oldValue;
-    error("저장에 실패했습니다.");
-  }
+function toggleEnergyDsq(num) {
+  return saveField(num, "energy_dsq", getField(num, "energy_dsq") ? 0 : 1);
 }
 
-async function toggleEnergyDsq(num) {
-  if (isReadOnly.value) return;
-  await saveDirectField(num, "energy_dsq", getField(num, "energy_dsq") ? 0 : 1);
-}
-
-async function toggleQualified(num, qualified) {
-  if (isReadOnly.value) return;
-  await saveDirectField(num, "qualified", qualified ? 1 : 0);
+function toggleQualified(num, qualified) {
+  return saveField(num, "qualified", qualified ? 1 : 0);
 }
 
 // 키보드 네비게이션 (Enter 저장은 ConfirmableInput이 처리)
@@ -603,7 +356,7 @@ function handleKeyNav(e) {
   const target = fromConfirmedCell ? confirmedInput : e.target;
   if (target?.tagName !== "INPUT" || !target.classList.contains("cell-input")) return;
 
-  if (!["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) return;
+  if (!isGridArrow(e.key)) return;
   if (target.disabled) {
     if (fromConfirmedCell) e.preventDefault();
     return;
@@ -619,29 +372,8 @@ function handleKeyNav(e) {
 
   e.preventDefault();
 
-  const grid = getInputGrid(target);
-  let row = -1, col = -1;
-  for (let r = 0; r < grid.length; r++) {
-    const c = grid[r].indexOf(target);
-    if (c !== -1) { row = r; col = c; break; }
-  }
-  if (row === -1) return;
-
-  let next = null;
-  if (e.key === "ArrowLeft" && col > 0) next = grid[row][col - 1];
-  else if (e.key === "ArrowRight" && col < grid[row].length - 1) next = grid[row][col + 1];
-  else if (e.key === "ArrowUp") {
-    for (let r = row - 1; r >= 0; r--) { if (grid[r][col]) { next = grid[r][col]; break; } }
-  } else if (e.key === "ArrowDown") {
-    for (let r = row + 1; r < grid.length; r++) { if (grid[r][col]) { next = grid[r][col]; break; } }
-  }
-  if (next) { next.focus(); next.select(); }
-}
-
-function getInputGrid(el) {
-  const table = el.closest(".endurance-table");
-  const rows = Array.from(table.querySelectorAll("tbody tr"));
-  return rows.map(tr => Array.from(tr.querySelectorAll("input.cell-input:not([disabled])")));
+  const rows = e.currentTarget.querySelectorAll("tbody tr");
+  focusAdjacentInput(rows, target, e.key, "input.cell-input:not([disabled])");
 }
 
 function exportData() {
@@ -804,18 +536,11 @@ function exportData() {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="entry in entryList" :key="entry.num" :class="{ 'row-disabled': isDisabled(entry.num) }">
+              <tr v-for="entry in entryList" :key="`${entry.id}/${entry.num}`" :class="{ 'row-disabled': isDisabled(entry.num) }">
                 <td class="col-num">
-                  <div class="team-entry-summary">
-                    <div class="team-entry-summary-top">
-                      <span class="entry-num">{{ entry.num }}</span>
-                      <span v-if="entry.type" class="badge team-mobile-entry-type" :class="'badge-type-' + getTypeColor(entry.type)">{{ entry.type }}</span>
-                    </div>
-                    <span class="team-mobile-entry-univ">{{ entry.univ }}</span>
-                    <span class="team-mobile-entry-name">{{ entry.team }}</span>
-                  </div>
+                  <TeamSummary :number="entry.num" :entry="entry" :color="getTypeColor(entry?.type)" />
                 </td>
-                <td class="col-team"><span class="entry-name">{{ entry.univ }} {{ entry.team }}</span></td>
+                <td class="col-team"><span class="entry-name">{{ teamLabel(entry) }}</span></td>
                 <td class="col-type"><span v-if="entry.type" class="badge" :class="'badge-type-' + getTypeColor(entry.type)">{{ entry.type }}</span></td>
                 <td class="col-summary">
                   <span v-if="getStatus(entry.num)" class="record-value" :class="getStatus(entry.num).toLowerCase()">{{ getStatus(entry.num) }}</span>
@@ -926,36 +651,8 @@ function exportData() {
   align-items: flex-end;
 }
 
-.filter-group {
-  display: flex;
-  flex-direction: column;
-  gap: 0.375rem;
-}
-
-.filter-label {
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--text-tertiary);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
 .unit-symbol {
   text-transform: none;
-}
-
-.filter-input {
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  font-size: 0.875rem;
-  background: var(--bg-input);
-  color: var(--text-primary);
-}
-
-.filter-input:focus {
-  outline: none;
-  border-color: var(--accent-primary);
 }
 
 .type-filter-gap {
@@ -1030,16 +727,6 @@ function exportData() {
   height: 14px;
   margin-right: 0.25rem;
   flex-shrink: 0;
-}
-
-.readonly-banner {
-  background: rgba(245, 158, 11, 0.15);
-  color: var(--accent-warning);
-  padding: 0.75rem 1rem;
-  border-radius: 8px;
-  font-weight: 600;
-  font-size: 0.875rem;
-  text-align: center;
 }
 
 .header-left {

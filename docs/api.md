@@ -170,6 +170,11 @@ The default page size is 100 and the maximum is 500.
 
 ## Teams module (Competition port 9200)
 
+Inspection answer, memo and category-result writes and Score manual and
+endurance writes accept `team_id` alongside `year` and `team_num`. Operators
+send the stable ID seen when editing began. A mismatched ID returns 409
+without writing. Omitting the ID retains number-only compatibility.
+
 ### Team management
 
 | Method | Path | Role | Request | Response | Description |
@@ -471,6 +476,22 @@ mutation endpoint. `answer_updated_by`, `answer_updated_at`, `memo_updated_by`, 
 |--------|------|------|---------|----------|-------------|
 | GET | `/score` | `score.operate` | `?year=` | `{ entries, inspection, events, manualScores, penalties, settings, energy }` | Main aggregation. `energy` contains configuration, reference values, and per-team `PENDING`/`DSQ`/`SCORED` results |
 
+The active roster for the requested year is authoritative. Missing or invalid
+Traffic mode data fails aggregation with HTTP 500 and is never cached. An empty
+mode list includes only endurance internally and no public events. For each
+event, adjusted times are compared in file and row order, retaining the first
+tie. Traffic runs qualify for scoring and starting order only when `status`
+is null and the raw time is a positive integer. Raw attempts, including 0 ms,
+remain in `allRuns`.
+DNS has a null result and no points. Endurance times include
+start delays and manual penalties before cone and OC penalties are applied.
+
+Corner weight roles use the five reviewed keys in
+`.github/inspection-template-2026.json`, including copies. Resolve IDs from the
+selected year's template. Templates without these keys require one unambiguous
+legacy category and one numeric field per role. Incomplete or ambiguous sets
+remain ordinary inspection columns.
+
 ### Public Scoreboard
 
 | Method | Path | Role | Request | Response | Description |
@@ -483,7 +504,7 @@ mutation endpoint. `answer_updated_by`, `answer_updated_at`, `memo_updated_by`, 
 
 | Method | Path | Role | Request | Response | Description |
 |--------|------|------|---------|----------|-------------|
-| PUT | `/score/manual` | `score.operate` | `{ year, team_num, score_type, value }` | 200 | Upsert manual report/bonus/deduction score. `energy` is rejected because it is calculated from endurance measurements; report values cannot exceed `보고서.total` when configured |
+| PUT | `/score/manual` | `score.operate` | `{ year, team_num, team_id?, score_type, value }` | 200 | Upsert manual report/bonus/deduction score. `energy` is rejected because it is calculated from endurance measurements; report values cannot exceed `보고서.total` when configured |
 
 ### Penalty & Score Settings
 
@@ -497,7 +518,7 @@ mutation endpoint. `answer_updated_by`, `answer_updated_at`, `memo_updated_by`, 
 | Method | Path | Role | Request | Response | Description |
 |--------|------|------|---------|----------|-------------|
 | GET | `/score/endurance` | `score.operate` | `?year=` | `{ team_num: { status, driver1_name, driver1_time, driver2_name, ... } }` | Endurance driver names, results, and energy measurement records for year. Energy class is derived from the entry vehicle type (`C-Formula` or `E-Formula`) |
-| PUT | `/score/endurance` | `score.operate` | `{ year, team_num, field, value }` | 200 | Update endurance fields, including `driver1_name`/`driver2_name` (trimmed, up to 100 characters), the `qualified` flag, or energy fields (C fuel/extra fuel, E net energy, official energy DSQ flag). Boolean flags accept `0` or `1`. Energy class cannot be written manually; negative values are accepted only for E net energy |
+| PUT | `/score/endurance` | `score.operate` | `{ year, team_num, team_id?, field, value }` | 200 | Update endurance fields, including `driver1_name`/`driver2_name` (trimmed, up to 100 characters) and energy measurements. Times in milliseconds and counts are nonnegative integers. `qualified` and `energy_dsq` accept booleans or `0`/`1` and store integers. Energy class is derived from the vehicle type. Only E net energy accepts negative values |
 
 ## Documents module (Competition port 9200)
 

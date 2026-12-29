@@ -1,27 +1,36 @@
 <script setup>
+import { teamRows, teamLabel, teamMatches, compareTeamRows } from "@shared/browser/team-table.js";
+import TeamSummary from "@shared/browser/TeamSummary.vue";
+import { isGridArrow, focusAdjacentInput } from "@shared/browser/input-grid.js";
+import { categoryAppliesTo } from "@shared/common/inspection-category.js";
 import { ref, onMounted, onUnmounted, computed, watch } from "vue";
 import { fetchEndurance, fetchEntryYears, fetchScore, fetchScorePublication, fetchVehicleTypes, updateManualScore, updatePenalty, updateScorePublication, updateSetting } from "../api";
 import { useNotification } from "@shared/browser/useNotification.js";
 import { useTableHeadBand } from "@shared/browser/useTableHeadBand.js";
 import { usePersistentTypeFilters } from "@shared/browser/usePersistentTypeFilters.js";
-import { createKeyedDebouncer } from "@shared/common/debounce.js";
+import { useScoreYear } from "../composables/useScoreYear.js";
+import { useScoreDraft } from "../composables/useScoreDraft.js";
+import { useScoreSnapshot, useTypeColors } from "../composables/useScoreSnapshot.js";
+import { usePublication } from "../composables/usePublication.js";
 import { currentCompetitionYear } from "@shared/common/competition-year.mjs";
 import { formatScoreResult as formatResult } from "../lib/scoreExport.js";
 import { buildOfficialScoreWorkbookModel, downloadOfficialScoreWorkbook } from "../lib/officialScoreWorkbook.js";
+import { bestRunIndex, finishedRun } from "../../../lib/event-results.mjs";
+import { energyPoints, scoreTotals } from "../../../lib/score-totals.mjs";
 import { calculateAdjustedResult } from "../../../lib/adjusted-result.mjs";
 import { useSSE } from "../composables/useSSE";
 import { permissionComputed } from "@shared/browser/officialsStore.js";
 
 const { error, success } = useNotification();
 const canManage = permissionComputed("score.manage");
-const { lastInspectionUpdate, lastAnswerUpdate, lastTrafficRecordUpdate, lastManualScoreUpdate, lastPenaltyUpdate, lastSettingUpdate, lastEnduranceUpdate, lastPublicationUpdate, reconnected } = useSSE();
+const { lastEntryUpdate, lastInspectionUpdate, lastAnswerUpdate, lastTrafficRecordUpdate, lastManualScoreUpdate, lastPenaltyUpdate, lastSettingUpdate, lastEnduranceUpdate, lastPublicationUpdate, reconnected } = useSSE();
 
 const selectedYear = ref(currentCompetitionYear());
-const availableYears = ref([]);
-const loading = ref(true);
 const exportingXlsx = ref(false);
-const publicationLoading = ref(false);
-const publicEnabled = ref(false);
+const publication = usePublication(selectedYear, {
+  read: fetchScorePublication, write: updateScorePublication, error, success,
+});
+const { loading: publicationLoading, enabled: publicEnabled, toggle: handlePublicationToggle } = publication;
 const searchQuery = ref("");
 const showInspection = ref(localStorage.getItem("score-show-inspection") !== "false");
 watch(showInspection, (v) => localStorage.setItem("score-show-inspection", v));
@@ -41,14 +50,10 @@ useTableHeadBand({ tableRef, scrollerRef: headScrollerRef, bandRef: headBandRef 
 const sortKey = ref(null);
 const sortOrder = ref("asc");
 
-// 성적 데이터
-const entries = ref({});
-const inspection = ref({ categories: [], teams: {} });
-const events = ref([]); // [{ type, tables, records }]
-const manualScores = ref({}); // { team_num: { report, bonus, deduction } }
-const penalties = ref({}); // { event_type: { cone_penalty, oc_penalty } }
-const settings = ref({}); // { event_type: { total, finish, cutoff } }
-const energy = ref({ teams: {}, config: {}, references: {} });
+const snapshot = useScoreSnapshot(selectedYear, fetchScore, error);
+const { entries, inspection, events, manualScores, penalties, settings, energy } = snapshot;
+const palette = useTypeColors(selectedYear, fetchVehicleTypes);
+const typeColorMap = palette.colors;
 
 const dynamicEvents = computed(() => events.value.filter((e) => e.type !== "내구"));
 const enduranceEvent = computed(() => events.value.find((e) => e.type === "내구") || { type: "내구", records: {} });
@@ -68,14 +73,13 @@ const isReadOnly = computed(() => selectedYear.value !== currentCompetitionYear(
 const publicPageUrl = computed(() => `${import.meta.env.BASE_URL}public/${selectedYear.value}`);
 
 const entryList = computed(() => {
-  let list = Object.entries(entries.value).map(([num, e]) => ({ num: Number(num), ...e }));
+  let list = teamRows(entries.value);
   // 차량 유형 필터
   if (vehicleTypes.value.length > 0) {
     list = list.filter(e => !e.type || typeFilters.value[e.type] !== false);
   }
   if (searchQuery.value) {
-    const q = searchQuery.value.toLowerCase();
-    list = list.filter(e => String(e.num).includes(q) || (e.univ || "").toLowerCase().includes(q) || (e.team || "").toLowerCase().includes(q));
+    list = list.filter(teamMatches(searchQuery.value));
   }
 
   if (!sortKey.value) return list.sort((a, b) => a.num - b.num);
@@ -83,16 +87,10 @@ const entryList = computed(() => {
   return [...list].sort((a, b) => {
     let aVal, bVal;
 
-    if (sortKey.value === "num") {
-      aVal = a.num;
-      bVal = b.num;
-    } else if (sortKey.value === "team") {
-      aVal = `${a.univ || ""} ${a.team || ""}`.toLowerCase();
-      bVal = `${b.univ || ""} ${b.team || ""}`.toLowerCase();
-    } else if (sortKey.value === "type") {
-      aVal = (a.type || "").toLowerCase();
-      bVal = (b.type || "").toLowerCase();
-    } else if (sortKey.value === "cornerWeight") {
+    if (["num", "team", "type"].includes(sortKey.value)) {
+      return compareTeamRows(a, b, sortKey.value, sortOrder.value);
+    }
+    if (sortKey.value === "cornerWeight") {
       aVal = getCurbWeight(a.num);
       bVal = getCurbWeight(b.num);
       aVal = aVal != null ? Number(aVal) : Infinity;
@@ -135,26 +133,24 @@ const entryList = computed(() => {
   });
 });
 
-onMounted(async () => {
-  try {
-    const years = await fetchEntryYears();
-    availableYears.value = years;
-    if (availableYears.value.length && !availableYears.value.includes(selectedYear.value)) {
-      selectedYear.value = availableYears.value[0];
-    }
-    await Promise.all([loadData(), loadTypeColors(), loadPublication()]);
-  } catch (e) {
-    error("데이터를 가져올 수 없습니다.");
-  }
-  loading.value = false;
-
-  document.addEventListener("click", handleOutsideClick);
+const { availableYears, loading, initialize, onYearChange, dispose } = useScoreYear(selectedYear, {
+  fetchEntryYears, reset: resetYear, load: reload, error,
 });
+onMounted(initialize);
+onUnmounted(dispose);
 
-onUnmounted(() => {
-  document.removeEventListener("click", handleOutsideClick);
-  cancelRefresh("refresh");
-});
+function resetYear() {
+  snapshot.reset();
+  palette.reset();
+  publication.reset();
+  detailExpandedTeam.value = null;
+  expandedRows.value.clear();
+  sortKey.value = null;
+  sortOrder.value = "asc";
+}
+
+onMounted(() => document.addEventListener("click", handleOutsideClick));
+onUnmounted(() => document.removeEventListener("click", handleOutsideClick));
 
 function handleOutsideClick(e) {
   if (expandedRows.value.size && !e.target.closest(".col-corner-weight")) {
@@ -162,87 +158,13 @@ function handleOutsideClick(e) {
   }
 }
 
-let typeColorSeq = 0;
-async function loadTypeColors() {
-  const year = selectedYear.value;
-  const seq = ++typeColorSeq;
-  try {
-    const vtList = await fetchVehicleTypes(year);
-    if (seq !== typeColorSeq || selectedYear.value !== year) return;
-    typeColorMap.value = Object.fromEntries(vtList.map(v => [v.name, v.color]));
-  } catch { /* 색상 로드 실패 시 기본값 사용 */ }
-}
-
-let scoreDataSeq = 0;
-const { debounce: debounceRefresh, cancel: cancelRefresh } = createKeyedDebouncer(300);
-async function loadData() {
-  cancelRefresh("refresh");
-  const year = selectedYear.value;
-  const seq = ++scoreDataSeq;
-  try {
-    const data = await fetchScore(year);
-    if (seq !== scoreDataSeq || selectedYear.value !== year) return;
-    entries.value = data.entries;
-    inspection.value = data.inspection;
-    events.value = data.events;
-    manualScores.value = data.manualScores || {};
-    penalties.value = data.penalties || {};
-    settings.value = data.settings || {};
-    energy.value = data.energy || { teams: {}, config: {}, references: {} };
-    sortKey.value = null;
-    sortOrder.value = "asc";
-  } catch (e) {
-    if (seq === scoreDataSeq && selectedYear.value === year) error("데이터를 가져올 수 없습니다.");
-  }
-}
-
-async function onYearChange() {
-  loading.value = true;
-  detailExpandedTeam.value = null;
-  await Promise.all([loadData(), loadTypeColors(), loadPublication()]);
-  loading.value = false;
-}
-
-let publicationSeq = 0;
-async function loadPublication() {
-  const year = selectedYear.value;
-  const seq = ++publicationSeq;
-  publicationLoading.value = true;
-  try {
-    const state = await fetchScorePublication(year);
-    if (seq === publicationSeq && selectedYear.value === year) publicEnabled.value = !!state.enabled;
-  } catch {
-    if (seq === publicationSeq) publicEnabled.value = false;
-    if (seq === publicationSeq) error("공개 상태를 가져올 수 없습니다.");
-  } finally {
-    if (seq === publicationSeq) publicationLoading.value = false;
-  }
-}
-
-async function handlePublicationToggle(enabled) {
-  const year = selectedYear.value;
-  publicationLoading.value = true;
-  try {
-    const state = await updateScorePublication(year, enabled);
-    if (selectedYear.value === year) publicEnabled.value = !!state.enabled;
-    success(enabled ? `${year}년 성적표를 공개했습니다.` : `${year}년 성적표 공개를 중지했습니다.`);
-  } catch {
-    error("공개 상태를 변경할 수 없습니다.");
-  } finally {
-    publicationLoading.value = false;
-  }
+function reload() {
+  return Promise.all([snapshot.load(), palette.load({ force: true }), publication.load()]);
 }
 
 // 검차 결과
 function getInspectionResult(num, catId) {
   return inspection.value.teams[num]?.results?.[catId] || "";
-}
-
-// 검차 카테고리는 차량 유형별로 표시 여부가 정해진다(inspection 템플릿의 excluded_types).
-// 열은 여러 유형이 섞인 표에서 공유하므로 해당하지 않는 팀의 칸만 비운다.
-function categoryAppliesTo(cat, type) {
-  if (!type) return true;
-  return !(cat.excluded_types || []).includes(type);
 }
 
 // 경기 기록
@@ -257,65 +179,14 @@ function getAdjustedResult(eventType, rec) {
 }
 
 // 사전 계산된 점수 캐시 (events/penalties/settings 변경 시 자동 재계산)
-const scoreCache = computed(() => {
-  const bestAdjustedMap = {}; // eventType → best adjusted time
-  const eventScoreMap = {}; // eventType → { num → score }
-  const totalScoreMap = {}; // num → total score
-
-  // 1. 종목별 최고 기록 산출
-  for (const evt of events.value) {
-    let best = null;
-    for (const rec of Object.values(evt.records)) {
-      const adj = getAdjustedResult(evt.type, rec);
-      if (adj != null && adj >= 0 && (best === null || adj < best)) best = adj;
-    }
-    bestAdjustedMap[evt.type] = best;
-  }
-
-  // 2. 종목별 팀 점수 산출
-  for (const evt of events.value) {
-    const scores = {};
-    const best = bestAdjustedMap[evt.type];
-    const s = settings.value[evt.type] || {};
-    const total = s.total ?? 0;
-    const finish = s.finish ?? 0;
-    const cutoff = (s.cutoff ?? 0) / 100;
-
-    for (const [num, rec] of Object.entries(evt.records)) {
-      if (rec.status === "DNF" || rec.status === "DSQ") { scores[num] = 0; continue; }
-      if (rec.status === "DNS") { scores[num] = null; continue; }
-      const my = getAdjustedResult(evt.type, rec);
-      if (my == null) { scores[num] = null; continue; }
-      if (my <= 0) { scores[num] = finish; continue; }
-      if (best == null || best <= 0 || cutoff <= 1) { scores[num] = null; continue; }
-      if (my > best * cutoff) { scores[num] = finish; continue; }
-      const score = (total - finish) * ((cutoff * best / my) - 1) / (cutoff - 1) + finish;
-      scores[num] = Math.max(finish, Math.min(total, parseFloat(score.toFixed(2))));
-    }
-    eventScoreMap[evt.type] = scores;
-  }
-
-  // 3. 총점 산출
-  for (const num of Object.keys(entries.value)) {
-    let t = 0;
-    for (const evt of events.value) {
-      const s = eventScoreMap[evt.type]?.[num];
-      if (s != null) t += s;
-    }
-    t += manualScores.value[num]?.report ?? 0;
-    t += getEnergyScore(num) ?? 0;
-    t += manualScores.value[num]?.bonus ?? 0;
-    t -= manualScores.value[num]?.deduction ?? 0;
-    totalScoreMap[num] = parseFloat(t.toFixed(2));
-  }
-
-  return { bestAdjustedMap, eventScoreMap, totalScoreMap };
-});
-
-// 종목별 최고 페널티 반영 기록 (가장 빠른 팀)
-function getBestAdjusted(eventType) {
-  return scoreCache.value.bestAdjustedMap[eventType] ?? null;
-}
+const scoreCache = computed(() => scoreTotals({
+  entries: entries.value,
+  events: events.value,
+  penalties: penalties.value,
+  settings: settings.value,
+  manualScores: manualScores.value,
+  energy: energy.value,
+}));
 
 // 점수 계산 (캐시에서 O(1) 조회)
 function getEventScore(eventType, num) {
@@ -332,8 +203,7 @@ function getEnergyResult(num) {
 }
 
 function getEnergyScore(num) {
-  const result = getEnergyResult(num);
-  return result?.status === "SCORED" ? result.score : result?.status === "DSQ" ? 0 : null;
+  return energyPoints(getEnergyResult(num));
 }
 
 function getEnergyTitle(num) {
@@ -346,7 +216,6 @@ function getEnergyTitle(num) {
   return details.join(" · ") || "에너지 효율 점수";
 }
 
-const typeColorMap = ref({});
 function getTypeColor(type) {
   if (!type) return "blue";
   return typeColorMap.value[type] || "blue";
@@ -356,52 +225,28 @@ function formatTime(time) {
   return new Date(time).toLocaleString("ko-KR");
 }
 
-// 수동 점수 저장
-// 편집 중인 수동 점수 칸. Vue 3는 `value` prop을 리렌더링마다 DOM에 다시 쓰므로
-// (runtime-core patchProps가 `value`만 무조건 hostPatchProp 호출 → runtime-dom이 살아있는
-// DOM 값과 비교해 덮어씀), SSE로 다른 팀 점수가 들어오기만 해도 운영자가 타이핑하던 값이
-// 저장 전에 되돌아갔다. blur 시점엔 변경이 없어(`handleManualSave`의 `numValue === oldValue`)
-// 저장 요청조차 나가지 않는다 — 실패도 에러도 아니라 입력이 조용히 사라진다.
-// EnduranceInput.vue가 같은 이유로 같은 방식을 쓴다.
-const editingManualCell = ref(null); // { num, type }
-const editingManualValue = ref(null);
+const manualDraft = useScoreDraft(entryList);
+const {
+  display: manualDisplayValue, focus: handleManualFocus, input: handleManualInput,
+} = manualDraft;
 
-function isEditingManual(num, type) {
-  return editingManualCell.value?.num === num && editingManualCell.value?.type === type;
-}
-
-function manualDisplayValue(num, type, stored) {
-  return isEditingManual(num, type) && editingManualValue.value !== null ? editingManualValue.value : stored;
-}
-
-function handleManualFocus(num, type, event) {
-  editingManualCell.value = { num, type };
-  editingManualValue.value = event.target.value;
-}
-
-function handleManualInput(num, type, event) {
-  if (isEditingManual(num, type)) editingManualValue.value = event.target.value;
-}
-
-async function handleManualBlur(num, type, event) {
-  const raw = event.target.value;
-  editingManualCell.value = null;
-  editingManualValue.value = null;
-  await handleManualSave(num, type, raw);
-}
-
-async function handleManualSave(teamNum, scoreType, value) {
+async function handleManualBlur(teamNum, scoreType, event) {
+  if (!manualDraft.editing(teamNum, scoreType)) return;
+  const { teamId } = manualDraft.cell.value;
+  const value = event.target.value;
+  manualDraft.clear();
   const numValue = value === "" ? null : Number(value);
   const oldValue = manualScores.value[teamNum]?.[scoreType] ?? null;
   if (numValue === oldValue) return;
 
   if (!manualScores.value[teamNum]) manualScores.value[teamNum] = {};
-  manualScores.value[teamNum][scoreType] = numValue;
+  const edited = manualScores.value[teamNum];
+  edited[scoreType] = numValue;
 
   try {
-    await updateManualScore(selectedYear.value, teamNum, scoreType, numValue);
+    await updateManualScore(selectedYear.value, teamNum, scoreType, numValue, teamId);
   } catch {
-    manualScores.value[teamNum][scoreType] = oldValue;
+    if (manualScores.value[teamNum] === edited && edited[scoreType] === numValue) edited[scoreType] = oldValue;
     error("점수 저장에 실패했습니다.");
   }
 }
@@ -428,13 +273,14 @@ async function handlePenaltySave(eventType, field, value) {
   if (numValue === oldValue) return;
 
   if (!penalties.value[eventType]) penalties.value[eventType] = { cone_penalty: 0, oc_penalty: 0, start_delay: 0 };
-  penalties.value[eventType][field] = numValue;
+  const edited = penalties.value[eventType];
+  edited[field] = numValue;
 
   try {
     const p = penalties.value[eventType];
     await updatePenalty(selectedYear.value, eventType, p.cone_penalty, p.oc_penalty, p.start_delay);
   } catch {
-    penalties.value[eventType][field] = oldValue;
+    if (penalties.value[eventType] === edited && edited[field] === numValue) edited[field] = oldValue;
     error("페널티 설정 저장에 실패했습니다.");
   }
 }
@@ -483,12 +329,13 @@ async function handleSettingSave(eventType, key, value) {
   if (numValue === oldValue) return;
 
   if (!settings.value[eventType]) settings.value[eventType] = {};
-  settings.value[eventType][key] = numValue;
+  const edited = settings.value[eventType];
+  edited[key] = numValue;
 
   try {
     await updateSetting(selectedYear.value, eventType, key, numValue);
   } catch {
-    settings.value[eventType][key] = oldValue;
+    if (settings.value[eventType] === edited && edited[key] === numValue) edited[key] = oldValue;
     error("점수 설정 저장에 실패했습니다.");
   }
 }
@@ -499,34 +346,13 @@ function getSetting(eventType, key) {
 
 // 키보드 방향키 네비게이션 (내구 입력과 동일)
 function handleKeyNav(e) {
-  if (!["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) return;
+  if (!isGridArrow(e.key)) return;
   const target = e.target;
   if (target.tagName !== "INPUT" || target.disabled) return;
   e.preventDefault();
 
-  const grid = getInputGrid(target);
-  let row = -1, col = -1;
-  for (let r = 0; r < grid.length; r++) {
-    const c = grid[r].indexOf(target);
-    if (c !== -1) { row = r; col = c; break; }
-  }
-  if (row === -1) return;
-
-  let next = null;
-  if (e.key === "ArrowLeft" && col > 0) next = grid[row][col - 1];
-  else if (e.key === "ArrowRight" && col < grid[row].length - 1) next = grid[row][col + 1];
-  else if (e.key === "ArrowUp") {
-    for (let r = row - 1; r >= 0; r--) { if (grid[r][col]) { next = grid[r][col]; break; } }
-  } else if (e.key === "ArrowDown") {
-    for (let r = row + 1; r < grid.length; r++) { if (grid[r][col]) { next = grid[r][col]; break; } }
-  }
-  if (next) { next.focus(); next.select(); }
-}
-
-function getInputGrid(el) {
-  const table = el.closest(".score-table");
-  const rows = Array.from(table.querySelectorAll("tbody tr.team-row"));
-  return rows.map((tr) => Array.from(tr.querySelectorAll("input:not([disabled])")));
+  const rows = e.currentTarget.querySelectorAll("tbody tr.team-row");
+  focusAdjacentInput(rows, target, e.key, "input:not([disabled])");
 }
 
 // 정렬
@@ -547,147 +373,56 @@ function getSortIcon(key) {
 // SSE로 검차 결과 실시간 반영
 watch(lastInspectionUpdate, (update) => {
   if (!update || update.year !== selectedYear.value) return;
-  invalidateAndRefreshScoreData();
-  if (update.deleted) {
-    delete inspection.value.teams[update.team_num];
-    return;
-  }
-  if (update.renumbered) {
-    if (inspection.value.teams[update.prevNum]) {
-      inspection.value.teams[update.team_num] = inspection.value.teams[update.prevNum];
-      delete inspection.value.teams[update.prevNum];
-    }
-    return;
-  }
   const { team_num, category_id, result } = update;
-  if (!inspection.value.teams[team_num]) {
-    inspection.value.teams[team_num] = { inspectors: {}, results: {} };
-  }
-  inspection.value.teams[team_num].results[category_id] = result;
+  snapshot.patch(() => {
+    inspection.value.teams[team_num] ??= { inspectors: {}, results: {} };
+    inspection.value.teams[team_num].results[category_id] = result;
+  });
 });
 
 // SSE로 검차 답변(코너웨이트) 실시간 반영
 watch(lastAnswerUpdate, (update) => {
   if (!update || update.year !== selectedYear.value) return;
-  invalidateAndRefreshScoreData();
-  if (update.deleted) {
-    delete inspection.value.teams[update.team_num];
-    if (inspection.value.cornerWeight?.teams) delete inspection.value.cornerWeight.teams[update.team_num];
-    return;
-  }
-  if (update.renumbered) {
-    if (inspection.value.teams[update.prevNum]) {
-      inspection.value.teams[update.team_num] = inspection.value.teams[update.prevNum];
-      delete inspection.value.teams[update.prevNum];
-    }
-    const cwTeams = inspection.value.cornerWeight?.teams;
-    if (cwTeams?.[update.prevNum]) {
-      cwTeams[update.team_num] = cwTeams[update.prevNum];
-      delete cwTeams[update.prevNum];
-    }
-    return;
-  }
   const { team_num, item_id, value } = update;
-
-  // 코너웨이트 항목 매칭
-  const cw = inspection.value.cornerWeight;
-  if (cw) {
+  snapshot.patch(() => {
+    const cw = inspection.value.cornerWeight;
+    if (!cw) return;
     const keyMap = { [cw.items.curb]: "curb", [cw.items.fl]: "fl", [cw.items.fr]: "fr", [cw.items.rl]: "rl", [cw.items.rr]: "rr" };
     const key = keyMap[item_id];
     if (key) {
       if (!cw.teams[team_num]) cw.teams[team_num] = {};
       cw.teams[team_num][key] = value;
     }
-  }
-
+  });
 });
 
 // SSE로 수동 점수 실시간 반영
 watch(lastManualScoreUpdate, (update) => {
   if (!update || update.year !== selectedYear.value) return;
-  invalidateAndRefreshScoreData();
-  if (update.deleted) {
-    delete manualScores.value[update.team_num];
-    return;
-  }
-  if (update.renumbered) {
-    if (manualScores.value[update.prevNum]) {
-      manualScores.value[update.team_num] = manualScores.value[update.prevNum];
-      delete manualScores.value[update.prevNum];
-    }
-    return;
-  }
   const { team_num, score_type, value } = update;
-  if (!manualScores.value[team_num]) manualScores.value[team_num] = {};
-  manualScores.value[team_num][score_type] = value;
+  snapshot.patch(() => {
+    manualScores.value[team_num] ??= {};
+    manualScores.value[team_num][score_type] = value;
+  });
 });
 
-// SSE 이벤트 후 score 스냅샷 갱신. loadData와 같은 세대를 써서
-// 나중에 완료된 이전 요청이 entries/events/energy를 되돌리지 못하게 한다.
-async function refreshEventData() {
-  const year = selectedYear.value;
-  const seq = ++scoreDataSeq;
-  try {
-    const data = await fetchScore(year);
-    if (seq !== scoreDataSeq || selectedYear.value !== year) return;
-    entries.value = data.entries;
-    inspection.value = data.inspection;
-    events.value = data.events;
-    manualScores.value = data.manualScores || {};
-    penalties.value = data.penalties || {};
-    settings.value = data.settings || {};
-    energy.value = data.energy || { teams: {}, config: {}, references: {} };
-  } catch (e) {
-    if (seq === scoreDataSeq && selectedYear.value === year) error("데이터를 가져올 수 없습니다.");
-  }
+watch(lastPenaltyUpdate, snapshot.acceptPenalty);
+watch(lastSettingUpdate, snapshot.acceptSetting);
+
+function refreshRecords(update) {
+  if (update.year == null || update.year === selectedYear.value) snapshot.refresh();
 }
+watch(lastTrafficRecordUpdate, refreshRecords);
+watch(lastEnduranceUpdate, refreshRecords);
 
-function invalidateAndRefreshScoreData() {
-  // 직접 반영한 SSE 값을 변경 전에 시작한 스냅샷이 되돌리지 못하게
-  // 진행 중인 요청을 즉시 무효화하고, 디바운스된 전체 스냅샷으로 확정한다.
-  scoreDataSeq++;
-  debounceRefresh("refresh", refreshEventData);
-}
-
-// SSE로 페널티 설정 실시간 반영
-watch(lastPenaltyUpdate, (update) => {
-  if (!update || update.year !== selectedYear.value) return;
-  const { event_type, cone_penalty, oc_penalty, start_delay } = update;
-  if (!penalties.value[event_type]) penalties.value[event_type] = {};
-  penalties.value[event_type].cone_penalty = cone_penalty;
-  penalties.value[event_type].oc_penalty = oc_penalty;
-  penalties.value[event_type].start_delay = start_delay;
-  invalidateAndRefreshScoreData(); // 내구 result는 백엔드에서 start_delay 포함 계산되므로 재로드 필요
+watch(lastEntryUpdate, update => {
+  if (update?.year !== selectedYear.value) return;
+  snapshot.refresh();
+  palette.load({ force: true });
 });
 
-// SSE로 점수 설정 실시간 반영
-watch(lastSettingUpdate, (update) => {
-  if (!update || update.year !== selectedYear.value) return;
-  const { event_type, setting_key, value } = update;
-  if (!settings.value[event_type]) settings.value[event_type] = {};
-  settings.value[event_type][setting_key] = value;
-  invalidateAndRefreshScoreData();
-});
-
-// SSE로 경기 기록 변경 시 이벤트 데이터 갱신
-watch(lastTrafficRecordUpdate, () => {
-  invalidateAndRefreshScoreData();
-});
-
-// SSE로 내구 기록 변경 시 이벤트 데이터 갱신
-watch(lastEnduranceUpdate, () => {
-  invalidateAndRefreshScoreData();
-});
-
-watch(lastPublicationUpdate, (update) => {
-  if (!update || update.year !== selectedYear.value) return;
-  publicEnabled.value = !!update.enabled;
-});
-
-// SSE 재연결 시 전체 데이터 동기화
-watch(reconnected, () => {
-  if (reconnected.value) Promise.all([loadData(), loadTypeColors()]);
-});
+watch(lastPublicationUpdate, publication.accept, { flush: "sync" });
+watch(reconnected, reload);
 
 // 카테고리 오버라이드 판별
 function isOverriddenCategory(catId) {
@@ -759,17 +494,7 @@ function getRunAdjusted(eventType, run) {
 }
 
 function getBestRunIndex(eventType, num) {
-  const runs = getAllRuns(eventType, num);
-  const pen = penalties.value[eventType] || { cone_penalty: 0, oc_penalty: 0 };
-  let bestIdx = -1;
-  let bestAdj = Infinity;
-  for (let i = 0; i < runs.length; i++) {
-    const r = runs[i];
-    if (r.status || r.result == null || r.result <= 0) continue;
-    const adj = calculateAdjustedResult(eventType, r, pen);
-    if (adj < bestAdj) { bestAdj = adj; bestIdx = i; }
-  }
-  return bestIdx;
+  return bestRunIndex(eventType, getAllRuns(eventType, num), penalties.value[eventType]);
 }
 
 function getSortedRuns(eventType, num) {
@@ -778,8 +503,8 @@ function getSortedRuns(eventType, num) {
   if (detailSortMode.value === "score") {
     const pen = penalties.value[eventType] || { cone_penalty: 0, oc_penalty: 0 };
     indexed.sort((a, b) => {
-      const aAdj = !a.status && a.result > 0 ? calculateAdjustedResult(eventType, a, pen) : Infinity;
-      const bAdj = !b.status && b.result > 0 ? calculateAdjustedResult(eventType, b, pen) : Infinity;
+      const aAdj = finishedRun(a) ? calculateAdjustedResult(eventType, a, pen) : Infinity;
+      const bAdj = finishedRun(b) ? calculateAdjustedResult(eventType, b, pen) : Infinity;
       if (aAdj === bAdj) return String(a.status || "").localeCompare(String(b.status || ""));
       return aAdj - bAdj;
     });
@@ -884,7 +609,14 @@ async function exportXlsx() {
           <span class="count-badge">{{ entryList.length }}개 팀</span>
         </div>
         <div class="publication-actions">
-          <label v-if="canManage" class="publication-toggle">
+          <button
+            v-if="publicEnabled == null"
+            class="btn btn-ghost btn-sm"
+            type="button"
+            :disabled="publicationLoading"
+            @click="publication.load()"
+          >{{ publicationLoading ? "공개 상태 확인 중" : "공개 상태 미확인 · 다시 확인" }}</button>
+          <label v-else-if="canManage" class="publication-toggle">
             <span>공개</span>
             <span class="toggle-switch">
               <input
@@ -906,7 +638,7 @@ async function exportXlsx() {
             rel="noopener noreferrer"
             title="공개 페이지 열기"
           >공개</a>
-          <button v-else type="button" class="btn btn-ghost btn-sm public-link" disabled>공개</button>
+          <button v-else-if="publicEnabled === false" type="button" class="btn btn-ghost btn-sm public-link" disabled>공개</button>
         </div>
       </div>
       <div class="card-body table-body team-table-body">
@@ -943,19 +675,12 @@ async function exportXlsx() {
               </tr>
             </thead>
             <tbody>
-              <template v-for="entry in entryList" :key="entry.num">
+              <template v-for="entry in entryList" :key="`${entry.id}/${entry.num}`">
               <tr class="team-row" :class="{ 'expanded-row': detailExpandedTeam === entry.num }" @click="handleRowClick(entry.num, $event)">
                   <td class="col-num">
-                    <div class="team-entry-summary">
-                      <div class="team-entry-summary-top">
-                        <span class="entry-num">{{ entry.num }}</span>
-                        <span v-if="entry.type" class="badge team-mobile-entry-type" :class="'badge-type-' + getTypeColor(entry.type)">{{ entry.type }}</span>
-                      </div>
-                      <span class="team-mobile-entry-univ">{{ entry.univ }}</span>
-                      <span class="team-mobile-entry-name">{{ entry.team }}</span>
-                    </div>
+                    <TeamSummary :number="entry.num" :entry="entry" :color="getTypeColor(entry?.type)" />
                   </td>
-                  <td class="col-team"><span class="entry-name">{{ entry.univ }} {{ entry.team }}</span></td>
+                  <td class="col-team"><span class="entry-name">{{ teamLabel(entry) }}</span></td>
                   <td class="col-type"><span class="badge" :class="'badge-type-' + getTypeColor(entry.type)" v-if="entry.type">{{ entry.type }}</span></td>
                   <template v-for="cat in inspection.categories" :key="'insp-'+cat.id+'-'+entry.num">
                     <!-- 이 차량 유형에 표시하지 않는 카테고리 → 빈 칸 -->
@@ -1272,44 +997,6 @@ async function exportXlsx() {
   border-radius: 12px;
   padding: 1rem 1.25rem;
   align-items: flex-end;
-}
-
-.filter-group {
-  display: flex;
-  flex-direction: column;
-  gap: 0.375rem;
-}
-
-.filter-label {
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--text-tertiary);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
-.filter-input {
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  font-size: 0.875rem;
-  background: var(--bg-input);
-  color: var(--text-primary);
-}
-
-.filter-input:focus {
-  outline: none;
-  border-color: var(--accent-primary);
-}
-
-.readonly-banner {
-  background: rgba(245, 158, 11, 0.15);
-  color: var(--accent-warning);
-  padding: 0.75rem 1rem;
-  border-radius: 8px;
-  font-weight: 600;
-  font-size: 0.875rem;
-  text-align: center;
 }
 
 .header-left {

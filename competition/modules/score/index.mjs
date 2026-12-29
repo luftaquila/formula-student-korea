@@ -1,4 +1,4 @@
-import { ENDURANCE_SQL } from "./server/store.mjs";
+import { createWriteYears } from "../../lib/year-guard.mjs";
 import { createScoreEvents } from "./server/services/events.mjs";
 import { createScoreCache } from "./server/services/cache.mjs";
 import { createScoreCalculation } from "./server/services/calculation.mjs";
@@ -43,7 +43,7 @@ export function createScoreApp(options = {}) {
 
   ensureInactiveTeamView(db);
 
-  const { scoreTeamPreflight, parseScoreYear, validateKey } = createScorePreflight({
+  const { scoreTeamPreflight, validateKey } = createScorePreflight({
     dbRun,
     db,
     logger,
@@ -83,12 +83,15 @@ export function createScoreApp(options = {}) {
    ============================================ */
   const publicScoreHtml = htmlPage("index.html", app.locals.staticRoot, { site: app.locals.site });
 
+  const write = createWriteYears({ db, logger, check: options.assertWriteYear });
+
   registerEventsRoutes({ app, logger, sseHandler, isScorePublished, handlePublicSSE });
 
   registerScoresRoutes({ app, getComputedScore, logger });
 
   registerSettingsRoutes({
     app,
+    write,
     validateKey,
     scoreTeamPreflight,
     dbRun,
@@ -99,17 +102,17 @@ export function createScoreApp(options = {}) {
 
   registerEnduranceRoutes({
     app,
+    write,
     db,
     logger,
     scoreTeamPreflight,
     dbRun,
-    ENDURANCE_SQL,
     broadcastEvent,
   });
 
   registerPublicationRoutes({
     app,
-    parseScoreYear,
+    write,
     isScorePublished,
     dbRun,
     db,
