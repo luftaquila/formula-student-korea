@@ -1,12 +1,8 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  tmpDbPath,
   makeAuthCookie,
-  createClient,
-  startServer,
-  stopServer,
-  cleanup,
+  startTestApp,
   setupTestEnv,
   testSite,
   TRUST_JWT,
@@ -18,7 +14,7 @@ import { createCalendarApp } from '../../calendar/index.mjs';
    ============================================ */
 setupTestEnv();
 
-let server, baseUrl, client, db, dbPath;
+let fixture, client;
 const studentCookie = makeAuthCookie({ email: 'student@test.com', name: 'Student', role: 'student' });
 const officialCookie = makeAuthCookie({ email: 'official@test.com', name: 'Official', role: 'official' });
 const managerCookie = makeAuthCookie({
@@ -30,19 +26,11 @@ const managerCookie = makeAuthCookie({
 const adminCookie = makeAuthCookie({ email: 'admin@test.com', name: 'Admin', role: 'admin' });
 
 before(async () => {
-  dbPath = tmpDbPath();
-  const result = createCalendarApp({ dbPath, validateUser: TRUST_JWT });
-  db = result.db;
-  const started = await startServer(result.app);
-  server = started.server;
-  baseUrl = started.baseUrl;
-  client = createClient(baseUrl);
+  fixture = await startTestApp(createCalendarApp, { validateUser: TRUST_JWT });
+  client = fixture.client;
 });
 
-after(async () => {
-  await stopServer(server);
-  cleanup(dbPath);
-});
+after(() => fixture?.close());
 
 /* ============================================
    Tests
@@ -186,19 +174,20 @@ describe('Calendar API', () => {
   });
 
   describe('CRUD operations', () => {
-    let createdId;
-
-    it('POST /api/events - creates an all-day event', async () => {
+    async function createEvent() {
       const res = await client.post('/api/events', {
         cookie: managerCookie,
         body: { title: 'Technical Inspection', start: '2026-07-15', end: '2026-07-16', allDay: true, location: 'KARA Track' },
       });
       assert.equal(res.status, 201);
-      const event = await res.json();
+      return res.json();
+    }
+
+    it('POST /api/events - creates an all-day event', async () => {
+      const event = await createEvent();
       assert.ok(event.id);
       assert.equal(event.title, 'Technical Inspection');
       assert.equal(event.location, 'KARA Track');
-      createdId = event.id;
     });
 
     it('POST /api/events - creates a timed event', async () => {
@@ -237,6 +226,7 @@ describe('Calendar API', () => {
     });
 
     it('PUT /api/events/:id - rejects start after end', async () => {
+      const { id: createdId } = await createEvent();
       const res = await client.put(`/api/events/${createdId}`, {
         cookie: managerCookie,
         body: { title: 'Backwards', start: '2026-07-20', end: '2026-07-15', allDay: true },
@@ -247,6 +237,7 @@ describe('Calendar API', () => {
     });
 
     it('PUT /api/events/:id - updates an event', async () => {
+      const { id: createdId } = await createEvent();
       const res = await client.put(`/api/events/${createdId}`, {
         cookie: managerCookie,
         body: { title: 'Updated Inspection', start: '2026-07-16', end: '2026-07-17', allDay: true },
@@ -265,6 +256,7 @@ describe('Calendar API', () => {
     });
 
     it('DELETE /api/events/:id - deletes an event', async () => {
+      const { id: createdId } = await createEvent();
       const res = await client.delete(`/api/events/${createdId}`, { cookie: managerCookie });
       assert.equal(res.status, 204);
       const again = await client.delete(`/api/events/${createdId}`, { cookie: managerCookie });
@@ -275,19 +267,12 @@ describe('Calendar API', () => {
 
 describe('iCal feed', () => {
   it('names the calendar after the configured site (docs/api.md)', async (t) => {
-    const path = tmpDbPath();
-    const created = createCalendarApp({
-      dbPath: path,
+    const started = await startTestApp(createCalendarApp, {
       validateUser: TRUST_JWT,
       site: testSite({ SITE_NAME: 'Electric, Korea; Cup' }),
     });
-    const started = await startServer(created.app);
-    t.after(async () => {
-      await stopServer(started.server);
-      created.db.close();
-      cleanup(path);
-    });
-    const siteClient = createClient(started.baseUrl);
+    t.after(started.close);
+    const siteClient = started.client;
     const { path: feedPath } = await (await siteClient.get('/api/events/subscribe', { cookie: studentCookie })).json();
     const feed = await fetch(started.baseUrl + feedPath.replace(/^\/calendar/, ''));
     assert.equal(feed.status, 200);

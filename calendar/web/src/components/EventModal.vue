@@ -1,4 +1,5 @@
 <script setup>
+import { eventFields } from "../calendar-date.js";
 import { ref, computed, onMounted, onUnmounted } from "vue";
 
 const ROLE_OPTIONS = [
@@ -19,38 +20,15 @@ const location = ref(props.event.location || "");
 const allDay = ref(props.event.allDay ?? true);
 const role = ref(props.event.calendarId || props.event.role || "official");
 
-const startDate = ref(parseDate(props.event.start));
-const startTime = ref(parseTime(props.event.start));
-const endDate = ref(parseDate(props.event.end));
-const endTime = ref(parseTime(props.event.end));
+const start = eventFields(props.event.start);
+const end = eventFields(props.event.end);
+const startDate = ref(start.date);
+const startTime = ref(start.time);
+const endDate = ref(end.date);
+const endTime = ref(end.time);
 
 const isEdit = computed(() => !!props.event.id);
 const isValid = computed(() => title.value.trim() && startDate.value && endDate.value);
-
-function parseDate(val) {
-  if (!val) return "";
-  if (/[zZ]$/.test(String(val))) {
-    const d = new Date(val);
-    if (!Number.isNaN(d.getTime())) {
-      d.setHours(d.getHours() + 9);
-      return d.toISOString().slice(0, 10);
-    }
-  }
-  return String(val).slice(0, 10);
-}
-
-function parseTime(val) {
-  if (!val) return "09:00";
-  if (/[zZ]$/.test(String(val))) {
-    const d = new Date(val);
-    if (!Number.isNaN(d.getTime())) {
-      d.setHours(d.getHours() + 9);
-      return d.toISOString().slice(11, 16);
-    }
-  }
-  const match = String(val).match(/(\d{2}:\d{2})/);
-  return match ? match[1] : "09:00";
-}
 
 function buildDateTime(date, time) {
   if (allDay.value) return date;

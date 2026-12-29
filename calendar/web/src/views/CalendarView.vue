@@ -1,5 +1,7 @@
 <script setup>
 import "temporal-polyfill/global";
+import { todayInSeoul, calendarTime as toTemporal, paddedRange, SEOUL } from "../calendar-date.js";
+import { createLatestRequest } from "@shared/browser/latest-request.js";
 import { ref, onMounted, onUnmounted } from "vue";
 import { ScheduleXCalendar } from "@schedule-x/vue";
 import { createCalendar, viewMonthGrid, viewMonthAgenda } from "@schedule-x/calendar";
@@ -11,6 +13,7 @@ import { useNotification } from "@shared/browser/useNotification.js";
 import { request } from "../api.js";
 import EventModal from "../components/EventModal.vue";
 
+const { Temporal } = globalThis;
 const { notyf } = useNotification();
 const canManage = permissionComputed("calendar.manage");
 
@@ -44,6 +47,7 @@ const ROLE_CALENDARS = {
   },
 };
 
+const rangeRequest = createLatestRequest();
 const eventsServicePlugin = createEventsServicePlugin();
 const eventModalPlugin = createEventModalPlugin();
 
@@ -51,6 +55,8 @@ const calendarApp = createCalendar({
   views: [viewMonthGrid, viewMonthAgenda],
   defaultView: window.innerWidth < 768 ? "month-agenda" : "month-grid",
   locale: "ko-KR",
+  timezone: SEOUL,
+  selectedDate: todayInSeoul(),
   monthGridOptions: { nEventsPerDay: 100 },
   firstDayOfWeek: 7,
   isDark: document.documentElement.dataset.theme === "dark",
@@ -61,8 +67,9 @@ const calendarApp = createCalendar({
       const end = toDateString(range.end);
       if (start && end) {
         loadEvents(start, end);
-        const mid = new Date((new Date(start + "T00:00:00").getTime() + new Date(end + "T00:00:00").getTime()) / 2);
-        rangeHeading.value = `${mid.getFullYear()}년 ${mid.getMonth() + 1}월`;
+        const first = Temporal.PlainDate.from(start);
+        const mid = first.add({ days: Math.floor(first.until(end).days / 2) });
+        rangeHeading.value = `${mid.year}년 ${mid.month}월`;
       }
     },
     onClickDate(date) {
@@ -90,25 +97,8 @@ function toDateString(temporal) {
   }
 }
 
-function toTemporal(dateStr) {
-  if (!dateStr) return Temporal.Now.plainDateISO();
-  const s = String(dateStr);
-  if (s.length === 10) return Temporal.PlainDate.from(s);
-  try {
-    if (/[zZ]$/.test(s)) return Temporal.Instant.from(s).toZonedDateTimeISO("Asia/Seoul");
-    return Temporal.ZonedDateTime.from(s.replace(" ", "T"));
-  } catch {
-    return Temporal.PlainDate.from(s.slice(0, 10));
-  }
-}
-
-function initHeading() {
-  const now = new Date();
-  rangeHeading.value = `${now.getFullYear()}년 ${now.getMonth() + 1}월`;
-}
-
 function openAddForDate() {
-  const d = selectedAgendaDate.value || new Date().toISOString().slice(0, 10);
+  const d = selectedAgendaDate.value || todayInSeoul().toString();
   editingEvent.value = { title: "", start: d, end: d, allDay: true, role: "official" };
   showEventModal.value = true;
 }
@@ -121,7 +111,7 @@ function formatPopupDate(event) {
   const startStr = String(event.start).slice(0, 10);
   const endStr = String(event.end).slice(0, 10);
   const opts = { year: "numeric", month: "long", day: "numeric" };
-  let result = new Date(startStr + "T00:00:00").toLocaleDateString("ko-KR", opts);
+  let result = Temporal.PlainDate.from(startStr).toLocaleString("ko-KR", opts);
 
   if (!event.allDay) {
     const st = String(event.start).match(/(\d{2}:\d{2})/);
@@ -129,7 +119,7 @@ function formatPopupDate(event) {
   }
 
   if (startStr !== endStr) {
-    result += ` ~ ${new Date(endStr + "T00:00:00").toLocaleDateString("ko-KR", opts)}`;
+    result += ` ~ ${Temporal.PlainDate.from(endStr).toLocaleString("ko-KR", opts)}`;
     if (!event.allDay) {
       const et = String(event.end).match(/(\d{2}:\d{2})/);
       if (et) result += ` ${formatTime(et[1])}`;
@@ -159,23 +149,18 @@ function openEditFromPopup(calendarEvent) {
 }
 
 async function loadEvents(start, end) {
+  const current = rangeRequest.begin();
   try {
-    // Pad range by 7 days each side to cover overflow days in month grid
-    const startDate = new Date(start + "T00:00:00");
-    startDate.setDate(startDate.getDate() - 7);
-    const timeMin = startDate.toISOString().slice(0, 10);
-    const endDate = new Date(end + "T00:00:00");
-    endDate.setDate(endDate.getDate() + 7);
-    const timeMax = endDate.toISOString().slice(0, 10);
+    const { timeMin, timeMax } = paddedRange(start, end);
     const res = await request(`/api/events?timeMin=${timeMin}&timeMax=${timeMax}`);
     const events = (await res.json()).map(e => ({
       ...e,
       start: toTemporal(e.start),
       end: toTemporal(e.end),
     }));
-    eventsServicePlugin.set(events);
+    if (current()) eventsServicePlugin.set(events);
   } catch (e) {
-    console.error("Failed to load events:", e);
+    if (current()) notyf.error("일정을 불러올 수 없습니다.");
   }
 }
 
@@ -247,15 +232,16 @@ onMounted(() => {
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
   window.addEventListener("resize", onResize);
 
-  const now = new Date();
-  const start = new Date(now.getFullYear(), now.getMonth() - 1, 1).toISOString().slice(0, 10);
-  const end = new Date(now.getFullYear(), now.getMonth() + 2, 0).toISOString().slice(0, 10);
-  loadEvents(start, end);
-
-  initHeading();
+  if (!rangeHeading.value) {
+    const today = todayInSeoul();
+    const first = today.with({ day: 1 });
+    rangeHeading.value = `${today.year}년 ${today.month}월`;
+    loadEvents(first.subtract({ months: 1 }), first.add({ months: 2 }).subtract({ days: 1 }));
+  }
 });
 
 onUnmounted(() => {
+  rangeRequest.invalidate();
   themeObserver.disconnect();
   window.removeEventListener("resize", onResize);
 });

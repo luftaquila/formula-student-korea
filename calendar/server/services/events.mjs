@@ -13,14 +13,15 @@ export function createEventService({ canonicalAudience, logger, ALLOWED_EVENT_RO
     };
   }
 
-  function validDateParts(year, month, day, hour = 0, minute = 0) {
-    const d = new Date(Date.UTC(year, month - 1, day, hour, minute));
+  function validDateParts(year, month, day, hour = 0, minute = 0, second = 0) {
+    const d = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
     return (
       d.getUTCFullYear() === year &&
       d.getUTCMonth() === month - 1 &&
       d.getUTCDate() === day &&
       d.getUTCHours() === hour &&
-      d.getUTCMinutes() === minute
+      d.getUTCMinutes() === minute &&
+      d.getUTCSeconds() === second
     );
   }
 
@@ -54,7 +55,7 @@ export function createEventService({ canonicalAudience, logger, ALLOWED_EVENT_RO
     if (!dateTime) return null;
     const [, yy, mo, dd, hh, mi, ss = "00", zone = ""] = dateTime;
     const [y, m, d, hour, minute] = [Number(yy), Number(mo), Number(dd), Number(hh), Number(mi)];
-    if (!validDateParts(y, m, d, hour, minute)) return null;
+    if (!validDateParts(y, m, d, hour, minute, Number(ss))) return null;
     return allDay ? `${yy}-${mo}-${dd}` : toUtcIso({ yy, mo, dd, hh, mi, ss, zone });
   }
 
