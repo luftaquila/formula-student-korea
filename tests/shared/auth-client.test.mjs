@@ -6,7 +6,7 @@ import { setupTestEnv } from "../helpers/test-utils.mjs";
 setupTestEnv();
 
 const user = { id: 41, role: "official", realname: "Lee", permissions: ["score.operate"], accessRevision: 2 };
-const device = { id: 22, name: "Kiosk", scope: "kiosk.queue.register" };
+const device = { id: "d4f6b72a-20e9-4856-aa16-456d23e9e7d1", name: "Kiosk", scope: "kiosk.queue.register" };
 
 for (const [kind, factory, body] of [
   ["human", createRemoteUserValidator, user],
@@ -17,7 +17,7 @@ for (const [kind, factory, body] of [
     let data = body;
     t.mock.method(globalThis, "fetch", async () => Response.json(data, { status }));
     const validate = factory();
-    assert.equal((await validate("subject")).valid, true);
+    assert.deepEqual(await validate("subject"), { valid: true, ...body });
     for (status of [201, 202, 500]) {
       const result = await validate("subject");
       assert.equal(result.valid, false, `status ${status}`);
@@ -27,7 +27,11 @@ for (const [kind, factory, body] of [
     const missing = await validate("subject");
     assert.ok(!missing.valid && !missing.transient);
     status = 200;
-    for (data of [{}, { ...body, id: 0 }, kind === "human" ? { ...body, role: null } : { ...body, scope: "admin" }]) {
+    for (data of [
+      {}, { ...body, id: 0 }, { ...body, id: " " },
+      { ...body, id: kind === "human" ? device.id : user.id },
+      kind === "human" ? { ...body, role: null } : { ...body, scope: "admin" },
+    ]) {
       const malformed = await validate("subject");
       assert.ok(!malformed.valid && malformed.transient);
     }

@@ -117,7 +117,7 @@ test("contact drag cleans up pointer capture, events and scrolling on cancel, fa
     addEventListener(type, fn) { this.hooks.set(type, fn); },
     removeEventListener(type, fn) { if (this.hooks.get(type) === fn) this.hooks.delete(type); },
   });
-  const handle = {
+  const tbody = {
     ...listeners(), setPointerCapture(id) { this.captured = id; },
     hasPointerCapture(id) { return this.captured === id; },
     releasePointerCapture() { this.captured = null; },
@@ -143,9 +143,11 @@ test("contact drag cleans up pointer capture, events and scrolling on cancel, fa
   const contacts = scope.run(() => useOpsContacts({ users, notyf: { error: e => errors.push(e) }, request }));
   await contacts.fetchOpsDisplay();
   const ids = () => contacts.opsDisplayUsers.value.map(user => user.id);
+  const handle = { closest: selector => selector === "tbody" ? tbody : null };
   const event = { currentTarget: handle, pointerId: 9, preventDefault() {}, clientX: 50, clientY: 2 };
   function drag() {
     contacts.startOpsDrag(event, 1);
+    assert.equal(tbody.captured, event.pointerId);
     window.hooks.get("pointermove")({ ...event, pointerId: 7 });
     assert.deepEqual(ids(), [1, 2]);
     window.hooks.get("pointermove")(event);
@@ -153,14 +155,14 @@ test("contact drag cleans up pointer capture, events and scrolling on cancel, fa
     assert.equal(frames.size, 1);
   }
   function checkIdle() {
-    assert.equal(window.hooks.size + handle.hooks.size + frames.size, 0);
-    assert.equal(handle.captured, null);
+    assert.equal(window.hooks.size + tbody.hooks.size + frames.size, 0);
+    assert.equal(tbody.captured, null);
     assert.equal(contacts.opsDragUserId.value, null);
     assert.equal(contacts.opsOrderSaving.value, false);
   }
   for (const type of ["pointercancel", "blur", "lostpointercapture"]) {
     drag();
-    (handle.hooks.get(type) || window.hooks.get(type))(event);
+    (tbody.hooks.get(type) || window.hooks.get(type))(event);
     checkIdle();
     assert.deepEqual(ids(), [1, 2]);
   }

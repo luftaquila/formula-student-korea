@@ -36,7 +36,7 @@ export function useContactDrag({ order, saving, persist, onStart }) {
   }
 
   function release() {
-    const { handle, id } = pointer;
+    const { tbody, id } = pointer;
     pointer = null;
     opsDragUserId.value = null;
     if (frame !== null) cancelAnimationFrame(frame);
@@ -45,8 +45,8 @@ export function useContactDrag({ order, saving, persist, onStart }) {
     window.removeEventListener("pointerup", finish);
     window.removeEventListener("pointercancel", cancel);
     window.removeEventListener("blur", cancel);
-    handle.removeEventListener("lostpointercapture", cancel);
-    if (handle.hasPointerCapture(id)) handle.releasePointerCapture(id);
+    tbody.removeEventListener("lostpointercapture", cancel);
+    if (tbody.hasPointerCapture(id)) tbody.releasePointerCapture(id);
   }
 
   function cancel(event) {
@@ -65,17 +65,18 @@ export function useContactDrag({ order, saving, persist, onStart }) {
   function startOpsDrag(event, userId) {
     if (saving.value || pointer || (event.pointerType === "mouse" && event.button !== 0)) return;
     event.preventDefault();
-    const handle = event.currentTarget;
-    try { handle.setPointerCapture(event.pointerId); }
-    catch { return; } // The pointer might have already been released.
+    // Vue가 행을 옮길 때 버튼의 포인터 캡처가 풀리므로 고정된 tbody에서 캡처한다.
+    const tbody = event.currentTarget.closest("tbody");
+    try { tbody.setPointerCapture(event.pointerId); }
+    catch { return; } // 이미 포인터를 놓은 경우
     onStart();
     opsDragUserId.value = userId;
-    pointer = { id: event.pointerId, handle, x: event.clientX, y: event.clientY, original: [...order.value] };
+    pointer = { id: event.pointerId, tbody, x: event.clientX, y: event.clientY, original: [...order.value] };
     window.addEventListener("pointermove", move, { passive: false });
     window.addEventListener("pointerup", finish);
     window.addEventListener("pointercancel", cancel);
     window.addEventListener("blur", cancel);
-    handle.addEventListener("lostpointercapture", cancel);
+    tbody.addEventListener("lostpointercapture", cancel);
   }
 
   onScopeDispose(cancel);

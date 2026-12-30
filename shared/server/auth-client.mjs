@@ -14,13 +14,13 @@ async function authJson(path, { token, timeout = 3000, fetchFn = fetch } = {}) {
   return response.json();
 }
 
-const isId = (value) => Number.isSafeInteger(value) && value > 0;
+const isUserId = (value) => Number.isSafeInteger(value) && value > 0;
 
 export function createRemoteUserValidator() {
   return async (email) => {
     try {
       const data = await authJson(`/users/access/${encodeURIComponent(email)}`);
-      if (!isId(data?.id) || !isHumanRole(data.role) ||
+      if (!isUserId(data?.id) || !isHumanRole(data.role) ||
           !Array.isArray(data.permissions) || !data.permissions.every((p) => typeof p === "string") ||
           !Number.isSafeInteger(data.accessRevision) || data.accessRevision < 0 ||
           typeof data.realname !== "string") throw new Error("Invalid Auth access response");
@@ -40,7 +40,8 @@ export function createRemoteDeviceValidator() {
     if (!token) return { valid: false };
     try {
       const data = await authJson("/devices/validate", { token });
-      if (!isId(data?.id) || !DEVICE_SCOPES.includes(data.scope) || typeof data.name !== "string") {
+      if (typeof data?.id !== "string" || !data.id.trim() ||
+          !DEVICE_SCOPES.includes(data.scope) || typeof data.name !== "string") {
         throw new Error("Invalid Auth device response");
       }
       return { valid: true, id: data.id, name: data.name, scope: data.scope };
@@ -54,7 +55,7 @@ export function createRemoteDeviceValidator() {
 export async function fetchInternalUsers(fetchFn) {
   const users = await authJson("/internal/users", { fetchFn, timeout: 5000 });
   if (!Array.isArray(users) || !users.every((user) =>
-    isId(user?.id) && typeof user.email === "string" && user.email.trim() &&
+    isUserId(user?.id) && typeof user.email === "string" && user.email.trim() &&
     isHumanRole(user.role) && [0, 1].includes(user.active) &&
     ["name", "realname", "phone"].every((key) => user[key] == null || typeof user[key] === "string")
   )) throw new Error("Invalid Auth user directory");
