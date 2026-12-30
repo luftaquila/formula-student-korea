@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   startDocuments,
+  createSession,
+  submitPdf,
   mapStudent,
   chiefCookie,
   studentCookie,
@@ -97,6 +99,55 @@ describe("Session policy consistency", () => {
 describe('Session update - team removal cleanup', () => {
   let cleanupSessionId;
 
+  async function review(id) {
+    const response = await client.get(`/api/admin/sessions/${id}/status`, { cookie: chiefCookie });
+    const { session, status } = await response.json();
+    const expectedTeams = Object.fromEntries(status.map(t => [
+      t.team_num, { team_id: t.team_id, submission_id: t.submission?.id ?? null },
+    ]));
+    return { ...session, teams: status.map(t => t.team_num), expectedTeams };
+  }
+
+  it('requires confirmation of the latest submission before removing a team', async () => {
+    const id = await createSession(client, { teams: [1, 3] });
+    const save = body => client.put(`/api/admin/sessions/${id}`, { cookie: chiefCookie, body });
+    const empty = await review(id);
+    const first = await submitPdf(fixture, id);
+    const remove = { ...empty, teams: [3], notice: 'stale' };
+    assert.equal((await save(remove)).status, 409);
+    assert.equal((await save({ ...remove, expectedTeams: undefined })).status, 409);
+    const seen = await review(id);
+    assert.equal(seen.notice, '');
+    assert.equal(seen.expectedTeams[1].submission_id, first);
+    const second = await submitPdf(fixture, id);
+    assert.equal((await save({ ...seen, teams: [3] })).status, 409);
+    const files = db.prepare(`
+      SELECT storage_dir, stored_name FROM submission s JOIN submission_file f ON s.id = f.submission_id
+      WHERE session_id = ? ORDER BY s.id
+    `).all(id).map(row => path.join(uploadsDir, row.storage_dir, row.stored_name));
+    assert.equal(files.length, 2);
+    assert.ok(files.every(file => fs.existsSync(file)));
+    assert.equal((await save({ ...seen, notice: 'keep both teams' })).status, 200);
+    const current = await review(id);
+    assert.equal(current.expectedTeams[1].submission_id, second);
+    assert.equal((await save({ ...current, teams: [3] })).status, 200);
+    assert.ok(files.every(file => !fs.existsSync(file)));
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM submission WHERE session_id=?').get(id).n, 0);
+  });
+
+  it('rejects a stale roster even on a notice-only edit and detects a reused number', async () => {
+    const id = await createSession(client, { teams: [3] });
+    const save = body => client.put(`/api/admin/sessions/${id}`, { cookie: chiefCookie, body });
+    const before = await review(id);
+    assert.equal((await save({ ...before, teams: [1, 3] })).status, 200);
+    const submitted = await submitPdf(fixture, id);
+    assert.equal((await save({ ...before, notice: 'stale' })).status, 409);
+    const current = await review(id);
+    current.expectedTeams[1].team_id = 99;
+    assert.equal((await save({ ...current, teams: [3] })).status, 409);
+    assert.equal((await review(id)).expectedTeams[1].submission_id, submitted);
+  });
+
   it('removes submissions when team is removed from session', async () => {
     // Create a new student mapping for team 3
     await client.post('/api/admin/student-teams', {
@@ -143,6 +194,7 @@ describe('Session update - team removal cleanup', () => {
         late_end_at: '',
         max_file_size: 52428800,
         teams: [1], // removed team 3
+        expectedTeams: (await review(cleanupSessionId)).expectedTeams,
         allowed_extensions: '',
       },
     });

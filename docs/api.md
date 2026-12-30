@@ -558,9 +558,9 @@ remain ordinary inspection columns.
 | GET | `/admin/sessions/summary` | `documents.operate` | `?year=` (required) | `[{ id, name, end_at, late_end_at, teams }]` | Only target team numbers are keys. Values are null for missing submissions or the latest `{ submitted_at, is_late }` |
 | GET | `/admin/sessions` | `documents.operate` | `?year=` | `[{ id, name, notice, start_at, end_at, ... }]` | All sessions |
 | POST | `/admin/sessions` | `documents.manage` | `{ name, notice?, start_at, end_at, late_end_at?, max_file_size?, allowed_extensions?, year, teams: [int] }` | `{ id }` | Create session |
-| PUT | `/admin/sessions/:id` | `documents.manage` | `{ name, notice?, start_at, end_at, late_end_at?, max_file_size?, allowed_extensions?, teams: [int] }` | 200 | Update session (cleans up removed teams' submissions) |
+| PUT | `/admin/sessions/:id` | `documents.manage` | `{ name, notice?, start_at, end_at, late_end_at?, max_file_size?, allowed_extensions?, teams: [int], expectedTeams? }` | 200 | `expectedTeams` maps every original team number to `{ team_id, submission_id }` from the status response (latest submission ID or null). Required for removals. A changed roster or a new submission for a removed team returns 409 before any deletion. Confirmed removal deletes all retained submissions and files for that team. |
 | DELETE | `/admin/sessions/:id` | `documents.manage` | — | 200 | Delete session + all files |
-| GET | `/admin/sessions/:id/status` | `documents.operate` | — | `{ session, status: [{ team_num, submission, files, prevSubmission, prevFiles, submissionCount }] }` | Per-team submission status (`submissionCount` = 누적 제출 횟수, 직전 1건은 `prevSubmission`) |
+| GET | `/admin/sessions/:id/status` | `documents.operate` | — | `{ session, status: [{ team_num, team_id, submission, files, prevSubmission, prevFiles, submissionCount }] }` | Per-team submission status (`submissionCount` = 누적 제출 횟수, 직전 1건은 `prevSubmission`) |
 | GET | `/admin/submissions/:subId/files/:fileId` | `documents.operate` | — | File stream | Admin file download (PDF/text/image/AV → `inline`, other → `attachment`) |
 | GET | `/admin/submissions/:subId/zip` | `documents.operate` | — | ZIP stream | 제출물 전체 zip 다운로드 (팀 라벨 포함 파일명) |
 | GET | `/admin/sessions/:id/archive` | `documents.operate` | — | ZIP stream | 세션 전체 아카이브 (팀별 폴더 구조) |

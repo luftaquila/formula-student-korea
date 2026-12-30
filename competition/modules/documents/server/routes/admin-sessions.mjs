@@ -128,6 +128,10 @@ export function registerAdminSessionsRoutes({
     res.status(201).json(txResult.result);
   });
 
+  function sessionTeams(id) {
+    return db.prepare("SELECT team_num, team_id FROM session_team WHERE session_id = ? ORDER BY team_num").all(id);
+  }
+
   // PUT /api/admin/sessions/:id - 세션 수정
   app.put("/api/admin/sessions/:id", write.stored("session"), (req, res) => {
     const id = Number(req.params.id);
@@ -136,19 +140,10 @@ export function registerAdminSessionsRoutes({
       target: `session:${id}`,
       phase: "session_preflight",
       message: "세션을 확인할 수 없습니다.",
-      lookup: () => {
-        const session = db.prepare("SELECT * FROM session WHERE id = ?").get(id);
-        const oldTeams = session
-          ? db
-              .prepare("SELECT team_num FROM session_team WHERE session_id = ? ORDER BY team_num")
-              .all(id)
-              .map((row) => row.team_num)
-          : [];
-        return { session, oldTeams };
-      },
+      lookup: () => db.prepare("SELECT * FROM session WHERE id = ?").get(id),
     });
     if (!preflight.ok) return;
-    const { session, oldTeams } = preflight.value;
+    const session = preflight.value;
     if (!session) {
       logger.warn(
         req,
@@ -168,38 +163,43 @@ export function registerAdminSessionsRoutes({
     if (policy.error) return res.status(400).send(policy.error);
     const { name, notice, start: nStart, end: nEnd, late: nLateEnd, teams, maxSize, exts } = policy;
 
-    const removedSubmissions = [];
+    const { expectedTeams } = req.body;
     const txResult = dbRun(() => {
       const tx = db.transaction(() => {
+        const current = sessionTeams(id);
+        const kept = new Set(teams);
+        const removed = current.filter(t => !kept.has(t.team_num));
+        if (expectedTeams !== undefined || removed.length) {
+          if (!expectedTeams || Object.keys(expectedTeams).length !== current.length ||
+              current.some(t => expectedTeams[t.team_num]?.team_id !== t.team_id)) {
+            return { conflict: "session_teams_changed" };
+          }
+        }
+
+        // Each upload creates a new ID. Only submissions about to be deleted need confirmation.
+        const removedSubmissions = [];
+        for (const { team_num } of removed) {
+          const subs = db.prepare(
+            "SELECT id, session_id, team_num, storage_dir FROM submission WHERE session_id = ? AND team_num = ? ORDER BY id DESC",
+          ).all(id, team_num);
+          if ((subs[0]?.id ?? null) !== expectedTeams[team_num].submission_id) {
+            return { conflict: "submission_changed", team_num };
+          }
+          removedSubmissions.push(...subs);
+        }
+
         db.prepare(
           "UPDATE session SET name = ?, notice = ?, start_at = ?, end_at = ?, late_end_at = ?, max_file_size = ?, allowed_extensions = ? WHERE id = ?",
         ).run(name, notice, nStart, nEnd, nLateEnd, maxSize, exts, id);
 
-        const newTeamsSet = new Set(teams);
-
-        // 제거되는 팀의 제출물 정리
-        for (const oldTeam of oldTeams) {
-          if (!newTeamsSet.has(oldTeam)) {
-            const subs = db
-              .prepare(
-                "SELECT id, session_id, team_num, storage_dir FROM submission WHERE session_id = ? AND team_num = ?",
-              )
-              .all(id, oldTeam);
-            if (subs.length)
-              db.prepare("DELETE FROM submission WHERE session_id = ? AND team_num = ?").run(
-                id,
-                oldTeam,
-              );
-            if (subs.length) removedSubmissions.push(...subs);
-          }
-        }
-
+        for (const sub of removedSubmissions) db.prepare("DELETE FROM submission WHERE id = ?").run(sub.id);
         db.prepare("DELETE FROM session_team WHERE session_id = ?").run(id);
         const teamStmt = db.prepare(
           "INSERT INTO session_team (session_id, team_num) VALUES (?, ?)",
         );
         for (const t of teams) teamStmt.run(id, t);
         scheduleSessionNotifications(id, nStart, nEnd);
+        return { oldTeams: current.map(t => t.team_num), removedSubmissions };
       });
       return tx();
     });
@@ -212,6 +212,12 @@ export function registerAdminSessionsRoutes({
         name,
       );
       return res.status(txResult.status).send(txResult.error);
+    }
+
+    const { conflict, team_num, oldTeams, removedSubmissions } = txResult.result;
+    if (conflict) {
+      logger.warn(req, "session.update", { error: conflict, session_id: id, team_num }, name);
+      return res.status(409).send("대상 팀 또는 제출물이 변경되었습니다. 새로고침 후 다시 확인하세요.");
     }
 
     // 트랜잭션 성공 후 디스크 파일 정리
@@ -334,9 +340,7 @@ export function registerAdminSessionsRoutes({
     const session = db.prepare("SELECT * FROM session WHERE id = ?").get(id);
     if (!session) return res.status(404).send("세션을 찾을 수 없습니다.");
 
-    const teams = db
-      .prepare("SELECT team_num FROM session_team WHERE session_id = ? ORDER BY team_num")
-      .all(id);
+    const teams = sessionTeams(id);
 
     const submissions = db
       .prepare(
@@ -395,6 +399,7 @@ export function registerAdminSessionsRoutes({
       const submissionCount = sub ? sub.attempt_no || 1 : 0;
       return {
         team_num: t.team_num,
+        team_id: t.team_id,
         submission: sub,
         files,
         prevSubmission: prevSub,
