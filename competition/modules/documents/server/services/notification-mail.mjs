@@ -1,6 +1,4 @@
-function escapeHtml(str) {
-  return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
+import { escapeHtml } from "../../../../../shared/common/escape-html.js";
 
 function teamHeaderHtml(teamNum, entries) {
   const entry = entries[teamNum];
@@ -12,7 +10,7 @@ function teamHeaderHtml(teamNum, entries) {
 
 export function scheduledMail(site, toKST, n, teamNum, entries) {
   const siteName = escapeHtml(site.name);
-  const url = site.publicUrl;
+  const url = escapeHtml(site.publicUrl);
   const deadlineInfo = n.late_end_at
     ? `제출 마감: ${toKST(n.end_at)} (KST)<br>지각 마감: ${toKST(n.late_end_at)} (KST)`
     : `제출 마감: ${toKST(n.end_at)} (KST)`;
@@ -63,7 +61,7 @@ export function assignmentMail(site, toKST, openSessions, teamNum, entries) {
   const siteName = escapeHtml(site.name);
   const teamHeader = teamHeaderHtml(teamNum, entries);
 
-  const url = site.publicUrl;
+  const url = escapeHtml(site.publicUrl);
   const sessionList = openSessions
     .map((s) => {
       const safeName = escapeHtml(s.name);

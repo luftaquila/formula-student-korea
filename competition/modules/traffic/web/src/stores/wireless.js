@@ -1,4 +1,4 @@
-import { normalizeRecordName } from "../../../lib/record-name.mjs";
+import { normalizeRecordName } from "@lib/record-name.mjs";
 import { createWirelessEventBuffer } from "@lib/wireless-event-buffer.mjs";
 import { defineStore } from "pinia";
 import { ref, reactive, computed, watch, onScopeDispose } from "vue";
@@ -43,8 +43,7 @@ import { MASTER_TICKS_PER_MS, healthyCapture } from "@lib/wireless-protocol.mjs"
 const TICKS_PER_MS = Number(MASTER_TICKS_PER_MS);
 const DEFAULT_DEBOUNCE_MS = 300;
 const WIRELESS_EVENTS = Object.keys(EVENT_TYPE);
-// Keep fractional milliseconds until an interval is complete. Rounding absolute
-// endpoints independently can move a single interval by a full millisecond.
+// 시작과 끝을 각각 반올림하면 1ms 차이가 날 수 있어 경과 시간을 구한 뒤 반올림한다.
 const tickToMs = (t) => Number(t || 0) / TICKS_PER_MS;
 
 function makeSlot() {
@@ -226,8 +225,8 @@ export const useWirelessStore = defineStore("wireless", () => {
   function handleWirelessEvent(ev) {
     if (!healthyCapture(ev)) return;
     eventBuffer.add(ev);
-    // Apply the session synchronously: Vue's watcher may still be queued when
-    // the next SSE edge arrives. Replay only after activateGreen has run.
+    // 다음 SSE가 Vue 감시자보다 먼저 실행될 수 있어 세션을 즉시 적용한다.
+    // 센서 이벤트는 activateGreen 이후에 재생한다.
     applyAllSessions();
   }
   function routeWirelessEvent(ev, eventType) {
@@ -385,9 +384,8 @@ export const useWirelessStore = defineStore("wireless", () => {
     if (missing.length) {
       notyf.open({ type: "warning", message: `센서 미할당: ${missing.map((r) => ROLE_LABEL[r] || r).join(", ")}` });
     }
-    // The server obtains a fresh master capture before opening the run.
-    // team·event_name을 arm 본문에 실어 bind-at-arm: /select POST와의 도착 순서 레이스와
-    // 무관하게 서버가 arm 시점 귀속을 고정한다(서버 엔진이 run.bound로 사용).
+    // 서버는 계측 시작 직전에 마스터 시각을 새로 읽는다.
+    // /select 도착 순서와 무관하게 팀과 경기명을 확정하도록 arm 요청에 함께 보낸다.
     const before = sessions.value?.[EVENT_TYPE[mode]];
     try {
       const session = await armWirelessEvent({ event_type: EVENT_TYPE[mode], action: "start", team: team || null, event_name: eventName || null });
