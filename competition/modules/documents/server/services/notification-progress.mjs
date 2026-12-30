@@ -14,7 +14,7 @@ export async function deliverScheduled(db, logger, notification, recipients, cur
   for (const { email, team_num } of recipients) {
     if (delivered.has(email) || !eligible(team_num, email)) continue;
     const latest = current();
-    if (latest?.scheduled_at !== notification.scheduled_at) return;
+    if (latest?.scheduled_at !== notification.scheduled_at) break;
     let result;
     try {
       result = await send(latest, email, team_num);
@@ -27,22 +27,30 @@ export async function deliverScheduled(db, logger, notification, recipients, cur
       });
       continue;
     }
-    // The next recipient may throw or the process may stop between sends.
+    // 발송이 중단돼도 다음 시도에서 같은 수신자에게 다시 보내지 않도록 바로 저장한다.
     delivered.add(email);
-    if (remember.run(JSON.stringify([...delivered]), id).changes !== 1) return;
+    if (remember.run(JSON.stringify([...delivered]), id).changes !== 1) break;
   }
 
-  // A session (including its target list) may have changed during the send.
-  if (current()?.scheduled_at !== notification.scheduled_at) return;
+  // 발송 중 예약이 바뀌면 기존 발송 실패만 기록하고 새 예약의 시도 횟수는 유지한다.
+  if (current()?.scheduled_at !== notification.scheduled_at) {
+    if (failed.length) {
+      logger.warn(null, action, {
+        error: "partial_send", notificationId: id, scheduledAt: notification.scheduled_at,
+        sent: delivered.size, failed,
+      }, name);
+    }
+    return;
+  }
   const remaining = scheduledRecipients(db, notification).filter(row => !delivered.has(row.email));
   const attempts = notification.attempts + Number(failed.length > 0);
   const complete = remaining.length === 0;
-  const exhausted = attempts >= MAX_ATTEMPTS;
+  const exhausted = !complete && attempts >= MAX_ATTEMPTS;
   db.prepare("UPDATE scheduled_notification SET sent = ?, attempts = ? WHERE id = ?")
     .run(Number(complete || exhausted), attempts, id);
-  if (complete) {
-    logger.log(null, action, { recipientCount: delivered.size }, name);
-  } else if (failed.length) {
+  if (complete) logger.log(null, action, { recipientCount: delivered.size }, name);
+  // 발송 도중 마지막 대상이 제출을 마쳐도 이미 발생한 전송 실패는 남긴다.
+  if (failed.length) {
     logger.warn(null, action, {
       error: exhausted ? "gave_up_after_max_attempts" : "partial_send",
       ...(failed.some(entry => entry.uncertain) ? { notificationId: id } : {}),

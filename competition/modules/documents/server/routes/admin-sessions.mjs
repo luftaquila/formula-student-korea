@@ -31,23 +31,30 @@ export function registerAdminSessionsRoutes({
     res.json(sessions);
   });
 
-  // Membership is explicit. A null submission is different from an absent team.
+  // 제출 대상 중 미제출 팀은 null로 표시하고, 대상이 아닌 팀은 제외한다.
   app.get("/api/admin/sessions/summary", (req, res) => {
     const year = validateYear(req.query.year);
     if (!year.valid) return res.status(400).send(year.error);
-    const rows = db.prepare(`
-      SELECT s.id, s.name, s.end_at, s.late_end_at, t.team_num, sub.submitted_at, sub.is_late
-      FROM session s
-      LEFT JOIN session_team t ON t.session_id = s.id
-      LEFT JOIN submission sub ON sub.id = (
-        SELECT id FROM submission WHERE session_id = s.id AND team_num = t.team_num
-        ORDER BY id DESC LIMIT 1
-      )
-      WHERE s.year = ?
-      ORDER BY s.created_at DESC, s.id, t.team_num
-    `).all(year.value);
+    const result = auditedLookup(req, res, {
+      action: "session.summary",
+      target: String(year.value),
+      phase: "summary_lookup",
+      message: "서류 제출 현황을 조회할 수 없습니다.",
+      lookup: () => db.prepare(`
+        SELECT s.id, s.name, s.end_at, s.late_end_at, t.team_num, sub.submitted_at, sub.is_late
+        FROM session s
+        LEFT JOIN session_team t ON t.session_id = s.id
+        LEFT JOIN submission sub ON sub.id = (
+          SELECT id FROM submission WHERE session_id = s.id AND team_num = t.team_num
+          ORDER BY id DESC LIMIT 1
+        )
+        WHERE s.year = ?
+        ORDER BY s.created_at DESC, s.id, t.team_num
+      `).all(year.value),
+    });
+    if (!result.ok) return;
     const summaries = new Map();
-    for (const { team_num, submitted_at, is_late, ...session } of rows) {
+    for (const { team_num, submitted_at, is_late, ...session } of result.value) {
       if (!summaries.has(session.id)) summaries.set(session.id, { ...session, teams: {} });
       if (team_num != null) {
         summaries.get(session.id).teams[team_num] = submitted_at == null ? null : { submitted_at, is_late };

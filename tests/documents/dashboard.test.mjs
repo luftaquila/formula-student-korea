@@ -90,6 +90,18 @@ describe("Year-scoped dashboard", () => {
     assert.equal((await isolated.get("/api/admin/sessions/summary?year=2026", { cookie: studentCookie })).status, 403);
   });
 
+  it("audits a failed summary query for the requested year without exposing the database error", async () => {
+    service.db.exec("DROP TABLE session_team");
+    const response = await isolated.get("/api/admin/sessions/summary?year=" + year, { cookie: documentsOperatorCookie });
+    assert.equal(response.status, 500);
+    const warnings = service.db.prepare(`
+      SELECT target, detail FROM logs WHERE action = 'session.summary' AND level = 'warn'
+    `).all();
+    assert.deepEqual(warnings.map(row => row.target), [String(year)]);
+    assert.match(JSON.parse(warnings[0].detail).error, /session_team/);
+    assert.doesNotMatch(await response.text(), /session_team|<html/i);
+  });
+
   it("keeps partial delivery state after a notice edit and does not re-queue completed reminders", async () => {
     const scheduled = () => service.db.prepare("SELECT * FROM scheduled_notification WHERE session_id=? ORDER BY id").all(sid);
     service.db.prepare(`UPDATE scheduled_notification SET sent_recipients='["done@test.com"]',

@@ -170,6 +170,40 @@ test("opening notices recheck the schedule and deadline between sessions and rec
   assert.deepEqual(calls.slice(3).map(({ email }) => email), ["3@example.invalid"]);
 });
 
+test("postponing an opening during a failed send preserves the warning and the new schedule", async t => {
+  const dir = temporary(t);
+  const year = currentCompetitionYear();
+  const later = "2099-01-01T00:00:00.000Z";
+  const end = "2099-01-02T00:00:00.000Z";
+  const app = createDocumentsApp({
+    dbPath: path.join(dir, "test.db"), uploadsDir: path.join(dir, "uploads"), enableNotificationScheduler: false,
+    teamStore: { moduleEntries: () => ({}) },
+    sendNotificationEmail: async () => {
+      db.prepare("UPDATE session SET start_at = ? WHERE id = 1").run(later);
+      schedule(1, later, end);
+      return { ok: false, error: "provider timeout", uncertain: true };
+    },
+  });
+  const { db } = app;
+  t.after(async () => { await app.drain(); db.close(); });
+  const schedule = createNotificationSchedule({ db, ...createDocumentDates() });
+  db.prepare(`INSERT INTO session(name,start_at,end_at,late_end_at,year,created_by)
+    VALUES ('Test','2000-01-01',?,'',?,'test')`).run(end, year);
+  db.exec("INSERT INTO session_team(session_id,team_num) VALUES (1,1)");
+  db.prepare("INSERT INTO student_team(email,team_num,year) VALUES ('1@example.invalid',1,?)").run(year);
+  schedule(1, "2000-01-01", end);
+
+  await app.processScheduledNotifications();
+  assert.deepEqual(db.prepare(`
+    SELECT scheduled_at, sent, attempts FROM scheduled_notification WHERE type = 'session_open'
+  `).get(), { scheduled_at: later, sent: 0, attempts: 0 });
+  const warnings = db.prepare("SELECT detail FROM logs WHERE action = 'schedule.session_open' AND level = 'warn'").all();
+  assert.equal(warnings.length, 1);
+  assert.deepEqual(JSON.parse(warnings[0].detail).failed, [
+    { email: "1@example.invalid", error: "provider timeout", uncertain: true },
+  ]);
+});
+
 test("deadline reminders include all targets at three hours and recheck outstanding submissions at one hour", async t => {
   const dir = temporary(t);
   const year = currentCompetitionYear();
@@ -180,7 +214,11 @@ test("deadline reminders include all targets at three hours and recheck outstand
     teamStore: { moduleEntries: () => ({}) },
     sendNotificationEmail: async (subject, html, email) => {
       calls.push(email);
-      if (insertDuringSend && email === "1@example.invalid") submit(2);
+      if (insertDuringSend && email === "1@example.invalid") {
+        submit(1);
+        submit(2);
+        return { ok: false, error: "provider rejected reminder" };
+      }
       return { ok: true };
     },
   });
@@ -204,6 +242,10 @@ test("deadline reminders include all targets at three hours and recheck outstand
     await app.processScheduledNotifications();
     assert.deepEqual(calls, ["1@example.invalid"]);
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM scheduled_notification WHERE sent = 1").get().n, 2);
+    const warnings = db.prepare("SELECT detail FROM logs WHERE action = 'schedule.deadline_1h' AND level = 'warn'").all();
+    assert.deepEqual(warnings.map(row => JSON.parse(row.detail).failed), [
+      [{ email: "1@example.invalid", error: "provider rejected reminder" }],
+    ]);
   } finally {
     await app.drain();
     db.close();
