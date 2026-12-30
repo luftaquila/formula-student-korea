@@ -5,6 +5,7 @@ import { ref, onMounted, onBeforeUnmount, computed, watch, nextTick } from "vue"
 import { useRouter } from "vue-router";
 import { fetchEntries, fetchEntryYears, fetchSheetSummary, fetchVehicleTypes } from "../api";
 import { useNotification } from "@shared/browser/useNotification.js";
+import { useSheetSummary } from "../composables/useSheetSummary.js";
 import { useSSE } from "../composables/useSSE";
 import { currentCompetitionYear, isCompetitionPreparationYear } from "@shared/common/competition-year.mjs";
 import { permissionComputed } from "@shared/browser/officialsStore.js";
@@ -14,11 +15,11 @@ const tableRef = ref(null);
 const { error } = useNotification();
 const router = useRouter();
 const canManage = permissionComputed("inspection.manage");
-const { lastUpdate, lastInspectorUpdate, lastEntriesUpdate } = useSSE();
+const events = useSSE();
 
 const entries = ref({});
-const summary = ref({ categories: [], teams: {} });
 const selectedYear = ref(currentCompetitionYear());
+const { summary, reload } = useSheetSummary(selectedYear, events, fetchSheetSummary, error);
 const availableYears = ref([]);
 const typeColorMap = ref({});
 const vehicleTypes = ref([]);
@@ -120,14 +121,13 @@ function getTypeColor(type) {
 async function loadData() {
   const seq = ++dataLoadSeq;
   try {
-    const [e, s, vtList] = await Promise.all([
+    const [e, vtList] = await Promise.all([
       fetchEntries(selectedYear.value),
-      fetchSheetSummary(selectedYear.value),
       fetchVehicleTypes(selectedYear.value).catch(() => []),
+      reload(),
     ]);
     if (seq !== dataLoadSeq) return;
     entries.value = e;
-    summary.value = s;
     vehicleTypes.value = vtList;
     typeColorMap.value = Object.fromEntries(vtList.map(v => [v.name, v.color]));
     const types = availableTypes.value;
@@ -145,6 +145,7 @@ async function loadData() {
 
 async function onYearChange() {
   loading.value = true;
+  entries.value = {};
   await loadData();
   loading.value = false;
 }
@@ -235,29 +236,7 @@ function getInspectors(num, catId) {
   return Array.isArray(inspectors) ? inspectors : [];
 }
 
-// 카테고리 열은 여러 유형이 섞인 목록에서 공유되므로 열 자체는 남기고,
-// 해당 유형에 표시하지 않는 카테고리는 그 팀의 칸만 완전히 비운다.
-// SSE로 카테고리 결과 실시간 반영
-watch(lastUpdate, (update) => {
-  if (!update || update.year !== selectedYear.value) return;
-  const { team_num, category_id, result } = update;
-  if (!summary.value.teams[team_num]) {
-    summary.value.teams[team_num] = { inspectors: {}, results: {} };
-  }
-  summary.value.teams[team_num].results[category_id] = result;
-});
-
-// 응답·메모 편집으로 자동 갱신된 검차관 목록을 실시간 반영
-watch(lastInspectorUpdate, (update) => {
-  if (!update || update.year !== selectedYear.value) return;
-  const { team_num, category_id, inspectors } = update;
-  if (!summary.value.teams[team_num]) {
-    summary.value.teams[team_num] = { inspectors: {}, results: {} };
-  }
-  summary.value.teams[team_num].inspectors[category_id] = Array.isArray(inspectors) ? inspectors : [];
-});
-
-watch(lastEntriesUpdate, (update) => {
+watch(events.lastEntriesUpdate, (update) => {
   if (update?.year === selectedYear.value) scheduleLifecycleRefresh();
 });
 </script>
