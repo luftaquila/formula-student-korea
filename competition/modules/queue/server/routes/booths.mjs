@@ -101,7 +101,9 @@ export function registerBoothsRoutes({
 
     const action = paused ? "booth.timer.pause" : "booth.timer.resume";
     const result = boothCommands.setTimer(key, paused);
-    const detail = { inspection: key.type, booth: key.boothNum, before: result.before };
+    const detail = {
+      inspection: key.type, booth: key.boothNum, team_id: result.before?.occupied_team_id, before: result.before,
+    };
     if (!result.success) return logger.dbFailure(req, res, result, action, key.type, detail);
     const { after } = result.result;
     logger.log(req, action, { ...detail, after }, `#${after.occupied_by}`);

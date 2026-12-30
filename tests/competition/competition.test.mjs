@@ -622,6 +622,18 @@ describe("Competition modular monolith", () => {
       occupy.run(82, historicalWithoutReplacement, 2);
       validateArtifact(fixture.dbPath);
 
+      const resume = await client.patch("/competition/api/v1/queue/admin/booths/battery/1/timer", {
+        cookie: official, body: { occupied_by: 81, entered_at: 1, paused: false },
+      });
+      assert.equal(resume.status, 200, await resume.clone().text());
+      const resumed = await resume.json();
+      const timer = created.db.prepare(`
+        SELECT detail FROM logs WHERE action = 'booth.timer.resume' AND target = '#81' AND level = 'info'
+      `).get();
+      const { team } = JSON.parse(timer.detail);
+      assert.equal(team.id, historicalWithReplacement);
+      assert.equal(team.year, previousYear);
+
       for (const boothNum of [1, 2]) {
         const response = await client.post(
           `/competition/api/v1/queue/admin/booths/battery/${boothNum}/exit`,
@@ -666,7 +678,7 @@ describe("Competition modular monolith", () => {
           normalized_historical_state: true,
           before: {
             occupied_by: 81, occupied_team_id: historicalWithReplacement, entered_at: 1,
-            timer_paused_at: 4, timer_paused_ms: 2,
+            timer_paused_at: null, timer_paused_ms: resumed.timer_paused_ms,
           },
           after: {
             occupied_by: null, occupied_team_id: null, entered_at: null,
