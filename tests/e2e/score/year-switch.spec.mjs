@@ -24,7 +24,7 @@ test.describe("Score year switch and read-only mode", () => {
     expect(teams.status()).toBe(200);
     expect(Array.isArray(await teams.json())).toBe(true);
 
-    const scoreWrite = await page.request.put("/competition/api/v1/score/manual", {
+    const scoreWrite = await page.request.put("/competition/api/v1/score/score/manual", {
       data: { year: PREV_YEAR, team_num: 1, score_type: "report", value: 1 },
     });
     expect(scoreWrite.status()).toBe(409);
