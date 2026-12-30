@@ -450,7 +450,11 @@ mutation endpoint. `answer_updated_by`, `answer_updated_at`, `memo_updated_by`, 
 
 종목별 시간 상·하한은 없다. 원시 tick 차이가 양수인지 확인하고 마지막에 한 번 ms로 반올림한다. 양수 구간이 0ms로 반올림되는 것도 자동 기록에서 허용한다. 수동 기록 입력은 양의 ms 정수다.
 
-세션 객체: `{ event_type, armed, start_tick, master_boot_id, run_id, armed_at, team, event_name, controller, lease_expires_at, updated_at, verification: pending|verified|invalid, result, lap_times, finished, saved_record_name, saved_record_rowid, saved_record_id }`. 시작 전 `verification`은 null이며 `lap_times`는 ms 배열이다. `finished`는 추가 증거 검증까지 종료되었음을 뜻한다. 자동 오류 뒤에는 `armed: false`, `verification: invalid`, `finished: false`로 이전 증거를 기다릴 수 있으며 별도 대기 시간 제한은 없다.
+세션 객체: `{ event_type, armed, start_tick, start_event, master_boot_id, run_id, armed_at, team, event_name, controller, lease_expires_at, updated_at, verification: pending|verified|invalid, result, lap_times, finished, saved_record_name, saved_record_rowid, saved_record_id }`. 시작 전 `verification`은 null이며 `lap_times`는 ms 배열이다. `finished`는 추가 증거 검증까지 종료되었음을 뜻한다. 자동 오류 뒤에는 `armed: false`, `verification: invalid`, `finished: false`로 이전 증거를 기다릴 수 있으며 별도 대기 시간 제한은 없다. 이때 제어권 반납은 팀과 이벤트 선택을 유지한다.
+
+`start_tick`은 계측 활성화 기준이다. 진행 중인 런의 첫 출발 센서 신호는 `start_event`에
+`{ id, node_id, master_boot_id, master_tick, server_time }`으로 전달한다. 출발 전과 종료 후에는 null이다.
+전광판은 `server_time`으로 경과 시간을 복구한다. 공식 기록은 모든 센서의 검증을 거쳐 확정한다.
 
 | Method | Path | Role | Request | Response | Description |
 |--------|------|------|---------|----------|-------------|

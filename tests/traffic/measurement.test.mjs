@@ -21,7 +21,7 @@ hook.deregister();
 function mount(t, wireless) {
   const calls = [];
   const serial = reactive({
-    isController: !wireless, connected: true, green: { active: false },
+    isController: !wireless, connected: true, green: { active: false }, mode: "endurance",
     setMode(mode) { calls.push(mode); },
     selectEvent(team) { calls.push(["select", team?.num]); },
     sendGreen(team) { calls.push(["start", team?.num]); },
@@ -33,7 +33,7 @@ function mount(t, wireless) {
   const app = renderer.createApp({
     setup() {
       control = useMeasurement({
-        serial, wireless, mode: () => "endurance", onSensor() {},
+        serial, wireless, mode: () => serial.mode, onSensor() {},
         clear() { calls.push("clear"); }, showSession() {},
       });
       return () => null;
@@ -42,6 +42,35 @@ function mount(t, wireless) {
   app.mount({});
   t.after(() => app.unmount());
   return { serial, calls, control };
+}
+
+for (const field of ["team", "name", "mode"]) {
+  test("wired classification is detached from the last record on a change of " + field, async t => {
+    const { control, serial } = mount(t, false);
+    control.selectedTeam = 7;
+    control.eventName = "Race/1";
+    await control.handleGreen();
+    const token = control.getRunToken();
+    const key = control.measurementRunKey;
+    const saved = { name: "Race.1", record: { recordId: 1, rowid: 1, num: 7, result: 10025 } };
+    control.captureRecord(saved, token);
+    await control.handleStop();
+    control.eventName = " Race.1 ";
+    await nextTick();
+    assert.equal(control.recentRecord.recordId, 1);
+    if (field === "team") control.selectedTeam = 8;
+    if (field === "name") control.eventName = "Race 2";
+    if (field === "mode") serial.mode = "accel";
+    await nextTick();
+    assert.equal(control.recentRecord, null);
+    control.captureRecord(saved, token);
+    control.handleStatusRecord(saved, key);
+    control.handleStatusFinalize(true, null, key);
+    assert.equal(control.recentRecord, null);
+    assert.equal(control.attemptFinalized, false);
+    control.handleStatusRecord({ name: control.eventName, record: { recordId: 2, status: "DNS" } }, control.measurementRunKey);
+    assert.equal(control.recentRecord.recordId, 2);
+  });
 }
 
 test("wired reset fences a late saved record, status and finalize response", async t => {
@@ -58,7 +87,7 @@ test("wired reset fences a late saved record, status and finalize response", asy
   control.handleStatusFinalize(true, null, key);
   assert.equal(control.recentRecord, null);
   assert.equal(control.attemptFinalized, false);
-  assert.deepEqual(calls, ["endurance", "clear", ["start", 4], "clear", "reset"]);
+  assert.deepEqual(calls, ["endurance", "clear", "clear", ["start", 4], "clear", "reset"]);
 });
 
 test("START waits for the active SELECT and replaces the next team's queued SELECT", async t => {

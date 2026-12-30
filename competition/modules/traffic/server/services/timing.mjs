@@ -311,6 +311,10 @@ export function createTimingService({
         .prepare("SELECT * FROM wireless_event WHERE id > ? ORDER BY id")
         .all(run.cursorId);
       const verified = verifyCaptures(run, evidence);
+      if (verified.start) {
+        const { id, node_id, master_boot_id, master_tick, server_time } = verified.start;
+        run.startEvent = { id, node_id, master_boot_id, master_tick, server_time };
+      }
       const debounce = {};
       const accepted = verified.events.filter((ev) => {
         const last = debounce[ev.node_id];

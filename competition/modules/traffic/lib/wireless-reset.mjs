@@ -43,6 +43,7 @@ export function applyResetMarker(session, marker) {
   return {
     ...session,
     armed: false,
+    start_event: null,
     verification: null,
     result: null,
     lap_times: [],

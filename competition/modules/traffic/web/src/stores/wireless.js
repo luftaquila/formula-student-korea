@@ -187,6 +187,7 @@ export const useWirelessStore = defineStore("wireless", () => {
     if (s.armed) {
       const gt = tickToMs(s.start_tick);
       if (!slot.green.active || slot.green.tick !== gt || previousRunId !== runId) activateGreen(mode, gt);
+      if (s.start_event && !slot.start.timestamp) eventBuffer.add(s.start_event);
       eventBuffer.replay(s, ev => routeWirelessEvent(ev, s.event_type));
       if (s.finished) { stopClock(slot); if (s.result != null) slot.clockDisplay = msToClockStr(s.result); }
     } else {
@@ -315,11 +316,12 @@ export const useWirelessStore = defineStore("wireless", () => {
   async function claimLease(mode) {
     warnIfMasterOffline();
     const et = EVENT_TYPE[mode];
+    const before = sessions.value[et];
     try {
       const s = await claimWirelessLease(et);
       if (!s?.controller) return;
       myActor.value = s.controller;
-      applyWirelessSession(s);
+      if (sessions.value[et] === before) applyWirelessSession(s);
       if (!holdsLease(mode)) return;
       myLeases.add(et);
       ensureLeaseHeartbeat();
@@ -328,8 +330,9 @@ export const useWirelessStore = defineStore("wireless", () => {
   async function releaseLease(mode) {
     const et = EVENT_TYPE[mode];
     dropLease(et);
-    // 진행 중인 계측은 다음 제어자에게 같은 팀과 이벤트로 인계한다.
-    if (!effectiveSessionFor(mode)?.armed) {
+    // 자동 중단된 런도 이전 구간의 증거를 기다리는 동안에는 선택을 유지한다.
+    const session = effectiveSessionFor(mode);
+    if (!session?.armed && (!session?.run_id || session.finished)) {
       try { await selectWirelessEvent({ event_type: et, team: null, event_name: null }); }
       catch { /* ignore */ }
     }

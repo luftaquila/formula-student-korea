@@ -200,6 +200,7 @@ export function createTrafficStore({
           event_type: r.event_type,
           armed: !!r.armed,
           start_tick: run?.boundaryTick ?? null,
+          start_event: r.armed && !run?.closed ? run?.startEvent ?? null : null,
           master_boot_id: run?.masterBootId ?? null,
           armed_at: r.armed_at,
           run_id: r.run_id,

@@ -67,6 +67,14 @@ export function useMeasurement({ serial, wireless, mode, onSensor, clear, showSe
     clear();
   }
 
+  // Red leaves the last run editable only while its selection is unchanged.
+  if (!wireless) {
+    watch([() => selectedEntry.value?.id, () => normalizeRecordName(eventName.value), mode], () => {
+      saved.endRun();
+      clearMeasurement();
+    }, { flush: "sync" });
+  }
+
   function stopLiveAttempt(attempt = activeLiveAttempt.value) {
     if (!attempt) return;
     liveAttempt.stop(attempt);

@@ -78,6 +78,31 @@ test("pre-arm delayed edges must not create a result for the new run", async t =
   assert.equal(f.records().length, 0);
 });
 
+test("the live session retains the first start sensor while awaiting proof, including after restart", async t => {
+  const f = await fixture(t);
+  const session = async () => {
+    const state = await (await f.client.get("/api/wireless/state", { cookie })).json();
+    return state.sessions.find(s => s.event_type === "가속");
+  };
+  await f.arm(90000);
+  await f.ingest([edge("AABB0001", 70000, 1)]);
+  assert.equal((await session()).start_event, null);
+  await f.post("/api/wireless/ingest", {
+    checkpoints: false, events: [edge("AABB0001", 100000, 2), edge("AABB0001", 100020, 3)],
+  });
+  const start = f.db.prepare(
+    "SELECT id, node_id, master_boot_id, master_tick, server_time FROM wireless_event WHERE node_id = ? AND flags = 15 AND ev_seq = 2",
+  ).get("AABB0001");
+  assert.equal(start.master_tick, tick(100000));
+  assert.deepEqual((await session()).start_event, start);
+  await f.restart({ refreshHealth: false });
+  assert.deepEqual((await session()).start_event, start);
+  assert.deepEqual(f.records(), []);
+  await f.ingest([edge("AABB0002", 110025, 1)]);
+  assert.deepEqual(f.records(), [{ num: 1, result: 10025 }]);
+  assert.equal((await session()).start_event, null);
+});
+
 test("a previous master boot cannot contribute an edge even with a newer tick", async t => {
   const f = await fixture(t);
   await f.arm();
