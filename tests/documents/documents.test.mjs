@@ -577,6 +577,28 @@ describe('Student-team mapping (admin API)', () => {
     assert.equal(data.length, 0);
   });
 
+  it('replaces only the reviewed student and keeps the original mapping on a conflict', async (t) => {
+    const url = '/api/admin/student-teams';
+    const team = { team_num: 2, year: 2026 };
+    const original = 'assigned@test.invalid';
+    const replacement = 'replacement@test.invalid';
+    const added = await client.post(url, { cookie: chiefCookie, body: { ...team, email: original } });
+    assert.equal(added.status, 201);
+    t.after(() => db.prepare('DELETE FROM student_team WHERE team_num = ? AND year = ?').run(2, 2026));
+    const replace = (email) => client.put(url, {
+      cookie: chiefCookie, body: { ...team, email, expected_email: original },
+    });
+    const assigned = () => db.prepare('SELECT email FROM student_team WHERE team_num = ? AND year = ?').get(2, 2026)?.email;
+
+    const missing = await client.put(url, { cookie: chiefCookie, body: { ...team, email: replacement } });
+    assert.equal(missing.status, 400);
+    assert.equal((await replace('student1@test.com')).status, 409);
+    assert.equal(assigned(), original);
+    assert.equal((await replace(replacement)).status, 200);
+    assert.equal((await replace('late@test.invalid')).status, 409);
+    assert.equal(assigned(), replacement);
+  });
+
   it('DELETE /api/admin/student-teams/:email/:year returns 404 for non-existent', async () => {
     const res = await client.delete('/api/admin/student-teams/nobody@test.com/2026', { cookie: chiefCookie });
     assert.equal(res.status, 404);
