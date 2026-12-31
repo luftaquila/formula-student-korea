@@ -4,18 +4,16 @@ import { advanceTestClock, installTestClock, storageStatePath, waitForPageReady,
 
 const YEAR = currentCompetitionYear();
 const EVENT = "E2E-Endurance-Quick-Edit";
+const RECORDS = `/competition/api/v1/traffic/records/FSK ${YEAR} ${EVENT}`;
 
 test.describe("Endurance manual mode post-processing", () => {
   test.use({ storageState: storageStatePath("admin") });
 
-  test.afterAll(async ({ browser }) => {
-    const context = await browser.newContext({ storageState: storageStatePath("admin") });
-    const page = await context.newPage();
-    await page.request.delete(`/competition/api/v1/traffic/records/FSK ${YEAR} ${EVENT}`).catch(() => {});
-    await context.close();
+  test.afterEach(async ({ page }) => {
+    await page.request.delete(RECORDS);
   });
 
-  test("shows the editor after the first saved lap and clears it on reset", async ({ page }) => {
+  test.beforeEach(async ({ page }) => {
     await installTestClock(page);
     await page.goto("/traffic/endurance");
     await waitForPageReady(page);
@@ -33,10 +31,39 @@ test.describe("Endurance manual mode post-processing", () => {
     await sensor.click(); // 첫 랩 저장
 
     await expect(page.locator(".lap-section").getByTestId("record-quick-edit")).toBeVisible({ timeout: 5000 });
+  });
+
+  test("shows the editor after the first saved lap and clears it on reset", async ({ page }) => {
     await page.getByTestId("quick-oc-plus").click();
     await expect(page.getByTestId("quick-oc")).toHaveValue("1");
 
     await page.locator("button.btn-warning", { hasText: "초기화" }).click();
     await expect(page.getByTestId("record-quick-edit")).not.toBeVisible();
+  });
+
+  test("finishes saving lap details on the original row after a team change", async ({ page }) => {
+    const totalSaved = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    await page.route("**/competition/api/v1/traffic/records/**", async (route) => {
+      const response = await route.fetch();
+      totalSaved.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await advanceTestClock(page, 400);
+    await page.getByTestId("manual-sensor-1").click();
+    await totalSaved.promise;
+    await page.getByRole("button", { name: "적색등" }).click();
+    await page.getByTestId("event-team").selectOption("2");
+    const detailSaved = page.waitForResponse((response) => {
+      const request = response.request();
+      return request.method() === "PATCH" && request.postDataJSON().field === "detail";
+    });
+    release.resolve();
+    expect((await detailSaved).ok()).toBe(true);
+    const rows = await (await page.request.get(RECORDS)).json();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].num).toBe(1);
+    expect(rows[0].detail.split(" / ")).toHaveLength(2);
   });
 });
