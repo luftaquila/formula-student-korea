@@ -181,7 +181,7 @@ export function createSaveQueue({
   return { enqueue, flush, flushAll, retry, isOwnMutation, isDirty, dirtyIds, acceptRemote, rejectForRemote };
 }
 
-function emptyServerRecord() {
+export function emptyServerRecord() {
   return {
     value: "",
     memo: "",
@@ -193,19 +193,26 @@ function emptyServerRecord() {
 }
 
 export function reconcileSaveQueuesAfterReconnect({
-  answers = {}, itemIds = [], answerQueue, memoQueue,
+  answers = {}, updates = {}, itemIds = [], answerQueue, memoQueue,
 }) {
   const ids = new Set([
     ...itemIds,
     ...Object.keys(answers),
+    ...Object.keys(updates),
     ...answerQueue.dirtyIds(),
     ...memoQueue.dirtyIds(),
   ].map(Number).filter(Number.isInteger));
   for (const itemId of ids) {
     const serverRecord = answers[itemId] ?? emptyServerRecord();
-    if (answerQueue.isDirty(itemId)) answerQueue.rejectForRemote(itemId, serverRecord);
-    else answerQueue.acceptRemote(itemId, serverRecord.value);
-    if (memoQueue.isDirty(itemId)) memoQueue.rejectForRemote(itemId, serverRecord);
-    else memoQueue.acceptRemote(itemId, serverRecord.memo);
+    const update = updates[itemId];
+    if (update) answers[itemId] = { ...serverRecord, ...update };
+    if (update?.value === undefined) {
+      if (answerQueue.isDirty(itemId)) answerQueue.rejectForRemote(itemId, serverRecord);
+      else answerQueue.acceptRemote(itemId, serverRecord.value);
+    }
+    if (update?.memo === undefined) {
+      if (memoQueue.isDirty(itemId)) memoQueue.rejectForRemote(itemId, serverRecord);
+      else memoQueue.acceptRemote(itemId, serverRecord.memo);
+    }
   }
 }

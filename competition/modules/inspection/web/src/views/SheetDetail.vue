@@ -14,7 +14,7 @@ import {
 } from "../api";
 import { useNotification } from "@shared/browser/useNotification.js";
 import { useSSE } from "../composables/useSSE";
-import { createSaveQueue, reconcileSaveQueuesAfterReconnect } from "../utils/save-queue";
+import { createSaveQueue, emptyServerRecord, reconcileSaveQueuesAfterReconnect } from "../utils/save-queue";
 import { ruleDocumentLabel, sanitizeRuleContentHtml } from "../utils/rule-text";
 import { createCalculationEvaluator, formatCalculationValue } from "../../../lib/calculations.mjs";
 import { isCompetitionPreparationYear } from "@shared/common/competition-year.mjs";
@@ -302,18 +302,17 @@ function getMemoUpdatedBy(itemId) {
   return sheetData.value.answers[itemId]?.memo_updated_by ?? "";
 }
 
-function ensureAnswerRecord(itemId) {
-  if (!sheetData.value.answers[itemId]) {
-    sheetData.value.answers[itemId] = {
-      value: "",
-      memo: "",
-      answer_updated_at: null,
-      answer_updated_by: "",
-      memo_updated_at: null,
-      memo_updated_by: "",
-    };
-  }
-  return sheetData.value.answers[itemId];
+// 재조회 도중의 입력과 SSE는 응답·메모를 따로 보존한다.
+let pendingUpdates = null;
+
+function patchAnswer(itemId, patch) {
+  Object.assign(sheetData.value.answers[itemId] ??= emptyServerRecord(), patch);
+  if (pendingUpdates) Object.assign(pendingUpdates.answers[itemId] ??= {}, patch);
+}
+
+function setCategoryResult(catId, result) {
+  sheetData.value.results[catId] = result;
+  if (pendingUpdates) pendingUpdates.results[catId] = result;
 }
 
 function getCategoryResult(catId) {
@@ -343,16 +342,12 @@ function setSaveState(target, itemId, state, detail) {
   }
 }
 
-function updateAnswerMetadata(itemId, data) {
-  const record = ensureAnswerRecord(itemId);
-  record.answer_updated_at = data.updated_at ?? null;
-  record.answer_updated_by = data.updated_by ?? "";
+function applyAnswer(itemId, data, value = data.value) {
+  patchAnswer(itemId, { value, answer_updated_at: data.updated_at ?? null, answer_updated_by: data.updated_by ?? "" });
 }
 
-function updateMemoMetadata(itemId, data) {
-  const record = ensureAnswerRecord(itemId);
-  record.memo_updated_at = data.updated_at ?? null;
-  record.memo_updated_by = data.updated_by ?? "";
+function applyMemo(itemId, data, memo = data.memo) {
+  patchAnswer(itemId, { memo, memo_updated_at: data.updated_at ?? null, memo_updated_by: data.updated_by ?? "" });
 }
 
 const answerQueue = createSaveQueue({
@@ -365,15 +360,11 @@ const answerQueue = createSaveQueue({
     mutation_id: request.mutationId,
   }),
   onState: (itemId, state, detail) => setSaveState(answerSaveStates, itemId, state, detail),
-  onSaved: (itemId, response) => {
-    updateAnswerMetadata(itemId, response);
-  },
+  onSaved: (itemId, response) => applyAnswer(itemId, response, getAnswer(itemId)),
   responseValue: response => response.value,
   currentValue: current => current.value,
   onStale: (itemId, current) => {
-    const record = ensureAnswerRecord(itemId);
-    record.value = current.value;
-    updateAnswerMetadata(itemId, current);
+    applyAnswer(itemId, current);
     error("다른 사용자가 먼저 수정했습니다. 새로고침 후 다시 작성하세요.");
   },
   onError: () => error("응답 저장에 실패했습니다."),
@@ -389,39 +380,29 @@ const memoQueue = createSaveQueue({
     mutation_id: request.mutationId,
   }),
   onState: (itemId, state, detail) => setSaveState(memoSaveStates, itemId, state, detail),
-  onSaved: (itemId, response) => {
-    updateMemoMetadata(itemId, response);
-  },
+  onSaved: (itemId, response) => applyMemo(itemId, response, getMemo(itemId)),
   responseValue: response => response.memo,
   currentValue: current => current.memo,
   onStale: (itemId, current) => {
-    const record = ensureAnswerRecord(itemId);
-    record.memo = current.memo;
-    updateMemoMetadata(itemId, current);
+    applyMemo(itemId, current);
     error("다른 사용자가 먼저 수정했습니다. 새로고침 후 다시 작성하세요.");
   },
   onError: () => error("메모 저장에 실패했습니다."),
 });
 
-function onAnswerChange(itemId, value) {
+function onAnswerChange(itemId, value, immediate = false) {
   const expected = getAnswer(itemId);
-  ensureAnswerRecord(itemId).value = value;
-  answerQueue.enqueue(itemId, value, { expected });
+  patchAnswer(itemId, { value });
+  answerQueue.enqueue(itemId, value, { expected, immediate });
 }
 
 function onPassFailToggle(itemId, val) {
-  const current = getAnswer(itemId);
-  const newVal = current === val ? "" : val;
-  ensureAnswerRecord(itemId).value = newVal;
-  answerQueue.enqueue(itemId, newVal, { expected: current, immediate: true });
+  onAnswerChange(itemId, getAnswer(itemId) === val ? "" : val, true);
 }
 
 function onCounterChange(itemId, delta) {
   if (isReadOnly.value) return;
-  const expected = getAnswer(itemId);
-  const newVal = nextCounterValue(expected, delta);
-  ensureAnswerRecord(itemId).value = newVal;
-  answerQueue.enqueue(itemId, newVal, { expected, immediate: true });
+  onAnswerChange(itemId, nextCounterValue(getAnswer(itemId), delta), true);
 }
 
 function onCounterInput(itemId, event) {
@@ -436,7 +417,7 @@ function onCounterInput(itemId, event) {
 
 function onMemoChange(itemId, memo) {
   const expected = getMemo(itemId);
-  ensureAnswerRecord(itemId).memo = memo;
+  patchAnswer(itemId, { memo });
   memoQueue.enqueue(itemId, memo, { expected });
 }
 
@@ -451,11 +432,11 @@ async function onCategoryResultToggle(catId, val) {
   const action = newVal ? `${newVal} 상태로 변경` : `${current} 상태 해제`;
   if (!confirm(`"${categoryName}" 카테고리를 ${action}하시겠습니까?`)) return;
   if (newVal === "PASS") await answerQueue.flushAll();
-  sheetData.value.results[catId] = newVal;
+  setCategoryResult(catId, newVal);
   try {
     await updateSheetCategoryResult({ year, team_num: num, category_id: catId, result: newVal });
   } catch (e) {
-    sheetData.value.results[catId] = current;
+    setCategoryResult(catId, current);
     error(e?.status === 409 ? "모든 문항을 입력한 뒤 PASS할 수 있습니다." : "저장에 실패했습니다.");
   }
 }
@@ -463,20 +444,6 @@ async function onCategoryResultToggle(catId, val) {
 // Click-to-edit memo
 const editingMemo = ref(null);
 const focusedItemId = ref(null);
-
-function applyRemoteAnswer(update) {
-  const record = ensureAnswerRecord(update.item_id);
-  record.value = update.value;
-  updateAnswerMetadata(update.item_id, update);
-  answerQueue.acceptRemote(update.item_id, update.value);
-}
-
-function applyRemoteMemo(update) {
-  const record = ensureAnswerRecord(update.item_id);
-  record.memo = update.memo;
-  updateMemoMetadata(update.item_id, update);
-  memoQueue.acceptRemote(update.item_id, update.memo);
-}
 
 function handleAnswerBlur() {
   const prev = focusedItemId.value;
@@ -750,7 +717,6 @@ function getChecktableValue(itemId) {
 }
 
 function onChecktableToggle(itemId, rowIdx, colIdx) {
-  const expected = getAnswer(itemId);
   const val = getChecktableValue(itemId);
   const key = `${rowIdx}_${colIdx}`;
   if (val[key]) {
@@ -758,9 +724,7 @@ function onChecktableToggle(itemId, rowIdx, colIdx) {
   } else {
     val[key] = "1";
   }
-  const jsonStr = JSON.stringify(val);
-  ensureAnswerRecord(itemId).value = jsonStr;
-  answerQueue.enqueue(itemId, jsonStr, { expected, immediate: true });
+  onAnswerChange(itemId, JSON.stringify(val), true);
 }
 
 // ---- Outline navigation ----
@@ -898,6 +862,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  pendingUpdates = null;
   window.removeEventListener("scroll", onScroll);
   window.removeEventListener("resize", scheduleCurrentViewportItemUpdate);
   window.removeEventListener("resize", positionOpenRulePopover);
@@ -943,7 +908,7 @@ watch(lastUpdate, (update) => {
     return;
   }
   if (update.renumbered) return;
-  sheetData.value.results[update.category_id] = update.result;
+  setCategoryResult(update.category_id, update.result);
 });
 
 // SSE로 검차관 실시간 반영
@@ -954,7 +919,9 @@ watch(lastInspectorUpdate, (update) => {
     return;
   }
   if (update.renumbered) return;
-  sheetData.value.inspectors[update.category_id] = Array.isArray(update.inspectors) ? update.inspectors : [];
+  const inspectors = Array.isArray(update.inspectors) ? update.inspectors : [];
+  sheetData.value.inspectors[update.category_id] = inspectors;
+  if (pendingUpdates) pendingUpdates.inspectors[update.category_id] = inspectors;
 });
 
 // 다른 브라우저의 변경은 로컬 저장 대기열보다 우선한다. 편집 중이면
@@ -975,7 +942,8 @@ watch(lastAnswerUpdate, (update) => {
     answerQueue.rejectForRemote(update.item_id, update);
     return;
   }
-  applyRemoteAnswer(update);
+  applyAnswer(update.item_id, update);
+  answerQueue.acceptRemote(update.item_id, update.value);
 });
 
 // 메모도 답변과 같은 값 비교 규칙을 사용한다.
@@ -990,7 +958,8 @@ watch(lastMemoUpdate, (update) => {
     memoQueue.rejectForRemote(update.item_id, update);
     return;
   }
-  applyRemoteMemo(update);
+  applyMemo(update.item_id, update);
+  memoQueue.acceptRemote(update.item_id, update.memo);
 });
 
 watch(lastEntriesUpdate, async (update) => {
@@ -1008,21 +977,28 @@ watch(lastEntriesUpdate, async (update) => {
   }
 });
 
-// 재연결 시 서버 상태를 다시 읽는다. 저장 중이던 값은 CAS 기준을 잃었으므로
-// 보존하지 않고 사용자가 새로고침 후 다시 작성하도록 알린다.
+// 조회 시작 전부터 미확정이던 값만 기존 충돌 처리 대상으로 둔다.
 watch(reconnected, async () => {
   if (!reconnected.value) return;
+  const updates = { answers: {}, results: {}, inspectors: {} };
+  pendingUpdates = updates;
   try {
     const data = await fetchSheetData(year, num);
+    if (pendingUpdates !== updates) return;
     reconcileSaveQueuesAfterReconnect({
       answers: data.answers,
+      updates: updates.answers,
       itemIds: templateItemsById.value.keys(),
       answerQueue,
       memoQueue,
     });
+    Object.assign(data.results, updates.results);
+    Object.assign(data.inspectors, updates.inspectors);
     sheetData.value = data;
   } catch {
-    error("데이터 동기화에 실패했습니다.");
+    if (pendingUpdates === updates) error("데이터 동기화에 실패했습니다.");
+  } finally {
+    if (pendingUpdates === updates) pendingUpdates = null;
   }
 });
 </script>

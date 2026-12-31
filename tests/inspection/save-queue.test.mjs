@@ -81,6 +81,40 @@ describe("inspection field save queue", () => {
     assert.equal(queue.isOwnMutation(5, "another-mutation"), false);
   });
 
+  it("keeps new edits and their original expectations while refreshing the other field", async () => {
+    const saved = [];
+    const queue = field => createSaveQueue({
+      save: async (id, { value, expected }) => {
+        saved.push({ id, value, expected });
+        return { [field]: value };
+      },
+      responseValue: response => response[field],
+      currentValue: current => current[field],
+    });
+    const answerQueue = queue("value");
+    const memoQueue = queue("memo");
+    answerQueue.enqueue(1, "PASS", { expected: "FAIL" });
+    memoQueue.enqueue(2, "", { expected: "old note" });
+    const answers = {
+      1: { value: "", memo: "other note" },
+      2: { value: "FAIL", memo: "old note" },
+    };
+    reconcileSaveQueuesAfterReconnect({
+      answers,
+      updates: { 1: { value: "PASS" }, 2: { memo: "" } },
+      answerQueue,
+      memoQueue,
+    });
+    assert.deepEqual(answers[1], { value: "PASS", memo: "other note" });
+    assert.deepEqual(answers[2], { value: "FAIL", memo: "" });
+    await answerQueue.flushAll();
+    await memoQueue.flushAll();
+    assert.deepEqual(saved, [
+      { id: 1, value: "PASS", expected: "FAIL" },
+      { id: 2, value: "", expected: "old note" },
+    ]);
+  });
+
   it("discards failed first edits that have no server row after reconnect", async () => {
     const answerStale = [];
     const memoStale = [];

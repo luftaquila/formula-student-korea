@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { forceSSEReconnect, installSSEEventProbe, sseEventCount, storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
 const TEAM = 28;
@@ -80,6 +80,35 @@ test.describe("Inspection answer and memo save reliability", () => {
     await expect(pass).toHaveClass(/btn-success/);
     await expect(fail).not.toHaveClass(/btn-danger/);
 
+    await replaceAnswer(page, item.id, "");
+  });
+
+  test("keeps an answer saved while reconnecting and refreshes the same item's memo", async ({ page }) => {
+    const item = await findItem(page, "전압 확인");
+    await replaceAnswer(page, item.id, "FAIL");
+    await installSSEEventProbe(page, ["init"]);
+    await page.goto(`/inspection/${YEAR}/${TEAM}`);
+    await expect.poll(() => sseEventCount(page, "init")).toBeGreaterThan(0);
+    const row = page.locator(".item-row").filter({ hasText: "전압 확인" });
+    await expect(row.locator(".pf-toggle button").nth(1)).toHaveClass(/btn-danger/);
+
+    const snapshot = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    await page.route(`**/competition/api/v1/inspection/sheet/data/${YEAR}/${TEAM}`, async route => {
+      const data = await (await route.fetch()).json();
+      data.answers[item.id].memo = "재연결로 복구한 메모";
+      snapshot.resolve();
+      await release.promise;
+      await route.fulfill({ json: data });
+    }, { times: 1 });
+    await forceSSEReconnect(page);
+    await snapshot.promise;
+    const pass = row.locator(".pf-toggle button").first();
+    await pass.click();
+    await expect(row.locator(".answer-edit-metadata .save-saved")).toBeVisible();
+    release.resolve();
+    await expect(row.locator(".memo-text")).toContainText("재연결로 복구한 메모");
+    await expect(pass).toHaveClass(/btn-success/);
     await replaceAnswer(page, item.id, "");
   });
 
