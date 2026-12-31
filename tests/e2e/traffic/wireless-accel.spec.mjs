@@ -2,6 +2,7 @@ import { withWirelessClock } from "../../helpers/wireless-clock.mjs";
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
 import {
+  expectNotification,
   expectSSEEventAfter,
   forceSSEReconnect,
   installSSEEventProbe,
@@ -178,6 +179,22 @@ test.describe("Wireless acceleration measurement (client routing)", () => {
 
     await page.getByRole("button", { name: "제어", exact: true }).click();
     await expect(page.getByRole("button", { name: "제어 해제", exact: true })).toBeVisible();
+    const verdict = page.locator('.event-status-panel [data-status="DNS"]');
+    const quickVerdict = quickEdit.locator('[data-status="DNS"]');
+    await expect(verdict).toBeEnabled();
+    const selection = "**/competition/api/v1/traffic/wireless/select";
+    await page.route(selection, route => route.fulfill({ status: 503 }), { times: 1 });
+    await page.getByTestId("event-team").selectOption("2");
+    await expect(verdict).toBeDisabled();
+    await expect(quickVerdict).toBeDisabled();
+    await expectNotification(page, "error", "선택 실패");
+    await expect(verdict).toBeDisabled();
+    const restored = page.waitForResponse(selection);
+    await page.getByTestId("event-team").selectOption("1");
+    expect((await restored).ok()).toBe(true);
+    await expect(verdict).toBeEnabled();
+    await expect(quickVerdict).toBeEnabled();
+
     // Delay the HTTP response until the committed reset has already arrived over SSE.
     let accepted;
     const committed = new Promise(resolve => { accepted = resolve; });

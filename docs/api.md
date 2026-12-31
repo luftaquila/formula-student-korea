@@ -217,7 +217,7 @@ There is no team delete or roster replacement endpoint. Deactivation preserves h
 | Method | Path | Role | Request | Response | Description |
 |--------|------|------|---------|----------|-------------|
 | POST | `/admin/register/:type` | `queue.manage` or `kiosk.queue.register` | `{ num, phone }` | 201 | Register team in queue (validates entry, penalty, concurrent rules) |
-| POST | `/admin/cancel/:type` | `queue.operate` | `{ num }` | 200 | Cancel registration (applies time penalty) |
+| POST | `/admin/cancel/:type` | `queue.operate` | `{ num }` | `{ cancelPenalty: int }` | Cancel registration and return the penalty applied in minutes (0 if none) |
 | POST | `/admin/inspection/:type/:num/last-call` | `queue.operate` | — | 200 | Send the queued phone an immediate-entry last-call SMS; returns 503 when SMS configuration is unavailable and 502 when delivery fails |
 
 Last-call SMS requires a waiting team and usable SENS configuration, regardless of
@@ -396,7 +396,7 @@ mutation endpoint. `answer_updated_by`, `answer_updated_at`, `memo_updated_by`, 
 | GET | `/records/visibility` | `traffic.operate` | — | `{ name: bool }` | 기록 파일별 성적 반영 여부 |
 | PUT | `/records/:name/visibility` | `traffic.manage` | — | `{ name, visible }` | 기록 파일 성적 반영 토글 |
 | POST | `/records` | `traffic.operate` | `{ name, data: { time, type, entry: { id, num, univ, team }, result?, status?, detail? } }` | `{ name, record }` (201) | Add record (auto-creates table with `FSK {year}` prefix). `status=null` requires a positive integer `result`; `DNS`/`DNF`/`DSQ` allow a null or positive raw result. The stable team `id` is re-resolved at save time |
-| PATCH | `/records/:name/:rowid` | `traffic.operate` | `{ field, value }` | `{ num, ... }` | Update `status`, `scoreboard`, `detail`, `cones`, `oc`, or `result`. `status` is explicit and scoreboard visibility is independent. An untimed status row cannot be restored to normal; cancel it with DELETE |
+| PATCH | `/records/:name/:rowid` | `traffic.operate` | `{ field, value }` | `{ num, ... }` | Update `status`, `scoreboard`, `detail`, `cones`, `oc`, `result`, or `laps`. For wired endurance, `laps` takes a nonempty list of positive integer milliseconds and writes the total and breakdown together. Status and scoreboard visibility are independent. Cancel an untimed status row with DELETE |
 | DELETE | `/records/:name/:rowid` | `traffic.operate` | — | `{ name, rowid, deleted }` | Cancel and delete an untimed (`result=null`) status row only. Timed rows must be retained and reclassified |
 | DELETE | `/records/:name` | `traffic.manage` | — | 200 | Drop record table |
 

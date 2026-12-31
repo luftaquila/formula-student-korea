@@ -1,6 +1,7 @@
 import { currentCompetitionYear } from "../../../../../shared/common/competition-year.mjs";
 import { RESULT_STATUSES } from "../../../../../shared/common/constants.js";
 import { isTeamActive } from "../../../../lib/team-status.mjs";
+import { enduranceTotal, formatEnduranceDetail } from "../../lib/event-timing.mjs";
 
 export function registerRecordsRoutes({
   app,
@@ -246,7 +247,7 @@ export function registerRecordsRoutes({
       });
     }
     const { field, value } = req.body;
-    if (!["status", "scoreboard", "detail", "cones", "oc", "result"].includes(field)) {
+    if (!["status", "scoreboard", "detail", "cones", "oc", "result", "laps"].includes(field)) {
       return rejectMutation(req, res, {
         action: "record.update",
         status: 400,
@@ -360,7 +361,7 @@ export function registerRecordsRoutes({
       const row = db
         .prepare(
           `
-      SELECT num, result, status, scoreboard, detail, cones, oc
+      SELECT num, type, result, status, scoreboard, detail, cones, oc
       FROM record WHERE name = ? AND legacy_rowid = ?
     `,
         )
@@ -403,6 +404,18 @@ export function registerRecordsRoutes({
           rowid,
         );
         return { num: row.num, result: row.result, status: row.status, scoreboard: newStatus };
+      } else if (field === "laps") {
+        const valid = Array.isArray(value) && value.length && value.every((ms) => Number.isSafeInteger(ms) && ms > 0);
+        const result = valid ? enduranceTotal(value) : null;
+        if (row.type !== "내구" || !Number.isSafeInteger(result)) {
+          const err = new Error("내구 기록에 양의 정수(ms) 랩 목록이 필요합니다.");
+          err.status = 400;
+          throw err;
+        }
+        const detail = formatEnduranceDetail(value);
+        db.prepare("UPDATE record SET result = ?, detail = ? WHERE name = ? AND legacy_rowid = ?")
+          .run(result, detail, name, rowid);
+        return { num: row.num, result, detail, status: row.status, scoreboard: row.scoreboard };
       } else if (field === "detail") {
         db.prepare("UPDATE record SET detail = ? WHERE name = ? AND legacy_rowid = ?").run(
           value ?? null,

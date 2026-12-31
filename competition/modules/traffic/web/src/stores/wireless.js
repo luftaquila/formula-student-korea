@@ -611,9 +611,16 @@ export const useWirelessStore = defineStore("wireless", () => {
       sendOff: () => offFor(mode),
       reset: () => resetFor(mode),
       // 선택(팀·이벤트명) 공유 — lease 보유자만. 서버 기록 엔진이 이 값으로 귀속.
-      selectEvent: (team, eventName) => {
+      selectEvent: async (team, eventName) => {
         if (!holdsLease(mode)) return;
-        selectWirelessEvent({ event_type: EVENT_TYPE[mode], team: team || null, event_name: eventName || null }).catch(() => {});
+        const eventType = EVENT_TYPE[mode];
+        const before = sessions.value?.[eventType];
+        try {
+          const session = await selectWirelessEvent({ event_type: eventType, team: team || null, event_name: eventName || null });
+          if (sessions.value?.[eventType] === before) applyWirelessSession(session);
+        } catch (e) {
+          notyf.error(`팀·이벤트 선택 실패: ${e.message}`);
+        }
       },
       // 판정은 서버가 저장한다(세션 선택 정보로 귀속).
       setStatus: (status) => statusWirelessEvent(EVENT_TYPE[mode], status),

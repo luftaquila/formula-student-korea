@@ -34,6 +34,7 @@ const isWirelessScoreboard = computed(() => route.path.startsWith("/wireless/"))
 
 const records = ref([]);
 const loading = ref(false);
+const loadFailed = ref(false);
 const isFullscreen = ref(false);
 const trackTemp = ref("");
 const isActive = ref(true);
@@ -121,11 +122,9 @@ watch(eventLabels, (labels) => {
 
 let fetchSeq = 0;
 let effectBaseline = null;
-let effectsPrimed = false;
 
 function resetRecordEffects() {
   effectBaseline = null;
-  effectsPrimed = false;
   currentRecordEffects.value = {};
   bestRecordEffects.value = {};
 }
@@ -153,30 +152,35 @@ function clearBestRecordEffect(type, event) {
   clearRecordEffect(bestRecordEffects, type, event);
 }
 
+function clearRecords() {
+  fetchSeq++;
+  records.value = [];
+  lastLoadedFile.value = null;
+  loading.value = false;
+  loadFailed.value = false;
+  resetRecordEffects();
+}
+
 async function loadRecords() {
-  if (!selectedFile.value) {
-    records.value = [];
-    lastLoadedFile.value = null;
-    return;
-  }
-  if (
-    !allRecordFiles.value.includes(selectedFile.value)
-    && recordFiles.value.includes(selectedFile.value)
-  ) {
-    records.value = [];
-    lastLoadedFile.value = selectedFile.value;
+  const file = selectedFile.value;
+  if (!file || (!allRecordFiles.value.includes(file) && recordFiles.value.includes(file))) {
+    clearRecords();
+    lastLoadedFile.value = file;
     return;
   }
 
   loading.value = true;
+  loadFailed.value = false;
   const seq = ++fetchSeq;
   try {
-    const data = await fetchRecord(selectedFile.value);
+    const data = await fetchRecord(file);
     if (seq !== fetchSeq) return;
     records.value = data;
-    lastLoadedFile.value = selectedFile.value;
+    lastLoadedFile.value = file;
   } catch (err) {
     if (seq !== fetchSeq) return;
+    if (err.status === 404) return clearRecords();
+    loadFailed.value = true;
     console.error("기록 조회 실패:", err);
   } finally {
     if (seq === fetchSeq) loading.value = false;
@@ -184,21 +188,22 @@ async function loadRecords() {
 }
 
 watch(selectedFile, () => {
-  resetRecordEffects();
+  clearRecords();
   if (isActive.value) loadRecords();
 });
 
 watch(lastUpdate, (update) => {
-  if (!isActive.value) {
-    if (update && update.name === selectedFile.value) {
-      missedUpdate.value = true;
-    }
+  if (!update || update.name !== selectedFile.value) return;
+  if (update.type === "delete" || (update.type === "remove" && !allRecordFiles.value.includes(update.name))) {
+    clearRecords();
     return;
   }
-  if (update && update.name === selectedFile.value) {
-    records.value = scoreboardRecordsAfterUpdate(records.value, update);
-    loadRecords();
+  if (!isActive.value) {
+    missedUpdate.value = true;
+    return;
   }
+  records.value = scoreboardRecordsAfterUpdate(records.value, update);
+  loadRecords();
 });
 
 watch(reconnected, () => {
@@ -288,13 +293,14 @@ const bestRecords = computed(() => {
 });
 
 watch([latestByType, bestRecords], () => {
+  // 파일 전환 직후의 빈 화면은 새 기록과 비교할 기준이 아니다.
+  if (!lastLoadedFile.value) return;
   const nextState = {
     latest: latestByType.value,
     best: bestRecords.value,
   };
-  if (!effectsPrimed) {
+  if (!effectBaseline) {
     effectBaseline = nextState;
-    effectsPrimed = true;
     return;
   }
   const effects = scoreboardRecordEffects(
@@ -462,6 +468,7 @@ onDeactivated(() => {
               </option>
             </select>
           </label>
+          <button v-if="loadFailed" class="btn btn-secondary" @click="loadRecords">기록 조회 실패 · 다시 시도</button>
 
           <label class="control-field">
             <span>트랙 온도 · °C</span>
@@ -523,7 +530,7 @@ onDeactivated(() => {
         <div class="display-area">
           <div v-if="!selectedFile" class="empty-state"></div>
           <div v-else-if="records.length === 0 && !loading && availableTypes.length === 0" class="empty-state">
-            <p>기록이 없습니다</p>
+            <p>{{ loadFailed ? "기록을 불러오지 못했습니다" : "기록이 없습니다" }}</p>
           </div>
 
           <!-- Scoreboard -->

@@ -34,7 +34,7 @@ function getTypeColor(type) {
   return vt?.color || "blue";
 }
 
-// 인라인 편집 상태: { num, field } 형태
+// 명단을 다시 읽어도 번호가 바뀐 팀과 작성 중인 값은 그대로 유지한다.
 const editingCell = ref(null);
 
 const sortedEntries = computed(() => {
@@ -77,9 +77,9 @@ function getAriaSort(key) {
   return sortOrder.value === "asc" ? "ascending" : "descending";
 }
 
-function startEdit(num, field) {
-  if (props.readonly) return;
-  editingCell.value = { num, field };
+function startEdit(entry, field) {
+  if (props.readonly || isEditing(entry, field)) return;
+  editingCell.value = { entry, field, draft: entry[field] };
 }
 
 function editInputRef(el) {
@@ -90,6 +90,7 @@ function editInputRef(el) {
 }
 
 function saveCell(entry, field, value) {
+  const original = editingCell.value?.entry[field];
   editingCell.value = null;
 
   if (field === "num") {
@@ -98,12 +99,12 @@ function saveCell(entry, field, value) {
   } else if (field === "vehicleTypeId") {
     value = value ? Number(value) : null;
   }
-  if (value === entry[field]) return;
+  if (value === original || value === entry[field]) return;
   emit("update", entry.id, { [field]: value });
 }
 
-function isEditing(num, field) {
-  return editingCell.value?.num === num && editingCell.value?.field === field;
+function isEditing(entry, field) {
+  return editingCell.value?.entry.id === entry.id && editingCell.value.field === field;
 }
 
 function toggleActive(entry) {
@@ -149,13 +150,13 @@ function toggleActive(entry) {
         </tr>
         <tr v-for="entry in sortedEntries" :key="entry.id" :class="{ 'entry-inactive': entry.active === false }">
           <!-- 엔트리 -->
-          <td class="col-num" @click="startEdit(entry.num, 'num')">
+          <td class="col-num" @click="startEdit(entry, 'num')">
             <input
-              v-if="isEditing(entry.num, 'num')"
+              v-if="isEditing(entry, 'num')"
               :ref="editInputRef"
               class="edit-input"
               type="number"
-              :value="entry.num"
+              v-model="editingCell.draft"
               @blur="saveCell(entry, 'num', $event.target.value)"
               @keyup.enter="$event.target.blur()"
               @keyup.escape="editingCell = null"
@@ -164,7 +165,7 @@ function toggleActive(entry) {
               <div class="team-entry-summary-top">
                 <span class="entry-number">{{ entry.num }}</span>
                 <select
-                  v-if="isEditing(entry.num, 'type')"
+                  v-if="isEditing(entry, 'type')"
                   :ref="editInputRef"
                   class="team-mobile-edit-control"
                   :value="entry.vehicleTypeId ?? ''"
@@ -176,47 +177,47 @@ function toggleActive(entry) {
                   <option v-for="vt in vehicleTypes" :key="vt.id" :value="vt.id">{{ vt.name }}</option>
                 </select>
                 <button
-                  v-else-if="entry.type"
+                  v-else-if="entry.type || !readonly"
                   type="button"
                   class="badge team-mobile-entry-type team-mobile-entry-button"
                   :class="'badge-type-' + getTypeColor(entry.type)"
-                  @click.stop="startEdit(entry.num, 'type')"
-                >{{ entry.type }}</button>
+                  @click.stop="startEdit(entry, 'type')"
+                >{{ entry.type || "유형 선택" }}</button>
               </div>
               <input
-                v-if="isEditing(entry.num, 'univ')"
+                v-if="isEditing(entry, 'univ')"
                 :ref="editInputRef"
                 class="team-mobile-edit-control"
                 type="text"
-                :value="entry.univ"
+                v-model="editingCell.draft"
                 @click.stop
                 @blur="saveCell(entry, 'univ', $event.target.value)"
                 @keyup.enter="$event.target.blur()"
                 @keyup.escape="editingCell = null"
               />
-              <button v-else type="button" class="team-mobile-entry-univ team-mobile-entry-button" @click.stop="startEdit(entry.num, 'univ')">{{ entry.univ }}</button>
+              <button v-else type="button" class="team-mobile-entry-univ team-mobile-entry-button" @click.stop="startEdit(entry, 'univ')">{{ entry.univ }}</button>
               <input
-                v-if="isEditing(entry.num, 'team')"
+                v-if="isEditing(entry, 'team')"
                 :ref="editInputRef"
                 class="team-mobile-edit-control"
                 type="text"
-                :value="entry.team"
+                v-model="editingCell.draft"
                 @click.stop
                 @blur="saveCell(entry, 'team', $event.target.value)"
                 @keyup.enter="$event.target.blur()"
                 @keyup.escape="editingCell = null"
               />
-              <button v-else type="button" class="team-mobile-entry-name team-mobile-entry-button" @click.stop="startEdit(entry.num, 'team')">{{ entry.team }}</button>
+              <button v-else type="button" class="team-mobile-entry-name team-mobile-entry-button" @click.stop="startEdit(entry, 'team')">{{ entry.team }}</button>
             </div>
           </td>
           <!-- 학교 -->
-          <td class="col-univ editable-cell" @click="startEdit(entry.num, 'univ')">
+          <td class="col-univ editable-cell" @click="startEdit(entry, 'univ')">
             <input
-              v-if="isEditing(entry.num, 'univ')"
+              v-if="isEditing(entry, 'univ')"
               :ref="editInputRef"
               class="edit-input"
               type="text"
-              :value="entry.univ"
+              v-model="editingCell.draft"
               @blur="saveCell(entry, 'univ', $event.target.value)"
               @keyup.enter="$event.target.blur()"
               @keyup.escape="editingCell = null"
@@ -224,13 +225,13 @@ function toggleActive(entry) {
             <span v-else class="cell-text">{{ entry.univ }}</span>
           </td>
           <!-- 팀명 -->
-          <td class="col-team editable-cell" @click="startEdit(entry.num, 'team')">
+          <td class="col-team editable-cell" @click="startEdit(entry, 'team')">
             <input
-              v-if="isEditing(entry.num, 'team')"
+              v-if="isEditing(entry, 'team')"
               :ref="editInputRef"
               class="edit-input"
               type="text"
-              :value="entry.team"
+              v-model="editingCell.draft"
               @blur="saveCell(entry, 'team', $event.target.value)"
               @keyup.enter="$event.target.blur()"
               @keyup.escape="editingCell = null"
@@ -238,9 +239,9 @@ function toggleActive(entry) {
             <span v-else class="cell-text">{{ entry.team }}</span>
           </td>
           <!-- 유형 -->
-          <td class="col-type editable-cell" @click="startEdit(entry.num, 'type')">
+          <td class="col-type editable-cell" @click="startEdit(entry, 'type')">
             <select
-              v-if="isEditing(entry.num, 'type')"
+              v-if="isEditing(entry, 'type')"
               :ref="editInputRef"
               class="edit-input"
               :value="entry.vehicleTypeId ?? ''"

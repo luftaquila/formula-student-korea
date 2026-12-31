@@ -1,6 +1,7 @@
 import { currentCompetitionYear } from "../../../../../shared/common/competition-year.mjs";
 import { isTeamActive } from "../../../../lib/team-status.mjs";
 import { RESULT_STATUSES } from "../../../../../shared/common/constants.js";
+import { normalizeRecordName } from "../../lib/record-selection.mjs";
 
 export function createTrafficValidation({ logger, dbRun, options, db }) {
   // 제어권 식별자: 같은 계정이라도 브라우저 탭(세션)별로 구분돼야 한 탭의 claim/takeover가
@@ -169,8 +170,7 @@ export function createTrafficValidation({ logger, dbRun, options, db }) {
     if (name === undefined || name === null || typeof name !== "string" || name.trim() === "") {
       return { valid: false, error: "올바르지 않은 기록 이름입니다." };
     }
-    // 파일 경로에 사용할 수 없는 문자들을 .으로 치환
-    const sanitized = name.trim().replace(/[/\\:*?"<>|']/g, ".");
+    const sanitized = normalizeRecordName(name);
     if (!/^[A-Za-z0-9가-힣 .\-_]+$/.test(sanitized)) {
       return { valid: false, error: "올바르지 않은 기록 이름입니다." };
     }

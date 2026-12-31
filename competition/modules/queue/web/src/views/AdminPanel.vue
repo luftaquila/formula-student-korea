@@ -5,6 +5,7 @@ import { currentCompetitionYear } from "@shared/common/competition-year.mjs";
 import {
   fetchEntries,
   fetchAllInspections,
+  fetchInspectionSettings,
   fetchInspectionQueue,
   fetchInspectionSummary,
   sendLastCall,
@@ -42,7 +43,8 @@ const {
 const entries = ref({});
 const inspections = ref([]);
 const inspectionSummary = ref(null);
-const currentQueue = ref([]);
+const currentQueue = ref(null);
+const queueLoadFailed = ref(false);
 const currentTab = ref("");
 const loading = ref(true);
 const boothSelectedTeam = ref({});
@@ -52,6 +54,7 @@ const penaltiesLoading = ref(false);
 const pendingPenaltyKey = ref("");
 const pendingPenaltyAction = ref("");
 const pendingBoothTimerKey = ref("");
+const cancelling = ref(false);
 const pendingLastCallKeys = ref(new Set());
 const penaltyClock = ref(Date.now());
 const penaltyButton = ref(null);
@@ -67,10 +70,6 @@ const currentTabName = computed(() => {
   const item = activeInspections.value.find((i) => i.type === currentTab.value);
   return item ? item.name : "";
 });
-
-const currentCancelPenalty = computed(() => (
-  inspections.value.find((item) => item.type === currentTab.value)?.cancel_penalty ?? 10
-));
 
 const currentBooths = computed(() => {
   if (!currentTab.value || !allBooths.value[currentTab.value]) return [];
@@ -135,8 +134,10 @@ watch(canInspect, (allowed) => {
   if (!allowed) inspectionSummary.value = null;
 });
 
-// Re-sync timers when tab changes
+// 대기열과 부스별 입차 선택은 현재 검차에만 속한다.
 watch(currentTab, () => {
+  currentQueue.value = null;
+  boothSelectedTeam.value = {};
   syncElapsedTimers();
 });
 
@@ -195,11 +196,15 @@ onUnmounted(() => {
 async function refreshQueue(type) {
   if (!type) return;
   const sequence = ++queueFetchSequence;
+  const isCurrent = () => sequence === queueFetchSequence && type === currentTab.value;
+  queueLoadFailed.value = false;
   try {
     const queue = await fetchInspectionQueue(type);
-    if (sequence === queueFetchSequence) currentQueue.value = queue;
-  } catch (e) {
-    if (sequence === queueFetchSequence) error("대기열을 가져올 수 없습니다.");
+    if (isCurrent()) currentQueue.value = queue;
+  } catch {
+    if (!isCurrent()) return;
+    queueLoadFailed.value = true;
+    error("대기열을 가져올 수 없습니다.");
   }
 }
 
@@ -287,14 +292,20 @@ function syncElapsedTimers() {
 }
 
 async function cancelEntry(num) {
-  if (!confirm(`엔트리 ${num}번을 취소하시겠습니까?\n${currentCancelPenalty.value}분간 페널티가 적용됩니다.`)) return;
-
+  if (cancelling.value) return;
+  const type = currentTab.value;
+  cancelling.value = true;
   try {
-    await cancelFromQueue(currentTab.value, num);
-    warning(`엔트리 ${num}번 취소 (${currentCancelPenalty.value}분 페널티)`);
-    await refreshQueue(currentTab.value);
+    const { cancelPenalty } = await fetchInspectionSettings(type);
+    if (type !== currentTab.value) return;
+    if (!confirm(`엔트리 ${num}번을 취소하시겠습니까?\n${cancelPenalty}분간 페널티가 적용됩니다.`)) return;
+    const applied = await cancelFromQueue(type, num);
+    warning(`엔트리 ${num}번 취소 (${applied.cancelPenalty}분 페널티)`);
+    if (type === currentTab.value) await refreshQueue(type);
   } catch (e) {
     error(e.message);
+  } finally {
+    cancelling.value = false;
   }
 }
 
@@ -509,7 +520,7 @@ function goToInspection(num) {
         <div class="card-header">
           <div class="header-left">
             <h3>📋 검차 대기열</h3>
-            <span class="queue-count">{{ currentQueue.length }}팀 대기중</span>
+            <span v-if="currentQueue" class="queue-count">{{ currentQueue.length }}팀 대기중</span>
           </div>
         </div>
 
@@ -621,7 +632,10 @@ function goToInspection(num) {
             <div class="queue-section-header">
               <span class="booth-section-title">대기열</span>
             </div>
-            <div v-if="currentQueue.length > 0" class="queue-list">
+            <div v-if="!currentQueue && currentTab" class="empty-state">
+              {{ queueLoadFailed ? "대기열을 불러오지 못했습니다. 탭을 다시 선택하세요." : "대기열을 불러오는 중입니다." }}
+            </div>
+            <div v-else-if="currentQueue?.length" class="queue-list">
               <div v-for="item in currentQueue" :key="item.num" class="queue-item">
                 <div class="queue-item-content">
                   <div class="queue-item-header">
@@ -659,7 +673,7 @@ function goToInspection(num) {
                     type="button"
                     :aria-label="`${item.num}번 대기 취소`"
                     title="취소"
-                    :disabled="isLastCallPending(item.num)"
+                    :disabled="cancelling || isLastCallPending(item.num)"
                     @click="cancelEntry(item.num)"
                   >
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16" aria-hidden="true">

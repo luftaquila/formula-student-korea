@@ -1764,6 +1764,7 @@ describe('Per-inspection queue settings', () => {
         body: { num }, cookie: officialCookie,
       });
       assert.equal(cancelled.status, 200, await cancelled.clone().text());
+      assert.deepEqual(await cancelled.json(), { cancelPenalty: type === 'battery' ? 1 : 0 });
     }
 
     const batteryPenalty = db.prepare(`

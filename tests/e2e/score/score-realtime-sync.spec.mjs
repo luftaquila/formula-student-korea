@@ -1,7 +1,7 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
 import {
-  forceSSEReconnect, installSSEEventProbe, scoreTable, sseEventCount, storageStatePath, waitForPageReady,
+  expectNotificationAfter, forceSSEReconnect, installSSEEventProbe, scoreTable, sseEventCount, storageStatePath, waitForPageReady,
 } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
@@ -55,6 +55,35 @@ test.describe("Score dashboard real-time sync via SSE", () => {
     await expect(toggle).toBeChecked();
     await expect(toggle).toBeEnabled();
     await forceSSEReconnect(page);
+    await expect(toggle).not.toBeChecked();
+    await expect(page.locator(".public-link")).toBeDisabled();
+    await page.close();
+  });
+
+  test("distinguishes an unavailable publication state and verifies a failed toggle", async ({ browser }) => {
+    const page = await browser.newPage({ storageState: storageStatePath("admin") });
+    const publication = "**/competition/api/v1/score/score/publication";
+    let enabled = true;
+    await page.route(publication, (route) => route.abort());
+    await page.route(`${publication}?*`, (route) => route.fulfill({ json: { year: YEAR, enabled } }));
+    await page.route(`${publication}?*`, (route) => route.abort(), { times: 1 });
+    await page.goto("/score");
+    const toggle = page.locator(".publication-toggle input");
+    const retry = page.getByRole("button", { name: "공개 상태 다시 확인" });
+    await expect(retry).toBeVisible();
+    await expect(toggle).toHaveCount(0);
+    await retry.click();
+    await expect(toggle).toBeChecked();
+    await expect(toggle).toBeEnabled();
+    const change = () => page.locator(".toggle-slider").click();
+    await expectNotificationAfter(page, "error", "공개 상태를 변경할 수 없습니다.", change);
+    await expect(toggle).toBeChecked();
+    await expect(toggle).toBeEnabled();
+    await expect(page.locator("a.public-link")).toBeVisible();
+
+    // The server applied the second change before its response was lost.
+    enabled = false;
+    await expectNotificationAfter(page, "success", `${YEAR}년 성적표 공개를 중지했습니다.`, change);
     await expect(toggle).not.toBeChecked();
     await expect(page.locator(".public-link")).toBeDisabled();
     await page.close();

@@ -37,6 +37,7 @@ export function scoreboardElapsedMilliseconds(milliseconds) {
 
 // Show the saved row through the normal visibility filter while the file reloads.
 export function scoreboardRecordsAfterUpdate(records, update) {
+  if (update.type === "remove") return records.filter((record) => record.rowid !== update.rowid);
   if (update.type !== "add" || !update.run_id || !update.record) return records;
   if (records.some((record) => record.rowid === update.record.rowid)) return records;
   return [...records, update.record];

@@ -325,7 +325,7 @@ export function registerQueueRoutes({
     broadcastQueue(type);
     broadcastPenalties();
 
-    res.status(200).send();
+    res.json({ cancelPenalty: result.result.appliedPenalty?.minutes ?? 0 });
 
     // SMS 발송 (N번째 대기자에게)
     sendSmsNotification(type, result.result.prev);

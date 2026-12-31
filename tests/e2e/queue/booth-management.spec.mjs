@@ -128,19 +128,22 @@ test.describe("Queue booth management", () => {
     await expect(page.getByText("부스 현황")).toBeVisible();
   });
 
-  test("switching inspection tabs changes displayed queue", async ({ page }) => {
+  test("switching inspection tabs drops the previous queue and booth selection on failure", async ({ page }) => {
+    await page.route("**/competition/api/v1/queue/admin/inspection/battery", route => route.fulfill({
+      json: [{ num: 1, rank: 1, group_rank: 1, priority: 999, phone: "01000000000", timestamp: Date.now() }],
+    }));
+    await page.route("**/competition/api/v1/queue/admin/inspection/electric", route => route.fulfill({ status: 503 }));
     await page.goto("/queue/admin");
-    await waitForPageReady(page);
-
-    const tabs = page.locator(".tab");
-    await expect(tabs.first()).toBeVisible({ timeout: 10000 });
-
-    // Click second tab if available
-    const count = await tabs.count();
-    expect(count).toBeGreaterThanOrEqual(2);
-    const secondTab = tabs.nth(1);
-    await secondTab.click();
-    await expect(secondTab).toHaveClass(/active/);
+    await page.locator(".tab", { hasText: "축전지" }).click();
+    const cancel = page.getByRole("button", { name: "1번 대기 취소", exact: true });
+    await expect(cancel).toBeVisible();
+    await page.locator(".booth-select").first().selectOption("1");
+    await page.locator(".tab", { hasText: "전기" }).click();
+    await expectNotification(page, "error", "대기열을 가져올 수 없습니다.");
+    await expect(page.locator(".tab.active")).toContainText("전기");
+    await expect(page.locator(".queue-count")).toHaveCount(0);
+    await expect(cancel).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "입차", exact: true }).first()).toBeDisabled();
   });
 
   test("register team via API then verify it appears in admin queue", async ({ page }) => {
@@ -374,7 +377,13 @@ test.describe("Queue booth management", () => {
     await expect.poll(() => boothCard.locator(".booth-elapsed").textContent()).not.toBe(frozenElapsed);
   });
 
-  test("cancel queued team via admin UI", async ({ page }) => {
+  test("cancels using the current penalty even when the initial inspection list is stale", async ({ page }) => {
+    await page.route("**/competition/api/v1/queue/admin/all", async (route) => {
+      const response = await route.fetch();
+      const inspections = await response.json();
+      inspections.find((item) => item.type === INSPECTION_TYPE).cancel_penalty = 15;
+      await route.fulfill({ response, json: inspections });
+    });
     // Register entry 20 via API
     await apiRegister(20);
 
@@ -390,13 +399,9 @@ test.describe("Queue booth management", () => {
     // Wait for entry to appear
     await expect(page.locator(".entry-num", { hasText: "20" })).toBeVisible({ timeout: 5000 });
 
-    // Click cancel button (X icon)
-    page.on("dialog", (dialog) => dialog.accept());
     const cancelBtn = page.locator(".queue-item", { hasText: "20" }).locator(".btn-danger");
-    await cancelBtn.click();
-
-    // Should show warning notification for cancel
-    await expect(page.locator("[data-sonner-toast]").first()).toBeVisible({ timeout: 5000 });
+    await clickAndAcceptConfirm(page, cancelBtn, "0분간");
+    await expectNotification(page, "warning", "0분 페널티");
   });
 
   test("stacks queue actions and confirms before sending a last call", async ({ page }) => {

@@ -34,7 +34,7 @@ const { recordFiles, selectedFile, lastUpdate, lastEntriesUpdate, reconnected, e
 const entryStore = useEntryStore();
 
 const records = ref([]);
-const loading = ref(false);
+const loadState = ref("idle");
 const sortKey = ref("time");
 const sortOrder = ref("desc");
 
@@ -56,7 +56,6 @@ const addResultValue = computed(() => {
 
 // 인라인 편집 상태
 const editingPenalty = ref(null);
-watch(selectedFile, () => { editingPenalty.value = null; });
 
 // 상세 팝업 상태
 const detailPopup = ref(null); // { name, rowid } | null
@@ -70,15 +69,25 @@ const typeFilters = ref({
 // keep-alive 활성 상태 추적
 const isActive = ref(true);
 const missedUpdate = ref(false);
-let fetchSeq = 0;
+let pendingChanges = null;
 
-// 컴포넌트 마운트 시 엔트리 로드 및 이전에 선택한 파일이 있으면 로드
 onMounted(() => {
   if (!entryStore.isLoaded) entryStore.loadEntries();
-  if (selectedFile.value) {
-    loadRecords();
-  }
 });
+
+// 전광판에서도 같은 파일 선택을 변경한다. 비활성 중에는 이전 행만 폐기하고 복귀 시 조회한다.
+watch(selectedFile, (name) => {
+  pendingChanges = null;
+  editingPenalty.value = null;
+  detailPopup.value = null;
+  resetAddForm();
+  records.value = [];
+  sortKey.value = "time";
+  sortOrder.value = "desc";
+  loadState.value = "idle";
+  missedUpdate.value = !!name && !isActive.value;
+  if (name && isActive.value) refreshRecords();
+}, { immediate: true });
 
 onActivated(() => {
   isActive.value = true;
@@ -157,30 +166,20 @@ watch(lastUpdate, (update) => {
     return;
   }
 
-  if (update.type === "add" && update.record) {
-    // rowid 중복 방어: 로컬 refetch와 add SSE가 겹치면 같은 행이 두 번 들어올 수 있다.
-    if (!records.value.some((r) => r.rowid === update.record.rowid)) {
-      records.value = [...records.value, update.record];
-    }
-  } else if (update.type === "update" && update.record) {
-    if (isEditingRow(update.record.rowid)) {
+  if (update.record && ["add", "update", "remove"].includes(update.type)) {
+    const { rowid } = update.record;
+    if (update.type === "update" && isEditingRow(rowid)) {
       missedUpdate.value = true;
       return;
     }
-    const idx = records.value.findIndex((r) => r.rowid === update.record.rowid);
-    if (idx !== -1) {
-      records.value[idx] = { ...records.value[idx], ...update.record };
-      records.value = [...records.value];
-    } else {
-      refreshRecords();
-    }
-  } else if (update.type === "remove" && update.record) {
-    if (isEditingRow(update.record.rowid)) editingPenalty.value = null;
-    records.value = records.value.filter((record) => record.rowid !== update.record.rowid);
+    if (update.type === "remove" && isEditingRow(rowid)) editingPenalty.value = null;
+    // 최초 조회 전에는 이벤트 한 건을 전체 목록처럼 표시하거나 내보내지 않는다.
+    pendingChanges?.push(update);
+    if (loadState.value === "ready") applyRecordChange(records.value, update);
+    else if (!pendingChanges) refreshRecords();
   } else if (update.type === "delete") {
     if (!recordFiles.value.includes(selectedFile.value)) {
       selectedFile.value = null;
-      records.value = [];
     }
   } else {
     refreshRecords();
@@ -196,26 +195,35 @@ watch([lastEntriesUpdate, reconnected], () => {
   refreshRecords();
 });
 
-function loadRecords() {
-  if (!selectedFile.value) return;
-  loading.value = true;
-  records.value = [];
-  sortKey.value = "time";
-  sortOrder.value = "desc";
-  return refreshRecords();
+function applyRecordChange(rows, { type, record }) {
+  const index = rows.findIndex(row => row.rowid === record.rowid);
+  if (type === "remove") {
+    if (index !== -1) rows.splice(index, 1);
+  } else if (index === -1) {
+    rows.push(record);
+  } else {
+    rows[index] = record;
+  }
 }
 
-// 파일을 여는 도중 SSE가 재연결돼도 마지막 조회가 로딩 표시를 해제한다.
+// 마지막 조회에만 그 사이 받은 SSE 변경을 순서대로 적용한다.
 async function refreshRecords() {
   if (!selectedFile.value) return;
-  const seq = ++fetchSeq;
+  const changes = [];
+  pendingChanges = changes;
+  if (loadState.value !== "ready") loadState.value = "loading";
   try {
     const data = await fetchRecord(selectedFile.value);
-    if (seq === fetchSeq) records.value = data;
+    if (pendingChanges !== changes) return;
+    for (const change of changes) applyRecordChange(data, change);
+    records.value = data;
+    loadState.value = "ready";
   } catch {
-    if (seq === fetchSeq) notyf.error("기록을 불러오지 못했습니다.");
+    if (pendingChanges !== changes) return;
+    if (loadState.value === "loading") loadState.value = "failed";
+    notyf.error("기록을 불러오지 못했습니다.");
   } finally {
-    if (seq === fetchSeq) loading.value = false;
+    if (pendingChanges === changes) pendingChanges = null;
   }
 }
 
@@ -229,13 +237,13 @@ async function handleDelete() {
     notyf.success("기록이 삭제되었습니다.");
     if (name !== selectedFile.value) return;
     selectedFile.value = null;
-    records.value = [];
   } catch (e) {
     notyf.error(`삭제 실패: ${e.message}`);
   }
 }
 
 async function downloadXLSX() {
+  const name = selectedFile.value;
   if (!sortedRecords.value.length) return;
 
   const headers = ["시간", "엔트리", "팀", "경기", "측정시간", "판정", "콘터치", "코스 이탈", "상세", "전광판"];
@@ -263,7 +271,7 @@ async function downloadXLSX() {
   const blob = new Blob([buf], {
     type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   });
-  downloadBlob(blob, `${selectedFile.value}.xlsx`);
+  downloadBlob(blob, `${name}.xlsx`);
 }
 
 function downloadBlob(blob, filename) {
@@ -428,8 +436,18 @@ async function handleToggleEventMode(eventType) {
   }
 }
 
+function resetAddForm() {
+  addType.value = EVENT_TYPES[0];
+  addEntry.value = null;
+  addResult.value = "";
+  addStatus.value = null;
+  addDetail.value = "";
+  showAddForm.value = false;
+}
+
 async function handleAddRecord() {
   if (!manualEventName.value || !addEntry.value) return;
+  const name = manualEventName.value;
 
   const entry = entryStore.getEntryByNum(addEntry.value);
   if (!entry) {
@@ -448,7 +466,7 @@ async function handleAddRecord() {
   }
 
   try {
-    await addRecord(manualEventName.value, {
+    await addRecord(name, {
       time: new Date().toISOString(),
       type: addType.value,
       entry: { id: entry.id, num: entry.num, univ: entry.univ, team: entry.team },
@@ -457,13 +475,7 @@ async function handleAddRecord() {
       detail: addDetail.value ? `${addDetail.value} (수동)` : "(수동)",
     });
     notyf.success("기록이 추가되었습니다.");
-    // 폼 초기화
-    addType.value = EVENT_TYPES[0];
-    addEntry.value = null;
-    addResult.value = "";
-    addStatus.value = null;
-    addDetail.value = "";
-    showAddForm.value = false;
+    if (name === manualEventName.value) resetAddForm();
   } catch (e) {
     notyf.error(`기록 추가 실패: ${e.message}`);
   }
@@ -500,13 +512,13 @@ async function handleAddRecord() {
             <line x1="16" y1="13" x2="8" y2="13" />
             <line x1="16" y1="17" x2="8" y2="17" />
           </svg>
-          <select v-model="selectedFile" class="form-select" @change="loadRecords">
+          <select v-model="selectedFile" class="form-select">
             <option disabled :value="null">파일을 선택하세요</option>
             <option v-for="file in recordFiles" :key="file" :value="file">{{ file }}</option>
           </select>
         </div>
         <div v-if="records.length" class="toolbar-right">
-          <button class="btn btn-secondary" @click="downloadXLSX" title="Excel 다운로드">
+          <button class="btn btn-secondary" :disabled="!sortedRecords.length" @click="downloadXLSX" title="Excel 다운로드">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="btn-icon">
               <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4" />
               <polyline points="7 10 12 15 17 10" />
@@ -614,11 +626,15 @@ async function handleAddRecord() {
         </div>
       </div>
 
-      <div v-if="loading" class="loading-container">
+      <div v-if="loadState === 'loading'" class="loading-container">
         <div class="loading-spinner"></div>
         <p>데이터를 불러오는 중...</p>
       </div>
 
+      <div v-else-if="loadState === 'failed'" class="empty-state-container">
+        <p>기록을 불러오지 못했습니다.</p>
+        <button class="btn btn-secondary" @click="refreshRecords">다시 시도</button>
+      </div>
       <div v-else-if="records.length > 0" class="table-wrapper">
         <!-- 경기 기록 테이블 -->
         <table class="data-table">

@@ -129,6 +129,15 @@ test.describe("Entry team management", () => {
     await expect(row.locator("td.col-team .cell-text")).toHaveText("수정한 팀명");
     await expect(row.locator("td.col-type")).toHaveText("-");
 
+    await page.setViewportSize({ width: 390, height: 844 });
+    const typeButton = row.locator("button.team-mobile-entry-type");
+    await typeButton.click();
+    await row.locator("select.team-mobile-edit-control").selectOption({ label: "EV" });
+    await expect(typeButton).toHaveText("EV");
+    await typeButton.click();
+    await row.locator("select.team-mobile-edit-control").selectOption("");
+    await expect(typeButton).toHaveText("유형 선택");
+
     // Teams are retained for audit. Deactivate the temporary team so it cannot
     // affect operational modules or later active-team assertions.
     page.on("dialog", (dialog) => dialog.accept());
@@ -136,8 +145,15 @@ test.describe("Entry team management", () => {
     await expect(row).toHaveClass(/entry-inactive/);
   });
 
-  test("inline edits an entry university name", async ({ page }) => {
+  test("keeps the next draft focused while the university edit refreshes the roster", async ({ page }) => {
     const table = page.locator(".entry-table:not([data-table-head-copy])");
+    const release = Promise.withResolvers();
+    const url = "**/competition/api/v1/teams/*";
+    await page.route(url, async (route) => {
+      const response = await route.fetch();
+      await release.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
 
     // Find the row with entry number 10 (KAIST) and click the desktop university cell.
     const row = table.locator("tbody tr").filter({ hasText: "KAIST" });
@@ -150,7 +166,15 @@ test.describe("Entry team management", () => {
 
     // Clear and type new value
     await editInput.fill("카이스트");
+    const sent = page.waitForRequest(url);
     await editInput.press("Enter");
+    await sent;
+    try {
+      await row.locator("td.col-team .cell-text").click();
+      await editInput.fill("입력 중인 팀명");
+    } finally {
+      release.resolve();
+    }
 
     // Verify success notification
     await expectNotification(page, "success", "10번 엔트리를 수정했습니다.");
@@ -158,6 +182,9 @@ test.describe("Entry team management", () => {
     // Wait for table to update and verify the edit
     await waitForPageReady(page);
     await expect(table.locator("tbody")).toContainText("카이스트");
+    await expect(editInput).toBeFocused();
+    await expect(editInput).toHaveValue("입력 중인 팀명");
+    await editInput.press("Escape");
 
     // Revert: edit back to original.
     const updatedRow = table.locator("tbody tr").filter({ hasText: "카이스트" });
@@ -166,7 +193,7 @@ test.describe("Entry team management", () => {
     await expect(revertInput).toBeVisible();
     await revertInput.fill("KAIST");
     await revertInput.press("Enter");
-    await waitForPageReady(page);
+    await expect(row.locator("td.col-univ .cell-text")).toHaveText("KAIST");
   });
 
   test("deactivates an entry without deleting its stable row", async ({ page }) => {

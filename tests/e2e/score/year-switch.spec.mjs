@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { forceSSEReconnect, installSSEEventProbe, storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
 const PREV_YEAR = YEAR - 1;
@@ -18,6 +18,39 @@ async function exposePreviousYear(page) {
 
 test.describe("Score year switch and read-only mode", () => {
   test.use({ storageState: storageStatePath("admin") });
+
+  for (const path of ["/score", "/score/endurance"]) {
+    test(`${path} hides the previous roster and blocks export until the selected year loads`, async ({ page }) => {
+      await exposePreviousYear(page);
+      await installSSEEventProbe(page, ["init"]);
+      await page.route("**/competition/api/v1/meta", route => route.fulfill({ status: 503 }), { times: 1 });
+      await page.goto(path);
+      const yearSelect = page.locator(".filter-bar select.filter-input").first();
+      const download = page.locator(".action-buttons button.action-link").filter({ hasText: "XLSX" });
+      const retry = page.getByRole("button", { name: "다시 시도" });
+      await expect(retry).toBeVisible();
+      await forceSSEReconnect(page);
+      await expect(yearSelect).toHaveValue(String(YEAR));
+      await expect(download).toBeEnabled();
+      await page.route(`**/competition/api/v1/score/score?year=${PREV_YEAR}`, async route => {
+        const response = await route.fetch();
+        const score = await response.json();
+        score.entries = { 7: { univ: "U", team: "Previous Team" } };
+        await route.fulfill({ response, json: score });
+      });
+      await yearSelect.selectOption(String(PREV_YEAR));
+      const previous = page.locator("tbody tr", { hasText: "Previous Team" });
+      await expect(previous).toHaveCount(1);
+      await page.route(`**/competition/api/v1/score/score?year=${YEAR}`, route => route.fulfill({ status: 503 }), { times: 1 });
+      await yearSelect.selectOption(String(YEAR));
+      await expect(retry).toBeVisible();
+      await expect(previous).toHaveCount(0);
+      await expect(download).toBeDisabled();
+      await retry.click();
+      await expect(download).toBeEnabled();
+      await expect(page.locator("tbody tr", { hasText: "서울대학교" }).first()).toBeVisible();
+    });
+  }
 
   test("keeps historical reads available and rejects historical mutations", async ({ page }) => {
     const teams = await page.request.get(`/competition/api/v1/teams?year=${PREV_YEAR}`);

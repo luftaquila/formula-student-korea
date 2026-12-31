@@ -123,6 +123,14 @@ test("a wireless finish appears once before the record file reloads", () => {
   assert.deepEqual(scoreboardRecordsAfterUpdate(rows, update), [previous, record]);
 });
 
+test("cancelling a verdict removes only that record before the file reloads", () => {
+  const previous = { rowid: 3, num: 8, result: 6123, scoreboard: 1 };
+  const dns = { rowid: 4, num: 7, status: "DNS", scoreboard: 1 };
+  const update = { type: "remove", rowid: dns.rowid, record: dns };
+  assert.deepEqual(scoreboardRecordsAfterUpdate([previous, dns], update), [previous]);
+  assert.deepEqual(scoreboardRecordsAfterUpdate([dns], update), []);
+});
+
 test("a completed session alone cannot reveal a hidden record while the scoreboard loads", () => {
   const session = {
     ...SESSION, start_server_ms: null, finished: true, verification: "verified", result: 10025,

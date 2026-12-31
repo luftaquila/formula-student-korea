@@ -153,8 +153,28 @@ test.describe("Score endurance real-time sync via SSE", () => {
     await expectSSEEventAfter(page2, "endurance", () => page1.request.put("/competition/api/v1/score/score/endurance", {
       data: { year: YEAR, team_num: 32, field: "driver1_cones", value: 5 },
     }));
+    // The reconnect snapshot contains the deferred cones. An OC change made
+    // while it is in flight must neither discard that snapshot nor be undone.
+    const read = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    await page2.route(`**/competition/api/v1/score/score/endurance?year=${YEAR}`, async route => {
+      const response = await route.fetch();
+      read.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
     await forceSSEReconnect(page2);
+    try {
+      await read.promise;
+      await expectSSEEventAfter(page2, "endurance", () => page1.request.put("/competition/api/v1/score/score/endurance", {
+        data: { year: YEAR, team_num: 32, field: "driver1_oc", value: 48 },
+      }));
+      await expect(markerInput2).toHaveValue("48");
+    } finally {
+      release.resolve();
+    }
     await expect(conesInput2).toHaveValue("5");
+    await expect(markerInput2).toHaveValue("48");
     await expect(conesInput2).toBeFocused();
     await conesInput2.press("Enter");
     await expect(conesInput2).not.toBeFocused();

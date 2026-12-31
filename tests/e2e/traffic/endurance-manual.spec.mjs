@@ -27,13 +27,16 @@ test.describe("Endurance manual mode post-processing", () => {
     const sensor = page.getByTestId("manual-sensor-1");
     await sensor.click(); // 출발선 t0
     await expect(page.getByTestId("record-quick-edit")).not.toBeVisible();
-    await advanceTestClock(page, 400);
-    await sensor.click(); // 첫 랩 저장
-
-    await expect(page.locator(".lap-section").getByTestId("record-quick-edit")).toBeVisible({ timeout: 5000 });
   });
 
+  async function completeLap(page) {
+    await advanceTestClock(page, 400);
+    await page.getByTestId("manual-sensor-1").click();
+  }
+
   test("shows the editor after the first saved lap and clears it on reset", async ({ page }) => {
+    await completeLap(page);
+    await expect(page.locator(".lap-section").getByTestId("record-quick-edit")).toBeVisible();
     await page.getByTestId("quick-oc-plus").click();
     await expect(page.getByTestId("quick-oc")).toHaveValue("1");
 
@@ -41,26 +44,44 @@ test.describe("Endurance manual mode post-processing", () => {
     await expect(page.getByTestId("record-quick-edit")).not.toBeVisible();
   });
 
+  test("continues the same run when the first lap response is lost", async ({ page }) => {
+    await page.route("**/competition/api/v1/traffic/records", async (route) => {
+      const response = await route.fetch();
+      expect(response.status()).toBe(201);
+      await route.abort();
+    }, { times: 1 });
+    const lost = page.waitForEvent("requestfailed", (request) => request.method() === "POST" && request.url().endsWith("/records"));
+    await completeLap(page);
+    await lost;
+    const saved = page.waitForResponse((response) =>
+      response.request().method() === "PATCH" && response.url().includes("/traffic/records/"));
+    await completeLap(page);
+    expect((await saved).ok()).toBe(true);
+    await expect(page.getByTestId("record-quick-edit")).toBeVisible();
+    const rows = await (await page.request.get(RECORDS)).json();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].detail.split(" / ")).toHaveLength(2);
+  });
+
   test("finishes saving lap details on the original row after a team change", async ({ page }) => {
-    const totalSaved = Promise.withResolvers();
+    await completeLap(page);
+    await expect(page.getByTestId("record-quick-edit")).toBeVisible();
+    const written = Promise.withResolvers();
     const release = Promise.withResolvers();
     await page.route("**/competition/api/v1/traffic/records/**", async (route) => {
       const response = await route.fetch();
-      totalSaved.resolve();
+      written.resolve();
       await release.promise;
       await route.fulfill({ response });
     }, { times: 1 });
-    await advanceTestClock(page, 400);
-    await page.getByTestId("manual-sensor-1").click();
-    await totalSaved.promise;
+    const saved = page.waitForResponse((response) =>
+      response.request().method() === "PATCH" && response.url().includes("/traffic/records/"));
+    await completeLap(page);
+    await written.promise;
     await page.getByRole("button", { name: "적색등" }).click();
     await page.getByTestId("event-team").selectOption("2");
-    const detailSaved = page.waitForResponse((response) => {
-      const request = response.request();
-      return request.method() === "PATCH" && request.postDataJSON().field === "detail";
-    });
     release.resolve();
-    expect((await detailSaved).ok()).toBe(true);
+    expect((await saved).ok()).toBe(true);
     const rows = await (await page.request.get(RECORDS)).json();
     expect(rows).toHaveLength(1);
     expect(rows[0].num).toBe(1);

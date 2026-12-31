@@ -71,20 +71,25 @@ async function loadYears() {
     if (availableYears.value.length && !availableYears.value.includes(selectedYear.value)) selectedYear.value = availableYears.value[0];
   } catch (e) { error(errorMessage(e)); }
 }
+let entriesRequest = 0;
 async function loadEntries() {
   const year = selectedYear.value;
-  loadedEntriesYear.value = null;
-  entries.value = {};
-  loading.value = true;
+  const request = ++entriesRequest;
+  // 같은 연도의 저장 결과를 읽는 동안 다음 칸을 편집 중인 표를 유지한다.
+  if (loadedEntriesYear.value !== year) {
+    loadedEntriesYear.value = null;
+    entries.value = {};
+    loading.value = true;
+  }
   try {
     const loaded = await fetchEntries(year);
-    if (selectedYear.value === year) {
+    if (request === entriesRequest) {
       entries.value = loaded;
       loadedEntriesYear.value = year;
     }
   }
-  catch (e) { if (selectedYear.value === year) error(errorMessage(e)); }
-  finally { if (selectedYear.value === year) loading.value = false; }
+  catch (e) { if (request === entriesRequest) error(errorMessage(e)); }
+  finally { if (request === entriesRequest) loading.value = false; }
 }
 async function loadVehicleTypes() {
   const year = selectedYear.value;
