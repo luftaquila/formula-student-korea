@@ -102,14 +102,17 @@ export function createSSEConnection(endpointUrl) {
 // composable의 드리프트(env 플래그 반전, 재연결 감지 누락)를 막는다.
 export function createServiceSSE(basePath, eventPath = "/api/events") {
   const competitionApi = basePath.startsWith("/competition/api/v1");
-  const base = import.meta.env.PROD || competitionApi ? basePath : "";
+  const base = competitionApi || import.meta.env.PROD ? basePath : "";
   const path = competitionApi ? eventPath.replace(/^\/api(?=\/|$)/, "") : eventPath;
   const conn = createSSEConnection(`${base}${path}`);
   const reconnected = ref(null);
-  let initCount = 0;
+  // 첫 init 전에도 조회와 재시도 사이의 갱신을 놓칠 수 있다.
+  let needsRefresh = false;
+  conn.on("error", () => { needsRefresh = true; });
   conn.on("init", () => {
     conn.connected.value = true;
-    if (++initCount > 1) reconnected.value = Date.now();
+    if (needsRefresh) reconnected.value = Date.now();
+    needsRefresh = true;
   });
   return { ...conn, reconnected };
 }
