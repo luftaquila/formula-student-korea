@@ -60,6 +60,29 @@ test.describe("Score dashboard real-time sync via SSE", () => {
     await page.close();
   });
 
+  test("distinguishes an unavailable publication state and verifies a failed toggle", async ({ browser }) => {
+    const page = await browser.newPage({ storageState: storageStatePath("admin") });
+    const publication = "**/competition/api/v1/score/score/publication";
+    await page.route(publication, (route) => route.abort());
+    await page.route(`${publication}?*`, (route) => route.fulfill({ json: { year: YEAR, enabled: true } }));
+    await page.route(`${publication}?*`, (route) => route.abort(), { times: 1 });
+    await page.goto("/score");
+    const toggle = page.locator(".publication-toggle input");
+    const retry = page.getByRole("button", { name: "공개 상태 다시 확인" });
+    await expect(retry).toBeVisible();
+    await expect(toggle).toHaveCount(0);
+    await retry.click();
+    await expect(toggle).toBeChecked();
+    await expect(toggle).toBeEnabled();
+    const readBack = page.waitForResponse(`${publication}?*`);
+    await page.locator(".toggle-slider").click();
+    await readBack;
+    await expect(toggle).toBeChecked();
+    await expect(toggle).toBeEnabled();
+    await expect(page.locator("a.public-link")).toBeVisible();
+    await page.close();
+  });
+
   test("manual score edit propagates to second context via SSE", async ({ browser }) => {
     const context1 = await browser.newContext({ storageState: storageStatePath("admin") });
     const context2 = await browser.newContext({ storageState: storageStatePath("admin") });

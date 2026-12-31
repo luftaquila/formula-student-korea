@@ -25,7 +25,7 @@ const exportingXlsx = ref(false);
 const pendingSaves = ref(0);
 const canExport = computed(() => dataReady.value && !pendingSaves.value && !exportingXlsx.value);
 const publicationLoading = ref(false);
-const publicEnabled = ref(false);
+const publicEnabled = ref(null);
 const searchQuery = ref("");
 const showInspection = ref(localStorage.getItem("score-show-inspection") !== "false");
 watch(showInspection, (v) => localStorage.setItem("score-show-inspection", v));
@@ -225,13 +225,13 @@ let publicationSeq = 0;
 async function loadPublication() {
   const year = selectedYear.value;
   const seq = ++publicationSeq;
+  publicEnabled.value = null;
   publicationLoading.value = true;
   try {
     const state = await fetchScorePublication(year);
     if (seq === publicationSeq && selectedYear.value === year) publicEnabled.value = !!state.enabled;
   } catch {
     if (seq !== publicationSeq) return;
-    publicEnabled.value = false;
     error("공개 상태를 가져올 수 없습니다.");
   } finally {
     if (seq === publicationSeq) publicationLoading.value = false;
@@ -248,6 +248,7 @@ async function handlePublicationToggle(enabled) {
     success(enabled ? `${year}년 성적표를 공개했습니다.` : `${year}년 성적표 공개를 중지했습니다.`);
   } catch {
     error("공개 상태를 변경할 수 없습니다.");
+    if (seq === publicationSeq) await loadPublication();
   } finally {
     if (seq === publicationSeq) publicationLoading.value = false;
   }
@@ -896,7 +897,7 @@ async function exportXlsx() {
           <span class="count-badge">{{ entryList.length }}개 팀</span>
         </div>
         <div class="publication-actions">
-          <label v-if="canManage" class="publication-toggle">
+          <label v-if="canManage && publicEnabled !== null" class="publication-toggle">
             <span>공개</span>
             <span class="toggle-switch">
               <input
@@ -918,7 +919,10 @@ async function exportXlsx() {
             rel="noopener noreferrer"
             title="공개 페이지 열기"
           >공개</a>
-          <button v-else type="button" class="btn btn-ghost btn-sm public-link" disabled>공개</button>
+          <button v-else-if="publicEnabled === false" type="button" class="btn btn-ghost btn-sm public-link" disabled>공개</button>
+          <button v-else type="button" class="btn btn-ghost btn-sm" :disabled="publicationLoading" @click="loadPublication">
+            {{ publicationLoading ? "공개 상태 확인 중" : "공개 상태 다시 확인" }}
+          </button>
         </div>
       </div>
       <div class="card-body table-body team-table-body">
