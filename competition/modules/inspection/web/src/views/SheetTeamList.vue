@@ -12,7 +12,7 @@ const tableRef = ref(null);
 const { error } = useNotification();
 const router = useRouter();
 const canManage = permissionComputed("inspection.manage");
-const { lastUpdate, lastInspectorUpdate, lastEntriesUpdate } = useSSE();
+const { lastUpdate, lastInspectorUpdate, lastEntriesUpdate, reconnected } = useSSE();
 
 const entries = ref({});
 const summary = ref({ categories: [], teams: {} });
@@ -116,17 +116,47 @@ function getTypeColor(type) {
   return typeColorMap.value[type] || "blue";
 }
 
+// 재연결 시 명단은 유지하고, 조회 도중 도착한 판정과 검차관 변경도 반영한다.
+let pendingUpdates = null;
+
+function updateTeam(num, field, category, value) {
+  const apply = (teams) => {
+    const team = teams[num] ??= { inspectors: {}, results: {} };
+    team[field][category] = value;
+  };
+  apply(summary.value.teams);
+  pendingUpdates?.push(apply);
+}
+
+async function loadSummary() {
+  const updates = [];
+  pendingUpdates = updates;
+  try {
+    const data = await fetchSheetSummary(selectedYear.value);
+    if (pendingUpdates !== updates) return;
+    for (const apply of updates) apply(data.teams);
+    summary.value = data;
+  } catch {
+    if (pendingUpdates !== updates) return;
+    summary.value = { categories: [], teams: {} };
+    error("검차 결과를 가져올 수 없습니다.");
+  } finally {
+    if (pendingUpdates === updates) pendingUpdates = null;
+  }
+}
+
+watch(reconnected, loadSummary);
+
 async function loadData() {
   const seq = ++dataLoadSeq;
   try {
-    const [e, s, vtList] = await Promise.all([
+    const [e, vtList] = await Promise.all([
       fetchEntries(selectedYear.value),
-      fetchSheetSummary(selectedYear.value),
       fetchVehicleTypes(selectedYear.value).catch(() => []),
+      loadSummary(),
     ]);
     if (seq !== dataLoadSeq) return;
     entries.value = e;
-    summary.value = s;
     vehicleTypes.value = vtList;
     typeColorMap.value = Object.fromEntries(vtList.map(v => [v.name, v.color]));
     const types = availableTypes.value;
@@ -144,6 +174,8 @@ async function loadData() {
 
 async function onYearChange() {
   loading.value = true;
+  entries.value = {};
+  summary.value = { categories: [], teams: {} };
   await loadData();
   loading.value = false;
 }
@@ -156,6 +188,7 @@ function scheduleLifecycleRefresh() {
 }
 
 onBeforeUnmount(() => {
+  pendingUpdates = null;
   clearTimeout(lifecycleRefreshTimer);
   stickyHeaderResizeObserver?.disconnect();
 });
@@ -258,10 +291,7 @@ watch(lastUpdate, (update) => {
     return;
   }
   const { team_num, category_id, result } = update;
-  if (!summary.value.teams[team_num]) {
-    summary.value.teams[team_num] = { inspectors: {}, results: {} };
-  }
-  summary.value.teams[team_num].results[category_id] = result;
+  updateTeam(team_num, "results", category_id, result);
 });
 
 // 응답·메모 편집으로 자동 갱신된 검차관 목록을 실시간 반영
@@ -281,10 +311,7 @@ watch(lastInspectorUpdate, (update) => {
     return;
   }
   const { team_num, category_id, inspectors } = update;
-  if (!summary.value.teams[team_num]) {
-    summary.value.teams[team_num] = { inspectors: {}, results: {} };
-  }
-  summary.value.teams[team_num].inspectors[category_id] = Array.isArray(inspectors) ? inspectors : [];
+  updateTeam(team_num, "inspectors", category_id, Array.isArray(inspectors) ? inspectors : []);
 });
 
 watch(lastEntriesUpdate, (update) => {

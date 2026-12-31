@@ -1,6 +1,9 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { expectCompactTeamIdentity, storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import {
+  expectCompactTeamIdentity, forceSSEReconnect, installSSEEventProbe, sseEventCount,
+  storageStatePath, waitForPageReady,
+} from "../helpers/utils.mjs";
 import { completeInspectionCategory, restoreInspectionAnswers } from "../helpers/inspection.mjs";
 
 const YEAR = currentCompetitionYear();
@@ -95,6 +98,25 @@ test.describe("Inspection summary dashboard", () => {
       await expect(checkbox).not.toBeChecked();
     }
     await expect(rows).toHaveCount(evCount);
+  });
+
+  test("refreshes missed results and pass rates when the stream reconnects", async ({ page }) => {
+    await installSSEEventProbe(page, ["init"]);
+    let result = "PASS";
+    await page.route("**/competition/api/v1/inspection/sheet/summary?*", (route) => route.fulfill({
+      json: {
+        categories: [{ id: 1, name: "검차" }],
+        teams: { 1: { inspectors: {}, results: { 1: result } } },
+      },
+    }));
+    await page.goto("/inspection");
+    await expect.poll(() => sseEventCount(page, "init")).toBeGreaterThan(0);
+    const table = page.locator(".sheet-table");
+    await expect(table.getByText("PASS", { exact: true })).toBeVisible();
+    result = "FAIL";
+    await forceSSEReconnect(page);
+    await expect(table.getByText("FAIL", { exact: true })).toBeVisible();
+    await expect(table.locator(".category-pass-rate")).toHaveText(/^0% \(0\//);
   });
 
   test("calculates category pass rates from the currently filtered teams", async ({ page }) => {
