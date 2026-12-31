@@ -10,6 +10,7 @@ import {
   toggleRecordVisibility,
 } from "../composables/useApi";
 import { EVENT_TYPES } from "@shared/common/constants.js";
+import { currentCompetitionYear } from "@shared/common/competition-year.mjs";
 import { useNotification } from "@shared/browser/useNotification.js";
 import { useSSE } from "../composables/useSSE";
 import { useEntryStore } from "../stores/entry";
@@ -38,6 +39,10 @@ const sortKey = ref("time");
 const sortOrder = ref("desc");
 
 // 수동 기록 추가 폼 상태
+const manualEventName = computed(() => {
+  const prefix = `FSK ${currentCompetitionYear()} `;
+  return selectedFile.value?.startsWith(prefix) ? selectedFile.value.slice(prefix.length) : "";
+});
 const showAddForm = ref(false);
 const addType = ref(EVENT_TYPES[0]);
 const addEntry = ref(null);
@@ -215,12 +220,14 @@ async function refreshRecords() {
 }
 
 async function handleDelete() {
-  if (!canManage.value || !selectedFile.value) return;
-  if (!confirm(`"${selectedFile.value}" 기록을 삭제하시겠습니까?`)) return;
+  const name = selectedFile.value;
+  if (!canManage.value || !name) return;
+  if (!confirm(`"${name}" 기록을 삭제하시겠습니까?`)) return;
 
   try {
-    await deleteRecord(selectedFile.value);
+    await deleteRecord(name);
     notyf.success("기록이 삭제되었습니다.");
+    if (name !== selectedFile.value) return;
     selectedFile.value = null;
     records.value = [];
   } catch (e) {
@@ -299,7 +306,10 @@ function getTypeClass(type) {
   return typeMap[type] || type;
 }
 
-function applyUpdateResult(record, result) {
+async function updateRow(record, field, value) {
+  const name = selectedFile.value;
+  const result = await updateRecord(name, record.rowid, field, value);
+  if (name !== selectedFile.value) return;
   const idx = records.value.findIndex((r) => r.rowid === record.rowid);
   if (idx !== -1) {
     records.value[idx] = { ...records.value[idx], ...result };
@@ -309,18 +319,19 @@ function applyUpdateResult(record, result) {
 
 async function handleStatus(record, status) {
   try {
-    const result = await updateRecord(selectedFile.value, record.rowid, "status", status);
-    applyUpdateResult(record, result);
+    await updateRow(record, "status", status);
   } catch (e) {
     notyf.error(`판정 변경 실패: ${e.message}`);
   }
 }
 
 async function handleStatusCancel(record) {
+  const name = selectedFile.value;
   try {
-    await deleteRecordRow(selectedFile.value, record.rowid);
-    records.value = records.value.filter((row) => row.rowid !== record.rowid);
+    await deleteRecordRow(name, record.rowid);
     notyf.success("판정 기록을 삭제했습니다.");
+    if (name !== selectedFile.value) return;
+    records.value = records.value.filter((row) => row.rowid !== record.rowid);
   } catch (e) {
     notyf.error(`판정 해제 실패: ${e.message}`);
   }
@@ -394,8 +405,7 @@ async function savePenalty(record) {
 
 async function handleScoreboardToggle(record) {
   try {
-    const result = await updateRecord(selectedFile.value, record.rowid, "scoreboard");
-    applyUpdateResult(record, result);
+    await updateRow(record, "scoreboard");
   } catch (e) {
     notyf.error(`전광판 설정 실패: ${e.message}`);
   }
@@ -419,7 +429,7 @@ async function handleToggleEventMode(eventType) {
 }
 
 async function handleAddRecord() {
-  if (!selectedFile.value || !addEntry.value) return;
+  if (!manualEventName.value || !addEntry.value) return;
 
   const entry = entryStore.getEntryByNum(addEntry.value);
   if (!entry) {
@@ -438,9 +448,7 @@ async function handleAddRecord() {
   }
 
   try {
-    // 서버가 "FSK {year} " 접두사를 자동으로 붙이므로 제거
-    const nameForApi = selectedFile.value.replace(/^FSK \d{4} /, "");
-    await addRecord(nameForApi, {
+    await addRecord(manualEventName.value, {
       time: new Date().toISOString(),
       type: addType.value,
       entry: { id: entry.id, num: entry.num, univ: entry.univ, team: entry.team },
@@ -518,7 +526,12 @@ async function handleAddRecord() {
             </svg>
             성적 반영
           </button>
-          <button class="btn btn-primary" @click="showAddForm = !showAddForm">
+          <button
+            class="btn btn-primary"
+            :disabled="!manualEventName"
+            :title="manualEventName ? undefined : '현재 연도 기록에만 추가할 수 있습니다.'"
+            @click="showAddForm = !showAddForm"
+          >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="btn-icon">
               <line x1="12" y1="5" x2="12" y2="19" />
               <line x1="5" y1="12" x2="19" y2="12" />
@@ -551,7 +564,7 @@ async function handleAddRecord() {
       </div>
 
       <!-- 수동 기록 추가 폼 -->
-      <div v-if="showAddForm" class="add-form">
+      <div v-if="showAddForm && manualEventName" class="add-form">
         <div class="add-form-fields">
           <div class="form-group">
             <label class="form-label">경기 유형</label>
