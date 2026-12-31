@@ -2,6 +2,7 @@ import { currentCompetitionYear } from "../../../shared/common/competition-year.
 import { test, expect } from "@playwright/test";
 import {
   expectSSEEventAfter,
+  forceSSEReconnect,
   installSSEEventProbe,
   storageStatePath,
   waitForPageReady,
@@ -61,6 +62,30 @@ test.describe("Traffic record concurrent edit guard", () => {
       await page.request.delete(`/competition/api/v1/traffic/records/${FULL_TABLE_NAME}`);
     } catch { /* ignore */ }
     await context.close();
+  });
+
+  test("reconnecting while a file loads shows the refreshed records", async ({ page }) => {
+    await installSSEEventProbe(page, ["init"]);
+    await page.goto("/traffic/record");
+
+    const url = `**/competition/api/v1/traffic/records/${encodeURIComponent(FULL_TABLE_NAME)}`;
+    const release = Promise.withResolvers();
+    await page.route(url, async (route) => {
+      const response = await route.fetch();
+      await release.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+
+    const first = page.waitForRequest(url);
+    await page.locator(".file-toolbar .form-select").selectOption(FULL_TABLE_NAME);
+    await first;
+    try {
+      await forceSSEReconnect(page);
+      await expect(page.locator(".data-table tbody tr")).toHaveCount(2, { timeout: 8000 });
+    } finally {
+      release.resolve();
+      await page.unrouteAll({ behavior: "wait" });
+    }
   });
 
   test("SSE update deferred while inline editing same record", async ({ page }) => {

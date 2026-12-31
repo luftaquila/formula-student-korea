@@ -191,33 +191,24 @@ watch([lastEntriesUpdate, reconnected], () => {
   refreshRecords();
 });
 
-// 데이터만 갱신 (정렬 상태 유지, fetch 순서 역전 방지)
+function loadRecords() {
+  if (!selectedFile.value) return;
+  loading.value = true;
+  records.value = [];
+  sortKey.value = "time";
+  sortOrder.value = "desc";
+  return refreshRecords();
+}
+
+// 파일을 여는 도중 SSE가 재연결돼도 마지막 조회가 로딩 표시를 해제한다.
 async function refreshRecords() {
   if (!selectedFile.value) return;
   const seq = ++fetchSeq;
   try {
     const data = await fetchRecord(selectedFile.value);
     if (seq === fetchSeq) records.value = data;
-  } catch (e) {
-    if (seq === fetchSeq) notyf.error(`기록을 불러오지 못했습니다.`);
-  }
-}
-
-// 파일 선택 시 데이터 로드 (정렬 상태 초기화, fetch 순서 역전 방지)
-async function loadRecords() {
-  if (!selectedFile.value) return;
-  loading.value = true;
-  sortKey.value = "time";
-  sortOrder.value = "desc";
-  const seq = ++fetchSeq;
-  try {
-    const data = await fetchRecord(selectedFile.value);
-    if (seq === fetchSeq) records.value = data;
-  } catch (e) {
-    if (seq === fetchSeq) {
-      notyf.error(`기록을 불러오지 못했습니다.`);
-      records.value = [];
-    }
+  } catch {
+    if (seq === fetchSeq) notyf.error("기록을 불러오지 못했습니다.");
   } finally {
     if (seq === fetchSeq) loading.value = false;
   }
