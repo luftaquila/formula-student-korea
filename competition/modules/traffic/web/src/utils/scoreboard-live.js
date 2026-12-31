@@ -35,8 +35,10 @@ export function scoreboardElapsedMilliseconds(milliseconds) {
   return (elapsed / 1000).toFixed(3);
 }
 
-export function scoreboardLiveAttempt({ selectedFile, year, session, timing, records }) {
-  if (!session?.armed || !session.run_id || !timing?.start?.timestamp) return null;
+export function scoreboardLiveAttempt({ selectedFile, year, session, timing, records, now }) {
+  if (!session?.armed || !session.run_id) return null;
+  const localStart = timing?.start?.timestamp;
+  if (!localStart && session.start_server_ms == null) return null;
   if (scoreboardRecordFileName(year, session.event_name) !== selectedFile) return null;
 
   const finalizedRecordLoaded = session.saved_record_name === selectedFile
@@ -48,7 +50,9 @@ export function scoreboardLiveAttempt({ selectedFile, year, session, timing, rec
     num: session.team?.num ?? null,
     univ: session.team?.univ ?? null,
     team: session.team?.team ?? null,
-    elapsedSeconds: scoreboardElapsedSeconds(timing.clockDisplay),
+    elapsedSeconds: localStart
+      ? scoreboardElapsedSeconds(timing.clockDisplay)
+      : scoreboardElapsedMilliseconds(now - session.start_server_ms),
     measuring: true,
   };
 }

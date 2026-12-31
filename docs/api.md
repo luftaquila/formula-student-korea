@@ -415,7 +415,7 @@ mutation endpoint. `answer_updated_by`, `answer_updated_at`, `memo_updated_by`, 
 
 종목별 시간 상·하한은 없다. 원시 tick 차이가 양수인지 확인하고 마지막에 한 번 ms로 반올림한다. 양수 구간이 0ms로 반올림되는 것도 자동 기록에서 허용한다. 수동 기록 입력은 양의 ms 정수다.
 
-세션 객체: `{ event_type, armed, start_tick, master_boot_id, run_id, armed_at, team, event_name, controller, lease_expires_at, updated_at, verification: pending|verified|invalid, result, lap_times, finished, saved_record_name, saved_record_rowid }`. 시작 전 `verification`은 null이며 `lap_times`는 ms 배열이다. `finished`는 추가 증거 검증까지 종료되었음을 뜻한다. 자동 오류 뒤에는 `armed: false`, `verification: invalid`, `finished: false`로 이전 증거를 기다릴 수 있으며 별도 대기 시간 제한은 없다.
+세션 객체: `{ event_type, armed, start_tick, start_server_ms, master_boot_id, run_id, armed_at, team, event_name, controller, lease_expires_at, updated_at, verification: pending|verified|invalid, result, lap_times, finished, saved_record_name, saved_record_rowid }`. `start_tick`은 녹색등 경계다. `start_server_ms`는 주행 중 전광판에 표시할 첫 출발 센서의 서버 수신 시각(Unix ms)이며 출발 전과 종료 후에는 null이다. 공식 기록은 마스터 tick으로 계산한다. 시작 전 `verification`은 null이며 `lap_times`는 ms 배열이다. `finished`는 추가 증거 검증까지 종료되었음을 뜻한다. 자동 오류 뒤에는 `armed: false`, `verification: invalid`, `finished: false`로 이전 증거를 기다릴 수 있으며 별도 대기 시간 제한은 없다.
 
 | Method | Path | Role | Request | Response | Description |
 |--------|------|------|---------|----------|-------------|

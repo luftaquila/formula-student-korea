@@ -73,6 +73,16 @@ test("scoreboard exposes the running clock and the active team after the start s
   }), null);
 });
 
+test("a scoreboard opened after the start uses the session's sensor time", () => {
+  const session = { ...SESSION, start_server_ms: 10000 };
+  const view = { selectedFile: FILE, year: YEAR, session, records: [], now: 13456 };
+  const attempt = scoreboardLiveAttempt(view);
+  assert.equal(attempt?.num, 7);
+  assert.equal(attempt.elapsedSeconds, "3.456");
+  assert.equal(scoreboardLiveAttempt({ ...view, timing: TIMING }).elapsedSeconds, "1.234");
+  assert.equal(scoreboardLiveAttempt({ ...view, session: { ...session, armed: false } }), null);
+});
+
 test("scoreboard formats the running clock as seconds without a minute prefix", () => {
   assert.equal(scoreboardElapsedSeconds("00:00.000"), "0.000");
   assert.equal(scoreboardElapsedSeconds("00:09.876"), "9.876");
