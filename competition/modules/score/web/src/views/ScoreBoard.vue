@@ -142,7 +142,7 @@ onMounted(async () => {
     if (availableYears.value.length && !availableYears.value.includes(selectedYear.value)) {
       selectedYear.value = availableYears.value[0];
     }
-    await Promise.all([loadData(), loadTypeColors(), loadPublication()]);
+    await loadYearData();
   } catch (e) {
     error("데이터를 가져올 수 없습니다.");
   }
@@ -196,10 +196,14 @@ async function loadData() {
   }
 }
 
+function loadYearData() {
+  return Promise.all([loadData(), loadTypeColors(), loadPublication()]);
+}
+
 async function onYearChange() {
   loading.value = true;
   detailExpandedTeam.value = null;
-  await Promise.all([loadData(), loadTypeColors(), loadPublication()]);
+  await loadYearData();
   loading.value = false;
 }
 
@@ -691,9 +695,7 @@ watch(lastPublicationUpdate, (update) => {
 });
 
 // SSE 재연결 시 전체 데이터 동기화
-watch(reconnected, () => {
-  if (reconnected.value) Promise.all([loadData(), loadTypeColors()]);
-});
+watch(reconnected, loadYearData);
 
 // 카테고리 오버라이드 판별
 function isOverriddenCategory(catId) {
