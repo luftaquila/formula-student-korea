@@ -48,15 +48,20 @@ export async function completeInspectionCategory({ year, teamNum, category, prof
   if (dataResponse.status !== 200) throw new Error(`Could not read inspection sheet: ${dataResponse.status}`);
   const data = await dataResponse.json();
   const changes = [];
+  const expectedAnswers = {};
 
   for (const item of responseItems(category)) {
     const current = data.answers[item.id]?.value || "";
-    if (getInspectionItemState(item, current) !== "unanswered") continue;
+    const state = getInspectionItemState(item, current);
+    if (!state) continue;
+    expectedAnswers[item.id] = current;
+    if (state !== "unanswered") continue;
     const value = completionValue(item);
     await replaceAnswer({ year, teamNum, itemId: item.id, value, expectedValue: current, headers });
+    expectedAnswers[item.id] = value;
     changes.push({ itemId: item.id, value: current });
   }
-  return changes;
+  return { changes, review: { expectedResult: data.results[category.id] ?? "", expectedAnswers } };
 }
 
 export async function restoreInspectionAnswers({ year, teamNum, changes, profile = "admin" }) {

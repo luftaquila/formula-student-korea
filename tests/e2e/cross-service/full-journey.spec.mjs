@@ -120,16 +120,17 @@ test.describe("Full journey: Queue -> Inspection -> Score", () => {
 
     // Step 4: Complete the category and set its result to PASS.
     const headers = { "Content-Type": "application/json", Cookie: getAuthCookie("admin") };
-    completionChanges = await completeInspectionCategory({
+    const completion = await completeInspectionCategory({
       year: YEAR,
       teamNum: TEAM_NUM,
       category,
       profile: "admin",
     });
+    completionChanges = completion.changes;
     const setResultRes = await fetch(`${BASE_URL}/competition/api/v1/inspection/sheet/category-result`, {
       method: "PUT",
       headers,
-      body: JSON.stringify({ year: YEAR, team_num: TEAM_NUM, category_id: categoryId, result: "PASS" }),
+      body: JSON.stringify({ year: YEAR, team_num: TEAM_NUM, category_id: categoryId, result: "PASS", ...completion.review }),
     });
     expect(setResultRes.status).toBe(200);
 
