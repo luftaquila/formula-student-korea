@@ -122,11 +122,9 @@ watch(eventLabels, (labels) => {
 
 let fetchSeq = 0;
 let effectBaseline = null;
-let effectsPrimed = false;
 
 function resetRecordEffects() {
   effectBaseline = null;
-  effectsPrimed = false;
   currentRecordEffects.value = {};
   bestRecordEffects.value = {};
 }
@@ -295,13 +293,14 @@ const bestRecords = computed(() => {
 });
 
 watch([latestByType, bestRecords], () => {
+  // 파일 전환 직후의 빈 화면은 새 기록과 비교할 기준이 아니다.
+  if (!lastLoadedFile.value) return;
   const nextState = {
     latest: latestByType.value,
     best: bestRecords.value,
   };
-  if (!effectsPrimed) {
+  if (!effectBaseline) {
     effectBaseline = nextState;
-    effectsPrimed = true;
     return;
   }
   const effects = scoreboardRecordEffects(
