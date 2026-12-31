@@ -36,11 +36,12 @@ export async function addEntry({ num, univ, team, vehicleTypeId }, year) {
   });
 }
 
-export async function updateEntry({ id, num, univ, team, vehicleTypeId }) {
-  await request(`/teams/${id}`, {
+export async function updateEntry(id, { num, univ, team, vehicleTypeId }) {
+  const res = await request(`/teams/${id}`, {
     method: "PATCH",
     body: JSON.stringify({ number: num, university: univ, name: team, vehicleTypeId }),
   });
+  return res.json();
 }
 
 export async function uploadEntries(data, year) {

@@ -93,28 +93,13 @@ function saveCell(entry, field, value) {
   editingCell.value = null;
 
   if (field === "num") {
-    const numVal = Number(value);
-    if (!numVal || numVal === entry.num) return;
-    emit("update", {
-      num: numVal,
-      univ: entry.univ,
-      team: entry.team,
-      type: entry.type || null,
-      id: entry.id,
-      prev: entry.num,
-    });
-  } else {
-    const original = entry[field] || "";
-    if (value === original) return;
-    emit("update", {
-      num: entry.num,
-      univ: field === "univ" ? value : entry.univ,
-      team: field === "team" ? value : entry.team,
-      type: field === "type" ? (value || null) : (entry.type || null),
-      id: entry.id,
-      prev: entry.num,
-    });
+    value = Number(value);
+    if (!value) return;
+  } else if (field === "vehicleTypeId") {
+    value = value ? Number(value) : null;
   }
+  if (value === entry[field]) return;
+  emit("update", entry.id, { [field]: value });
 }
 
 function isEditing(num, field) {
@@ -182,13 +167,13 @@ function toggleActive(entry) {
                   v-if="isEditing(entry.num, 'type')"
                   :ref="editInputRef"
                   class="team-mobile-edit-control"
-                  :value="entry.type || ''"
+                  :value="entry.vehicleTypeId ?? ''"
                   @click.stop
-                  @change="saveCell(entry, 'type', $event.target.value)"
+                  @change="saveCell(entry, 'vehicleTypeId', $event.target.value)"
                   @blur="editingCell = null"
                 >
                   <option value="">-</option>
-                  <option v-for="vt in vehicleTypes" :key="vt.id" :value="vt.name">{{ vt.name }}</option>
+                  <option v-for="vt in vehicleTypes" :key="vt.id" :value="vt.id">{{ vt.name }}</option>
                 </select>
                 <button
                   v-else-if="entry.type"
@@ -258,12 +243,12 @@ function toggleActive(entry) {
               v-if="isEditing(entry.num, 'type')"
               :ref="editInputRef"
               class="edit-input"
-              :value="entry.type || ''"
-              @change="saveCell(entry, 'type', $event.target.value)"
+              :value="entry.vehicleTypeId ?? ''"
+              @change="saveCell(entry, 'vehicleTypeId', $event.target.value)"
               @blur="editingCell = null"
             >
               <option value="">-</option>
-              <option v-for="vt in vehicleTypes" :key="vt.id" :value="vt.name">{{ vt.name }}</option>
+              <option v-for="vt in vehicleTypes" :key="vt.id" :value="vt.id">{{ vt.name }}</option>
             </select>
             <span v-else-if="entry.type" class="badge" :class="'badge-type-' + getTypeColor(entry.type)">{{ entry.type }}</span>
             <span v-else class="cell-text">-</span>

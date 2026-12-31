@@ -93,7 +93,7 @@ test.describe("Entry team management", () => {
     await expect(editorInput).toBeDisabled();
   });
 
-  test("adds a new entry", async ({ page }) => {
+  test("adds an entry and preserves another operator's vehicle type change during a name edit", async ({ page }) => {
     const number = 90000 + (Date.now() % 9999);
     const university = `테스트대학교-${number}`;
 
@@ -105,7 +105,10 @@ test.describe("Entry team management", () => {
     await sidebar.locator("select.form-input").selectOption("EV");
 
     // Submit form (use .submit-btn to avoid matching VehicleTypeManager's submit button)
+    const created = page.waitForResponse((res) =>
+      res.request().method() === "POST" && new URL(res.url()).pathname === "/competition/api/v1/teams");
     await sidebar.locator('.submit-btn').click();
+    const { id } = await (await created).json();
 
     // Verify success notification
     await expectNotification(page, "success", `${number}번 엔트리를 추가했습니다.`);
@@ -116,9 +119,18 @@ test.describe("Entry team management", () => {
     await expect(table.locator("tbody")).toContainText(university);
     await expect(table.locator("tbody")).toContainText("테스트팀");
 
+    const row = table.locator("tbody tr").filter({ hasText: university });
+    await row.locator("td.col-team .cell-text").click();
+    const input = row.locator("td.col-team input");
+    await input.fill("수정한 팀명");
+    const changed = await page.request.patch(`/competition/api/v1/teams/${id}`, { data: { vehicleTypeId: null } });
+    expect(changed.ok()).toBe(true);
+    await input.press("Enter");
+    await expect(row.locator("td.col-team .cell-text")).toHaveText("수정한 팀명");
+    await expect(row.locator("td.col-type")).toHaveText("-");
+
     // Teams are retained for audit. Deactivate the temporary team so it cannot
     // affect operational modules or later active-team assertions.
-    const row = table.locator("tbody tr").filter({ hasText: university });
     page.on("dialog", (dialog) => dialog.accept());
     await row.locator(".status-toggle").click();
     await expect(row).toHaveClass(/entry-inactive/);
