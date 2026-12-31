@@ -29,6 +29,10 @@ function withFailureTimeout(promise, label, timeoutMs = 2_000) {
 
 const CURRENT_YEAR = currentCompetitionYear();
 
+function boothVisit(db, type, booth = 1) {
+  return db.prepare('SELECT occupied_by, entered_at FROM booth WHERE inspection = ? AND booth_num = ?').get(type, booth);
+}
+
 const TEST_TEAMS = {
   1: { id: 1, num: 1, univ: '서울대', team: '팀A', active: true },
   2: { id: 2, num: 2, univ: '카이스트', team: '팀B', active: true },
@@ -1279,7 +1283,7 @@ describe('Booth management', () => {
     `).get();
 
     const pause = await client.patch('/api/admin/booths/battery/1/timer', {
-      body: { paused: true },
+      body: { ...before, paused: true },
       cookie: officialCookie,
     });
     assert.equal(pause.status, 200);
@@ -1292,7 +1296,7 @@ describe('Booth management', () => {
     assert.ok(paused.timer_paused_at > 0);
     assert.equal(paused.timer_paused_ms, 0);
     const duplicatePause = await client.patch('/api/admin/booths/battery/1/timer', {
-      body: { paused: true },
+      body: { ...before, paused: true },
       cookie: officialCookie,
     });
     assert.equal(duplicatePause.status, 409);
@@ -1304,7 +1308,7 @@ describe('Booth management', () => {
     `).run(pausedAt);
 
     const resume = await client.patch('/api/admin/booths/battery/1/timer', {
-      body: { paused: false },
+      body: { ...before, paused: false },
       cookie: officialCookie,
     });
     assert.equal(resume.status, 200);
@@ -1317,7 +1321,7 @@ describe('Booth management', () => {
     assert.equal(resumed.timer_paused_at, null);
     assert.ok(resumed.timer_paused_ms >= 7_000);
     const duplicateResume = await client.patch('/api/admin/booths/battery/1/timer', {
-      body: { paused: false },
+      body: { ...before, paused: false },
       cookie: officialCookie,
     });
     assert.equal(duplicateResume.status, 409);
@@ -1356,7 +1360,7 @@ describe('Booth management', () => {
 
   it('POST /api/admin/booths/:type/:boothNum/exit completes inspection', async () => {
     const res = await client.post('/api/admin/booths/battery/1/exit', {
-      cookie: officialCookie,
+      cookie: officialCookie, body: boothVisit(db, 'battery'),
     });
     assert.equal(res.status, 200);
     // Verify booth is empty
@@ -1370,7 +1374,7 @@ describe('Booth management', () => {
 
   it('POST /api/admin/booths/:type/:boothNum/exit rejects if booth empty', async () => {
     const res = await client.post('/api/admin/booths/battery/1/exit', {
-      cookie: officialCookie,
+      cookie: officialCookie, body: boothVisit(db, 'battery'),
     });
     assert.equal(res.status, 400);
   });
@@ -1397,6 +1401,61 @@ describe('DELETE /api/admin/history/:type', () => {
     for (const booth of data) {
       assert.equal(booth.occupied_by, null);
     }
+  });
+});
+
+describe('Booth visit identity', () => {
+  const url = '/api/admin/booths/battery/1';
+
+  async function setup(t) {
+    const file = tmpDbPath();
+    const app = createQueueApp({ dbPath: file, validateUser: TRUST_JWT, teamStore });
+    const started = await startServer(app.app);
+    const api = createClient(started.baseUrl);
+    t.after(async () => {
+      await stopServer(started.server);
+      for (const timer of app.timers) clearInterval(timer);
+      app.db.close();
+      cleanup(file);
+    });
+    async function enter(num) {
+      const registered = await api.post('/api/admin/register/battery', {
+        cookie: chiefCookie, body: { num, phone: '01012345678' },
+      });
+      assert.equal(registered.status, 201);
+      const entered = await api.post(url + '/enter', { cookie: officialCookie, body: { num } });
+      assert.equal(entered.status, 200);
+      return boothVisit(app.db, 'battery');
+    }
+    const exit = (body) => api.post(url + '/exit', { cookie: officialCookie, body });
+    return { api, db: app.db, enter, exit };
+  }
+
+  it('rejects delayed timer and exit requests for the previous visit', async (t) => {
+    const { api, db, enter, exit } = await setup(t);
+    const first = await enter(1);
+    assert.equal((await exit(first)).status, 200);
+    const second = await enter(2);
+
+    const pause = await api.patch(url + '/timer', { cookie: officialCookie, body: { ...first, paused: true } });
+    assert.equal(pause.status, 409);
+    assert.equal((await exit(first)).status, 409);
+    assert.equal((await exit({ ...second, entered_at: second.entered_at - 1 })).status, 409);
+    assert.equal((await exit()).status, 400);
+    assert.deepEqual(boothVisit(db, 'battery'), second);
+    const booth = db.prepare("SELECT timer_paused_at FROM booth WHERE inspection = 'battery' AND booth_num = 1").get();
+    assert.equal(booth.timer_paused_at, null);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM inspection_history').get().n, 1);
+  });
+
+  it('allows re-entry after a history reset and preserves completed visits', async (t) => {
+    const { api, db, enter, exit } = await setup(t);
+    assert.equal((await exit(await enter(2))).status, 200);
+    await enter(1);
+    assert.equal((await api.delete('/api/admin/history/battery', { cookie: chiefCookie })).status, 200);
+    assert.deepEqual(db.prepare('SELECT num FROM booth_log').all(), [{ num: 2 }]);
+    assert.equal((await exit(await enter(1))).status, 200);
+    assert.deepEqual(db.prepare('SELECT num FROM inspection_history').all(), [{ num: 1 }]);
   });
 });
 
@@ -1545,7 +1604,7 @@ describe('Statistics', () => {
     assert.ok(!events.includes('exit'), 'no exit event yet for an in-progress session');
 
     // Cleanup: exit so later state is clean.
-    await client.post('/api/admin/booths/electric/1/exit', { cookie: officialCookie });
+    await client.post('/api/admin/booths/electric/1/exit', { cookie: officialCookie, body: boothVisit(db, 'electric') });
   });
 });
 
@@ -1942,7 +2001,7 @@ describe('Queue sorting with ignore flags', () => {
       body: { num: 1 },
     });
     await client.post(`/api/admin/booths/${testType}/1/exit`, {
-      cookie: officialCookie,
+      cookie: officialCookie, body: boothVisit(db, testType),
     });
 
     // Now register both: entry 1 is reinspection, entry 2 is first

@@ -1,5 +1,14 @@
 import { validateEntryNum } from "../../../../../shared/common/validation.mjs";
 
+function checkVisit(booth, expected) {
+  if (!Number.isInteger(expected?.occupied_by) || !Number.isInteger(expected.entered_at)) {
+    throw { status: 400, message: "부스 입차 정보가 필요합니다." };
+  }
+  if (booth.occupied_by !== expected.occupied_by || booth.entered_at !== expected.entered_at) {
+    throw { status: 409, message: "부스 입차 정보가 변경되었습니다. 현재 팀을 다시 확인하세요." };
+  }
+}
+
 export function registerBoothsRoutes({
   app,
   validateInspection,
@@ -312,7 +321,7 @@ export function registerBoothsRoutes({
 
     const type = typeValidation.value;
     const boothNum = parseInt(req.params.boothNum, 10);
-    const paused = req.body.paused;
+    const paused = req.body?.paused;
 
     if (isNaN(boothNum) || boothNum < 1) {
       return res.status(400).send("올바르지 않은 부스 번호입니다.");
@@ -337,10 +346,12 @@ export function registerBoothsRoutes({
       const pausedMs = Math.max(0, Number(booth.timer_paused_ms) || 0);
       boothBefore = {
         occupied_by: booth.occupied_by,
+        occupied_team_id: booth.occupied_team_id,
         entered_at: booth.entered_at,
         timer_paused_at: pausedAt,
         timer_paused_ms: pausedMs,
       };
+      checkVisit(booth, req.body);
 
       const now = Date.now();
       if (paused) {
@@ -432,6 +443,7 @@ export function registerBoothsRoutes({
           timer_paused_at: booth.timer_paused_at ?? null,
           timer_paused_ms: booth.timer_paused_ms ?? 0,
         };
+        checkVisit(booth, req.body);
 
         const now = Date.now();
         const current = currentYear();

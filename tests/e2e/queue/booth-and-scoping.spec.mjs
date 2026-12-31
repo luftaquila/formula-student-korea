@@ -1,3 +1,4 @@
+import { exitCurrentBooth } from "../helpers/booth.mjs";
 import { test, expect } from "@playwright/test";
 import { storageStatePath } from "../helpers/utils.mjs";
 import { getAuthCookie, BASE_URL } from "../helpers/auth.mjs";
@@ -59,10 +60,7 @@ async function enterBooth(type, boothNum, num) {
 }
 
 async function exitBooth(type, boothNum) {
-  return fetch(`${BASE_URL}/competition/api/v1/queue/admin/booths/${type}/${boothNum}/exit`, {
-    method: "POST",
-    headers: officialHeaders(),
-  });
+  return exitCurrentBooth(type, boothNum);
 }
 
 async function setBoothCount(type, count) {
