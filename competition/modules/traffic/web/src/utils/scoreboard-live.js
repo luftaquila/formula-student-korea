@@ -35,20 +35,25 @@ export function scoreboardElapsedMilliseconds(milliseconds) {
   return (elapsed / 1000).toFixed(3);
 }
 
+// Show the saved row through the normal visibility filter while the file reloads.
+export function scoreboardRecordsAfterUpdate(records, update) {
+  if (update.type !== "add" || !update.run_id || !update.record) return records;
+  if (records.some((record) => record.rowid === update.record.rowid)) return records;
+  return [...records, update.record];
+}
+
 export function scoreboardLiveAttempt({ selectedFile, year, session, timing, records, now }) {
   if (!session?.armed || !session.run_id) return null;
-  if (scoreboardRecordFileName(year, session.event_name) !== selectedFile) return null;
-
-  if (session.saved_record_name === selectedFile && session.saved_record_rowid != null) {
-    if (records?.some((record) => record.rowid === session.saved_record_rowid)) return null;
-    if (session.finished && session.result != null) {
-      return { ...session.team, result: session.result, measuring: false };
-    }
-  }
-
   // A late-opening skidpad display can see a lap crossing as its first local start.
   const start = session.start_server_ms;
   if (start == null && !timing?.start?.timestamp) return null;
+  if (scoreboardRecordFileName(year, session.event_name) !== selectedFile) return null;
+
+  const finalizedRecordLoaded = session.saved_record_name === selectedFile
+    && session.saved_record_rowid != null
+    && (records || []).some((record) => record.rowid === session.saved_record_rowid);
+  if (finalizedRecordLoaded) return null;
+
   return {
     num: session.team?.num ?? null,
     univ: session.team?.univ ?? null,

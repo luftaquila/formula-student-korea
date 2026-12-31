@@ -6,6 +6,7 @@ import {
   scoreboardLiveAttempt,
   scoreboardRecordEffects,
   scoreboardRecordFiles,
+  scoreboardRecordsAfterUpdate,
   scoreboardSerialLiveAttempt,
 } from "../../competition/modules/traffic/web/src/utils/scoreboard-live.js";
 
@@ -113,15 +114,23 @@ test("scoreboard keeps the running clock until the finalized record is loaded", 
   }), null);
 });
 
-test("a late-opening scoreboard keeps the finishing team until its saved row arrives", () => {
+test("a wireless finish appears once before the record file reloads", () => {
+  const previous = { rowid: 11, num: 3, result: 6123, scoreboard: 1 };
+  const record = { rowid: 12, num: 7, result: 10025, scoreboard: 1 };
+  const update = { type: "add", run_id: SESSION.run_id, record };
+  const rows = scoreboardRecordsAfterUpdate([previous], update);
+  assert.deepEqual(rows, [previous, record]);
+  assert.deepEqual(scoreboardRecordsAfterUpdate(rows, update), [previous, record]);
+});
+
+test("a completed session alone cannot reveal a hidden record while the scoreboard loads", () => {
   const session = {
     ...SESSION, start_server_ms: null, finished: true, verification: "verified", result: 10025,
     saved_record_name: FILE, saved_record_rowid: 12,
   };
-  const records = [{ rowid: 11, num: 3, result: 6123 }];
-  const view = { selectedFile: FILE, year: YEAR, session, records };
-  assert.deepEqual(scoreboardLiveAttempt(view), { ...SESSION.team, result: 10025, measuring: false });
-  records.push({ rowid: 12, num: 7, result: 10025 });
+  const view = { selectedFile: FILE, year: YEAR, session, records: [] };
+  assert.equal(scoreboardLiveAttempt(view), null);
+  view.records.push({ rowid: 12, num: 7, result: 10025, scoreboard: 0 });
   assert.equal(scoreboardLiveAttempt(view), null);
 });
 

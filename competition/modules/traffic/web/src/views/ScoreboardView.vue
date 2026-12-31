@@ -11,6 +11,7 @@ import {
   scoreboardLiveAttempt,
   scoreboardRecordEffects,
   scoreboardRecordFiles,
+  scoreboardRecordsAfterUpdate,
   scoreboardSerialLiveAttempt,
 } from "../utils/scoreboard-live";
 import {
@@ -195,6 +196,7 @@ watch(lastUpdate, (update) => {
     return;
   }
   if (update && update.name === selectedFile.value) {
+    records.value = scoreboardRecordsAfterUpdate(records.value, update);
     loadRecords();
   }
 });
