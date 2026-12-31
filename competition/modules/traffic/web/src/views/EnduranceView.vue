@@ -6,7 +6,8 @@ import { useNotification } from "@shared/browser/useNotification.js";
 import { currentCompetitionYear } from "@shared/common/competition-year.mjs";
 import { site } from "@shared/browser/site.js";
 import { formatEnduranceDetail, enduranceTotal } from "@lib/event-timing.mjs";
-import { addRecord, updateRecord } from "../composables/useApi";
+import { normalizeRecordName } from "@lib/record-selection.mjs";
+import { addRecord, fetchRecord, updateRecord } from "../composables/useApi";
 import { useAutoSavedRecord } from "../composables/useAutoSavedRecord";
 import EventNameField from "../components/EventNameField.vue";
 import RecordQuickEdit from "../components/RecordQuickEdit.vue";
@@ -26,7 +27,7 @@ const quickEditSaveState = ref("ready");
 const attemptFinalized = ref(false);
 const measurementRunKey = ref(0);
 
-// 유선: 랩을 기록 1건에 이어붙인다. 첫 랩 INSERT 시 받은 테이블명/rowid를 보관해 이후 랩마다 UPDATE.
+// 첫 저장의 응답을 잃어도 다음 랩에서 같은 파일과 최초 저장 시각으로 행을 찾는다.
 let lapRecord = null;
 // 저장 직렬화: 빠른 연속 랩이 INSERT를 중복 생성하지 않도록 순차 실행(첫 INSERT 완료 후 UPDATE).
 let persistChain = Promise.resolve();
@@ -43,26 +44,37 @@ function clearRun() {
 // 유선 저장: 현재까지의 전체 랩으로 result(총합)·detail(랩 목록)을 갱신. 첫 호출 INSERT, 이후 UPDATE.
 async function persistLap(entry, runToken) {
   if (runToken !== getRunToken()) return;
-  const lapsMs = lapTimes.value.map((l) => l.time);
-  const total = enduranceTotal(lapsMs);
-  const detail = formatEnduranceDetail(lapsMs);
+  const laps = lapMsList.value;
   try {
-    if (!lapRecord) {
-      const { name, record } = await addRecord(eventName.value.trim(), {
-        time: new Date(),
-        type: "내구",
-        entry: { id: entry.id, num: entry.num, univ: entry.univ, team: entry.team },
-        result: total,
-        detail,
+    if (lapRecord && !lapRecord.rowid) {
+      const { name, time } = lapRecord;
+      const rows = await fetchRecord(name).catch((e) => {
+        if (e.status === 404) return [];
+        throw e;
       });
       if (runToken !== getRunToken()) return;
-      lapRecord = { name, rowid: record.rowid };
-      captureRecord({ name, record }, runToken);
-    } else {
-      const { name, rowid } = lapRecord;
-      await updateRecord(name, rowid, "result", total);
-      await updateRecord(name, rowid, "detail", detail);
+      const record = rows.find((r) => r.type === "내구" && r.num === entry.num && r.time === time);
+      if (record) {
+        lapRecord.rowid = record.rowid;
+        captureRecord({ name, record }, runToken);
+      }
     }
+    if (lapRecord?.rowid) {
+      await updateRecord(lapRecord.name, lapRecord.rowid, "laps", laps);
+      return;
+    }
+    const event = eventName.value.trim();
+    lapRecord ??= { name: `FSK ${currentCompetitionYear()} ${normalizeRecordName(event)}`, time: new Date().toISOString() };
+    const saved = await addRecord(event, {
+      time: lapRecord.time,
+      type: "내구",
+      entry: { id: entry.id, num: entry.num, univ: entry.univ, team: entry.team },
+      result: enduranceTotal(laps),
+      detail: formatEnduranceDetail(laps),
+    });
+    if (runToken !== getRunToken()) return;
+    lapRecord = { name: saved.name, rowid: saved.record.rowid };
+    captureRecord(saved, runToken);
   } catch (e) {
     notyf.error(`기록 저장 실패: ${e.message} 기록 관리에서 저장 여부를 확인하세요.`);
   }

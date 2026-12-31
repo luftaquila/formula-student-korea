@@ -329,6 +329,32 @@ describe('PATCH /api/records/:name/:rowid', () => {
     assert.equal(data.detail, 'test detail');
   });
 
+  it('saves a wired endurance total and its lap breakdown together', async () => {
+    const created = await client.post('/api/records', {
+      cookie: adminCookie,
+      body: {
+        name: '유선 내구',
+        data: {
+          time: new Date().toISOString(), type: '내구', entry: { num: 1, univ: '서울대', team: '팀A' },
+          result: 60001, detail: '01:00.001',
+        },
+      },
+    });
+    assert.equal(created.status, 201);
+    const { name, record } = await created.json();
+    const file = `/api/records/${encodeURIComponent(name)}`;
+    const save = (url, value) => client.patch(url, { body: { field: 'laps', value }, cookie: adminCookie });
+    const saved = await save(`${file}/${record.rowid}`, [60001, 59999]);
+    assert.equal(saved.status, 200);
+    for (const value of [[], [60001, -10], [60001, 0.5], null]) {
+      assert.equal((await save(`${file}/${record.rowid}`, value)).status, 400);
+    }
+    assert.equal((await save(`/api/records/${encodeURIComponent(tableName)}/1`, [60001])).status, 400);
+    const [row] = await (await client.get(file, { cookie: adminCookie })).json();
+    assert.equal(row.result, 120000);
+    assert.equal(row.detail, '01:00.001 / 00:59.999');
+  });
+
   it('updates cones', async () => {
     const res = await client.patch(`/api/records/${encodeURIComponent(tableName)}/1`, {
       body: { field: 'cones', value: 3 },
