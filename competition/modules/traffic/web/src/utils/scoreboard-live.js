@@ -35,8 +35,18 @@ export function scoreboardElapsedMilliseconds(milliseconds) {
   return (elapsed / 1000).toFixed(3);
 }
 
-export function scoreboardLiveAttempt({ selectedFile, year, session, timing, records }) {
-  if (!session?.armed || !session.run_id || !timing?.start?.timestamp) return null;
+// Show the saved row through the normal visibility filter while the file reloads.
+export function scoreboardRecordsAfterUpdate(records, update) {
+  if (update.type !== "add" || !update.run_id || !update.record) return records;
+  if (records.some((record) => record.rowid === update.record.rowid)) return records;
+  return [...records, update.record];
+}
+
+export function scoreboardLiveAttempt({ selectedFile, year, session, timing, records, now }) {
+  if (!session?.armed || !session.run_id) return null;
+  // A late-opening skidpad display can see a lap crossing as its first local start.
+  const start = session.start_server_ms;
+  if (start == null && !timing?.start?.timestamp) return null;
   if (scoreboardRecordFileName(year, session.event_name) !== selectedFile) return null;
 
   const finalizedRecordLoaded = session.saved_record_name === selectedFile
@@ -48,7 +58,9 @@ export function scoreboardLiveAttempt({ selectedFile, year, session, timing, rec
     num: session.team?.num ?? null,
     univ: session.team?.univ ?? null,
     team: session.team?.team ?? null,
-    elapsedSeconds: scoreboardElapsedSeconds(timing.clockDisplay),
+    elapsedSeconds: start != null
+      ? scoreboardElapsedMilliseconds(now - start)
+      : scoreboardElapsedSeconds(timing.clockDisplay),
     measuring: true,
   };
 }

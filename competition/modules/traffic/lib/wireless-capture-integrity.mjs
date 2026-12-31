@@ -12,6 +12,7 @@ const tick = row => BigInt(row.master_tick);
 export function verifyCaptures(run, rows) {
   const boundary = BigInt(run.boundaryTick);
   const captures = [];
+  let start = null;
   let through = null;
   let fault = null;
   let faultTick = null;
@@ -73,7 +74,11 @@ export function verifyCaptures(run, rows) {
           const from = unknown ? (confirmed > boundary ? confirmed : boundary) : at < boundary ? boundary : at;
           if (pendingFault == null || from < pendingFault) pendingFault = from;
         }
-      } else if (!loss && at >= boundary) captures.push({ ...row, role: source.role });
+      } else if (!loss && at >= boundary) {
+        captures.push({ ...row, role: source.role });
+        // Display the start while the official interval still awaits checkpoints.
+        if (source.role === "start" && (!start || at < tick(start))) start = row;
+      }
     }
     if (events.some(row => row.sensor_boot_id !== source.boot && (row.flags & CAPTURE_CHECKPOINT) && tick(row) >= boundary)) {
       sessionEnded = true;
@@ -83,6 +88,6 @@ export function verifyCaptures(run, rows) {
   }
   const events = captures.filter(row => tick(row) <= through && (faultTick == null || tick(row) < faultTick))
     .sort((a, b) => tick(a) < tick(b) ? -1 : tick(a) > tick(b) ? 1 : a.node_id.localeCompare(b.node_id));
-  return { events, throughTick: String(through ?? boundary - 1n),
+  return { events, start, throughTick: String(through ?? boundary - 1n),
     fault: sessionEnded || (through != null && faultTick != null && through >= faultTick) ? fault : null };
 }

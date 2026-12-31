@@ -11,6 +11,7 @@ import {
   scoreboardLiveAttempt,
   scoreboardRecordEffects,
   scoreboardRecordFiles,
+  scoreboardRecordsAfterUpdate,
   scoreboardSerialLiveAttempt,
 } from "../utils/scoreboard-live";
 import {
@@ -195,6 +196,7 @@ watch(lastUpdate, (update) => {
     return;
   }
   if (update && update.name === selectedFile.value) {
+    records.value = scoreboardRecordsAfterUpdate(records.value, update);
     loadRecords();
   }
 });
@@ -230,12 +232,15 @@ const liveAttempts = computed(() => {
   }
 
   for (const [type, config] of Object.entries(EVENT_CONFIG)) {
+    const session = wirelessStore.sessions?.[type];
+    if (!session?.armed) continue;
     const attempt = scoreboardLiveAttempt({
       selectedFile: selectedFile.value,
       year: competitionYear,
-      session: wirelessStore.sessions?.[type],
+      session,
       timing: wirelessStore.timing?.[config.mode],
       records: records.value,
+      now: scoreboardNow.value,
     });
     if (attempt) attempts[type] = attempt;
   }
@@ -398,7 +403,7 @@ let scoreboardClockFrame = null;
 function startScoreboardClock() {
   if (scoreboardClockFrame != null) return;
   const tick = () => {
-    scoreboardNow.value = Date.now();
+    scoreboardNow.value = isWirelessScoreboard.value ? wirelessStore.serverNow() : Date.now();
     scoreboardClockFrame = requestAnimationFrame(tick);
   };
   scoreboardClockFrame = requestAnimationFrame(tick);

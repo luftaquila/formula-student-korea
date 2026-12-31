@@ -6,6 +6,7 @@ import {
   scoreboardLiveAttempt,
   scoreboardRecordEffects,
   scoreboardRecordFiles,
+  scoreboardRecordsAfterUpdate,
   scoreboardSerialLiveAttempt,
 } from "../../competition/modules/traffic/web/src/utils/scoreboard-live.js";
 
@@ -73,6 +74,17 @@ test("scoreboard exposes the running clock and the active team after the start s
   }), null);
 });
 
+test("a scoreboard opened mid-skidpad keeps the original start across lap crossings", () => {
+  const session = { ...SESSION, event_type: "스키드패드", start_server_ms: 10000 };
+  const view = { selectedFile: FILE, year: YEAR, session, records: [], now: 13456 };
+  const attempt = scoreboardLiveAttempt(view);
+  assert.equal(attempt?.num, 7);
+  assert.equal(attempt.elapsedSeconds, "3.456");
+  const crossing = { ...TIMING, clockDisplay: "00:00.000" };
+  assert.equal(scoreboardLiveAttempt({ ...view, timing: crossing, now: 16000 }).elapsedSeconds, "6.000");
+  assert.equal(scoreboardLiveAttempt({ ...view, session: { ...session, armed: false } }), null);
+});
+
 test("scoreboard formats the running clock as seconds without a minute prefix", () => {
   assert.equal(scoreboardElapsedSeconds("00:00.000"), "0.000");
   assert.equal(scoreboardElapsedSeconds("00:09.876"), "9.876");
@@ -100,6 +112,26 @@ test("scoreboard keeps the running clock until the finalized record is loaded", 
     timing: TIMING,
     records: [{ rowid: 12, result: 4567 }],
   }), null);
+});
+
+test("a wireless finish appears once before the record file reloads", () => {
+  const previous = { rowid: 11, num: 3, result: 6123, scoreboard: 1 };
+  const record = { rowid: 12, num: 7, result: 10025, scoreboard: 1 };
+  const update = { type: "add", run_id: SESSION.run_id, record };
+  const rows = scoreboardRecordsAfterUpdate([previous], update);
+  assert.deepEqual(rows, [previous, record]);
+  assert.deepEqual(scoreboardRecordsAfterUpdate(rows, update), [previous, record]);
+});
+
+test("a completed session alone cannot reveal a hidden record while the scoreboard loads", () => {
+  const session = {
+    ...SESSION, start_server_ms: null, finished: true, verification: "verified", result: 10025,
+    saved_record_name: FILE, saved_record_rowid: 12,
+  };
+  const view = { selectedFile: FILE, year: YEAR, session, records: [] };
+  assert.equal(scoreboardLiveAttempt(view), null);
+  view.records.push({ rowid: 12, num: 7, result: 10025, scoreboard: 0 });
+  assert.equal(scoreboardLiveAttempt(view), null);
 });
 
 test("scoreboard ignores inactive or unrelated wireless attempts", () => {
