@@ -42,7 +42,8 @@ const {
 const entries = ref({});
 const inspections = ref([]);
 const inspectionSummary = ref(null);
-const currentQueue = ref([]);
+const currentQueue = ref(null);
+const queueLoadFailed = ref(false);
 const currentTab = ref("");
 const loading = ref(true);
 const boothSelectedTeam = ref({});
@@ -135,8 +136,10 @@ watch(canInspect, (allowed) => {
   if (!allowed) inspectionSummary.value = null;
 });
 
-// Re-sync timers when tab changes
+// 대기열과 부스별 입차 선택은 현재 검차에만 속한다.
 watch(currentTab, () => {
+  currentQueue.value = null;
+  boothSelectedTeam.value = {};
   syncElapsedTimers();
 });
 
@@ -195,11 +198,15 @@ onUnmounted(() => {
 async function refreshQueue(type) {
   if (!type) return;
   const sequence = ++queueFetchSequence;
+  const isCurrent = () => sequence === queueFetchSequence && type === currentTab.value;
+  queueLoadFailed.value = false;
   try {
     const queue = await fetchInspectionQueue(type);
-    if (sequence === queueFetchSequence) currentQueue.value = queue;
-  } catch (e) {
-    if (sequence === queueFetchSequence) error("대기열을 가져올 수 없습니다.");
+    if (isCurrent()) currentQueue.value = queue;
+  } catch {
+    if (!isCurrent()) return;
+    queueLoadFailed.value = true;
+    error("대기열을 가져올 수 없습니다.");
   }
 }
 
@@ -509,7 +516,7 @@ function goToInspection(num) {
         <div class="card-header">
           <div class="header-left">
             <h3>📋 검차 대기열</h3>
-            <span class="queue-count">{{ currentQueue.length }}팀 대기중</span>
+            <span v-if="currentQueue" class="queue-count">{{ currentQueue.length }}팀 대기중</span>
           </div>
         </div>
 
@@ -621,7 +628,10 @@ function goToInspection(num) {
             <div class="queue-section-header">
               <span class="booth-section-title">대기열</span>
             </div>
-            <div v-if="currentQueue.length > 0" class="queue-list">
+            <div v-if="!currentQueue && currentTab" class="empty-state">
+              {{ queueLoadFailed ? "대기열을 불러오지 못했습니다. 탭을 다시 선택하세요." : "대기열을 불러오는 중입니다." }}
+            </div>
+            <div v-else-if="currentQueue?.length" class="queue-list">
               <div v-for="item in currentQueue" :key="item.num" class="queue-item">
                 <div class="queue-item-content">
                   <div class="queue-item-header">
