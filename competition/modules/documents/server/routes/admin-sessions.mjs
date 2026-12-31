@@ -198,15 +198,15 @@ export function registerAdminSessionsRoutes({
           if (!newTeamsSet.has(oldTeam)) {
             const subs = db
               .prepare(
-                "SELECT id, session_id, team_num, storage_dir FROM submission WHERE session_id = ? AND team_num = ?",
+                "SELECT id, session_id, team_num, storage_dir FROM submission WHERE session_id = ? AND team_num = ? ORDER BY id DESC",
               )
               .all(id, oldTeam);
-            if (subs.length)
-              db.prepare("DELETE FROM submission WHERE session_id = ? AND team_num = ?").run(
-                id,
-                oldTeam,
-              );
-            if (subs.length) removedSubmissions.push(...subs);
+            if (!subs.length) continue;
+            if (req.body.confirmedSubmissions?.[oldTeam] !== subs[0].id) {
+              throw { status: 409, message: "제출물이 변경되었습니다. 새로고침 후 다시 확인하세요." };
+            }
+            db.prepare("DELETE FROM submission WHERE session_id = ? AND team_num = ?").run(id, oldTeam);
+            removedSubmissions.push(...subs);
           }
         }
 
@@ -223,7 +223,7 @@ export function registerAdminSessionsRoutes({
       logger.warn(
         req,
         "session.update",
-        { error: txResult.internalError || txResult.error },
+        { error: txResult.internalError || txResult.error, session_id: id, year: session.year },
         name.trim(),
       );
       return res.status(txResult.status).send(txResult.error);

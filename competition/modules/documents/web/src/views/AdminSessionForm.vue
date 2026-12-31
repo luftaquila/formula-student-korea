@@ -31,7 +31,7 @@ const form = ref({
 });
 
 // 수정 모드에서 제출물 보유 팀 추적 (제거 시 확인 다이얼로그용)
-const originalTeamsWithSubmissions = ref(new Set());
+const originalSubmissions = ref(new Map());
 
 // 차량 유형 필터
 const typeFilters = ref({});
@@ -135,8 +135,8 @@ async function loadSession() {
       allowed_extensions: s.allowed_extensions || "",
       teams: data.status.map((t) => t.team_num),
     };
-    originalTeamsWithSubmissions.value = new Set(
-      data.status.filter((t) => t.submission).map((t) => t.team_num),
+    originalSubmissions.value = new Map(
+      data.status.filter((t) => t.submission).map((t) => [t.team_num, t.submission.id]),
     );
   } catch {
     router.push("/admin");
@@ -175,14 +175,16 @@ async function save() {
 
     if (isEdit.value) {
       // 제출물이 있는 팀이 제거되는 경우 확인
-      const removedWithSubs = [...originalTeamsWithSubmissions.value].filter(
-        (n) => !form.value.teams.includes(n),
+      const removedWithSubs = [...originalSubmissions.value.keys()].filter(
+        (n) => !body.teams.includes(n),
       );
       if (removedWithSubs.length > 0) {
         if (!confirm(`팀 ${removedWithSubs.join(", ")}번의 제출물과 파일이 영구 삭제됩니다. 계속하시겠습니까?`)) {
-          saving.value = false;
           return;
         }
+        body.confirmedSubmissions = Object.fromEntries(
+          removedWithSubs.map((n) => [n, originalSubmissions.value.get(n)]),
+        );
       }
 
       await request(`/api/admin/sessions/${route.params.id}`, {
