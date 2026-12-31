@@ -37,22 +37,25 @@ export function scoreboardElapsedMilliseconds(milliseconds) {
 
 export function scoreboardLiveAttempt({ selectedFile, year, session, timing, records, now }) {
   if (!session?.armed || !session.run_id) return null;
-  const localStart = timing?.start?.timestamp;
-  if (!localStart && session.start_server_ms == null) return null;
   if (scoreboardRecordFileName(year, session.event_name) !== selectedFile) return null;
 
-  const finalizedRecordLoaded = session.saved_record_name === selectedFile
-    && session.saved_record_rowid != null
-    && (records || []).some((record) => record.rowid === session.saved_record_rowid);
-  if (finalizedRecordLoaded) return null;
+  if (session.saved_record_name === selectedFile && session.saved_record_rowid != null) {
+    if (records?.some((record) => record.rowid === session.saved_record_rowid)) return null;
+    if (session.finished && session.result != null) {
+      return { ...session.team, result: session.result, measuring: false };
+    }
+  }
 
+  // A late-opening skidpad display can see a lap crossing as its first local start.
+  const start = session.start_server_ms;
+  if (start == null && !timing?.start?.timestamp) return null;
   return {
     num: session.team?.num ?? null,
     univ: session.team?.univ ?? null,
     team: session.team?.team ?? null,
-    elapsedSeconds: localStart
-      ? scoreboardElapsedSeconds(timing.clockDisplay)
-      : scoreboardElapsedMilliseconds(now - session.start_server_ms),
+    elapsedSeconds: start != null
+      ? scoreboardElapsedMilliseconds(now - start)
+      : scoreboardElapsedSeconds(timing.clockDisplay),
     measuring: true,
   };
 }

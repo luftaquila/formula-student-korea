@@ -73,13 +73,14 @@ test("scoreboard exposes the running clock and the active team after the start s
   }), null);
 });
 
-test("a scoreboard opened after the start uses the session's sensor time", () => {
-  const session = { ...SESSION, start_server_ms: 10000 };
+test("a scoreboard opened mid-skidpad keeps the original start across lap crossings", () => {
+  const session = { ...SESSION, event_type: "스키드패드", start_server_ms: 10000 };
   const view = { selectedFile: FILE, year: YEAR, session, records: [], now: 13456 };
   const attempt = scoreboardLiveAttempt(view);
   assert.equal(attempt?.num, 7);
   assert.equal(attempt.elapsedSeconds, "3.456");
-  assert.equal(scoreboardLiveAttempt({ ...view, timing: TIMING }).elapsedSeconds, "1.234");
+  const crossing = { ...TIMING, clockDisplay: "00:00.000" };
+  assert.equal(scoreboardLiveAttempt({ ...view, timing: crossing, now: 16000 }).elapsedSeconds, "6.000");
   assert.equal(scoreboardLiveAttempt({ ...view, session: { ...session, armed: false } }), null);
 });
 
@@ -110,6 +111,18 @@ test("scoreboard keeps the running clock until the finalized record is loaded", 
     timing: TIMING,
     records: [{ rowid: 12, result: 4567 }],
   }), null);
+});
+
+test("a late-opening scoreboard keeps the finishing team until its saved row arrives", () => {
+  const session = {
+    ...SESSION, start_server_ms: null, finished: true, verification: "verified", result: 10025,
+    saved_record_name: FILE, saved_record_rowid: 12,
+  };
+  const records = [{ rowid: 11, num: 3, result: 6123 }];
+  const view = { selectedFile: FILE, year: YEAR, session, records };
+  assert.deepEqual(scoreboardLiveAttempt(view), { ...SESSION.team, result: 10025, measuring: false });
+  records.push({ rowid: 12, num: 7, result: 10025 });
+  assert.equal(scoreboardLiveAttempt(view), null);
 });
 
 test("scoreboard ignores inactive or unrelated wireless attempts", () => {
