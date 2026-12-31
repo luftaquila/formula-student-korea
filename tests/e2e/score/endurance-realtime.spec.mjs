@@ -1,6 +1,9 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady, enduranceTable } from "../helpers/utils.mjs";
+import {
+  enduranceTable, expectSSEEventAfter, forceSSEReconnect, installSSEEventProbe,
+  storageStatePath, waitForPageReady,
+} from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
 
@@ -94,6 +97,7 @@ test.describe("Score endurance real-time sync via SSE", () => {
 
     const page1 = await context1.newPage();
     const page2 = await context2.newPage();
+    await installSSEEventProbe(page2, ["endurance"]);
 
     // Set up SSE listeners before navigation
     const sse1 = page1.waitForResponse((res) => res.url().includes("/competition/api/v1/score/score/events"));
@@ -143,6 +147,19 @@ test.describe("Score endurance real-time sync via SSE", () => {
 
     // After blur, the unconfirmed edit is discarded and the deferred SSE value applies.
     await expect(conesInput2).toHaveValue("9", { timeout: 5000 });
+
+    // Focusing without typing must not turn the old value into a draft on reconnect.
+    await conesInput2.focus();
+    await expectSSEEventAfter(page2, "endurance", () => page1.request.put("/competition/api/v1/score/score/endurance", {
+      data: { year: YEAR, team_num: 32, field: "driver1_cones", value: 5 },
+    }));
+    await forceSSEReconnect(page2);
+    await expect(conesInput2).toHaveValue("5");
+    await expect(conesInput2).toBeFocused();
+    await conesInput2.press("Enter");
+    await expect(conesInput2).not.toBeFocused();
+    const saved = await page1.request.get(`/competition/api/v1/score/score/endurance?year=${YEAR}`);
+    expect((await saved.json())[32].driver1_cones).toBe(5);
 
     // Cleanup: clear values
     for (const field of ["driver1_cones", "driver1_oc"]) {

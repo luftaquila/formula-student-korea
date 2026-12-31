@@ -241,7 +241,7 @@ function isEditing(num, field) {
   return focusedCell.value?.num === num && focusedCell.value?.field === field;
 }
 
-// 포커스된 칸만 스토어 대신 편집 버퍼를 쓴다. 나머지는 종전대로 스토어를 따른다.
+// 실제 입력 전에는 재조회한 값을 표시한다. 빈 문자열은 직접 지운 값이다.
 function displayValue(num, field, stored) {
   return isEditing(num, field) && editingValue.value !== null ? editingValue.value : stored;
 }
@@ -254,9 +254,9 @@ function handleCellInput(num, field, event) {
 }
 
 function handleCellFocus(num, field, event) {
+  if (!isEditing(num, field)) editingValue.value = null;
   focusedCell.value = { num, field };
   clearConfirmedCell();
-  editingValue.value = event.target.value;
   cellEdited = false;
   event.target.select();
 }
@@ -286,7 +286,6 @@ function completeCellConfirmation(num, field, input, navigationAnchor, enableNav
 
 function handleConfigFocus(event) {
   configEditing.value = true;
-  configEditingValue.value = event.target.value;
   event.target.select();
 }
 
@@ -407,7 +406,8 @@ async function saveEnergySetting(key, rawValue) {
 }
 
 async function confirmEnergySetting({ input }) {
-  const saved = await saveEnergySetting("distance_km", configEditingValue.value ?? "");
+  if (configEditingValue.value === null) return input?.blur();
+  const saved = await saveEnergySetting("distance_km", configEditingValue.value);
   if (!configEditing.value) return;
   if (saved) input?.blur();
   else input?.select();
@@ -477,8 +477,7 @@ async function toggleStatus(num, status) {
 
 // 시간 필드 저장
 async function saveTimeField(num, field, { input, navigationAnchor, enableNavigation }) {
-  const rawValue = editingValue.value ?? input?.value ?? "";
-  const parsed = parseTimeInput(rawValue);
+  const parsed = parseTimeInput(editingValue.value);
   if (parsed === undefined) {
     input?.select();
     error("시간 형식: M:SS.mmm");
@@ -486,7 +485,7 @@ async function saveTimeField(num, field, { input, navigationAnchor, enableNaviga
   }
 
   const oldValue = getField(num, field);
-  if (parsed === oldValue) {
+  if (editingValue.value === null || parsed === oldValue) {
     completeCellConfirmation(num, field, input, navigationAnchor, enableNavigation);
     return;
   }
@@ -510,7 +509,7 @@ async function saveTimeField(num, field, { input, navigationAnchor, enableNaviga
 
 // 드라이버 이름 저장
 async function saveNameField(num, field, { input, navigationAnchor, enableNavigation }) {
-  const newValue = String(editingValue.value ?? input?.value ?? "").trim() || null;
+  const newValue = editingValue.value?.trim() || null;
   if (newValue && newValue.length > 100) {
     error("드라이버 이름은 100자 이하여야 합니다.");
     input?.select();
@@ -518,7 +517,7 @@ async function saveNameField(num, field, { input, navigationAnchor, enableNaviga
   }
 
   const oldValue = getField(num, field);
-  if (newValue === oldValue) {
+  if (editingValue.value === null || newValue === oldValue) {
     completeCellConfirmation(num, field, input, navigationAnchor, enableNavigation);
     return;
   }
@@ -541,8 +540,8 @@ async function saveNameField(num, field, { input, navigationAnchor, enableNaviga
 
 // 숫자 필드 저장
 async function saveNumField(num, field, { input, navigationAnchor, enableNavigation }, isInteger = false, allowNegative = false) {
-  const rawValue = String(editingValue.value ?? input?.value ?? "").trim();
-  let newValue = rawValue === "" ? null : Number(rawValue);
+  const rawValue = editingValue.value?.trim();
+  const newValue = rawValue ? Number(rawValue) : null;
   if (newValue !== null && (isNaN(newValue) || (!allowNegative && newValue < 0) || (isInteger && !Number.isInteger(newValue)))) {
     error(isInteger ? "0 이상의 정수를 입력하세요." : "올바른 숫자를 입력하세요.");
     input?.select();
@@ -550,7 +549,7 @@ async function saveNumField(num, field, { input, navigationAnchor, enableNavigat
   }
 
   const oldValue = getField(num, field);
-  if (newValue === oldValue) {
+  if (editingValue.value === null || newValue === oldValue) {
     completeCellConfirmation(num, field, input, navigationAnchor, enableNavigation);
     return;
   }
@@ -702,7 +701,7 @@ function exportData() {
             type="number"
             min="0"
             step="any"
-            :value="configEditing ? (configEditingValue ?? '') : (getEnergySetting('distance_km') ?? '')"
+            :value="configEditingValue ?? getEnergySetting('distance_km') ?? ''"
             :editing="configEditing"
             :disabled="isReadOnly"
             placeholder="예: 20"
