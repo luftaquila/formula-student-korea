@@ -121,7 +121,7 @@ function clearMeasurement() {
 }
 watch(session, (s, previous) => {
   if (!props.wireless || !s) return;
-  if (!isController.value) {
+  if (!isController.value || (!previous && s.team)) {
     eventName.value = s.event_name || "";
     selectedTeam.value = s.team?.num ?? null;
   }
@@ -164,7 +164,10 @@ const {
   beginRun,
   endRun,
   getRunToken,
+  selectionPending,
 } = useAutoSavedRecord({
+  selectedEntry,
+  eventName,
   attemptFinalized,
   handleSensor,
   wireless: () => props.wireless,
@@ -349,7 +352,7 @@ onUnmounted(() => clearTimeout(selectTimer));
             :record="recentRecord"
             :attempt="activeLiveAttempt"
             :run-key="measurementRunKey"
-            :disabled="!isController || resetInProgress || (!wireless && !recentRecord && (attemptFinalized || lapTimes.length >= 4))"
+            :disabled="!isController || resetInProgress || selectionPending || (!wireless && !recentRecord && (attemptFinalized || lapTimes.length >= 4))"
             @creating="trackVerdict"
             @record="handleStatusRecord"
             @update="handleStatusUpdate"
@@ -426,8 +429,8 @@ onUnmounted(() => clearTimeout(selectTimer));
           <RecordQuickEdit
             v-if="recentRecord"
             :record="recentRecord"
-            :disabled="resetInProgress"
-            :disabled-message="resetInProgress ? '초기화 처리 중입니다.' : ''"
+            :disabled="resetInProgress || selectionPending"
+            :disabled-message="resetInProgress ? '초기화 처리 중입니다.' : '선택한 팀과 이벤트를 확인하세요.'"
             @update="mergeRecord"
             @remove="clearRecord(); attemptFinalized = false"
             @finalize="attemptFinalized = $event"

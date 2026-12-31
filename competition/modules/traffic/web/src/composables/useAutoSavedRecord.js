@@ -1,4 +1,5 @@
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
+import { matchesWirelessSelection } from "@lib/record-selection.mjs";
 import { useSSE } from "./useSSE";
 import { fetchRecord } from "./useApi";
 
@@ -8,11 +9,16 @@ import { fetchRecord } from "./useApi";
 export function useAutoSavedRecord({
   wireless,
   session = () => null,
+  selectedEntry,
+  eventName,
   attemptFinalized,
   handleSensor,
 }) {
   const { lastUpdate } = useSSE();
   const recentRecord = ref(null);
+  // 선택 전송을 기다리는 동안 이전 팀의 판정과 기록 카드를 함께 잠근다.
+  const selectionPending = computed(() => wireless() &&
+    !matchesWirelessSelection(session(), selectedEntry.value, eventName.value, recentRecord.value));
   let acceptingRecord = !wireless();
   let runToken = 0;
   let trackedRunId = null;
@@ -167,6 +173,7 @@ export function useAutoSavedRecord({
   }, { immediate: true, deep: true });
 
   return {
+    selectionPending,
     onSensor,
     trackVerdict,
     recentRecord,
