@@ -24,6 +24,9 @@ const availableYears = ref([]);
 const loading = ref(true);
 const loadedYear = ref(null);
 const dataReady = computed(() => loadedYear.value === selectedYear.value);
+const exportingXlsx = ref(false);
+const pendingSaves = ref(0);
+const canExport = computed(() => dataReady.value && !pendingSaves.value && !exportingXlsx.value);
 const searchQuery = ref("");
 const typeColorMap = ref({});
 const showQualifiedOnly = ref(false);
@@ -109,6 +112,7 @@ async function loadData() {
       energy.value = scoreData.energy || { teams: {}, config: {}, references: {} };
       typeColorMap.value = Object.fromEntries(vehicleTypeData.map((type) => [type.name, type.color]));
       loadedYear.value = year;
+      return true;
     }
   } catch {
     if (pendingEndurance === updates) error("데이터를 가져올 수 없습니다.");
@@ -390,6 +394,15 @@ function energyResultLabel(num) {
   return result.reason || "대기";
 }
 
+async function trackSave(request) {
+  pendingSaves.value++;
+  try {
+    await request;
+  } finally {
+    pendingSaves.value--;
+  }
+}
+
 async function saveEnergySetting(key, rawValue) {
   if (isReadOnly.value || !canManage.value) return false;
   const value = rawValue === "" ? null : Number(rawValue);
@@ -403,7 +416,7 @@ async function saveEnergySetting(key, rawValue) {
   const config = settings.value["에너지"];
   config[key] = value;
   try {
-    await updateSetting(selectedYear.value, "에너지", key, value);
+    await trackSave(updateSetting(selectedYear.value, "에너지", key, value));
     scheduleScoreRefresh();
     return true;
   } catch {
@@ -476,7 +489,7 @@ async function toggleStatus(num, status) {
   row.status = newValue;
 
   try {
-    await updateEndurance(selectedYear.value, num, "status", newValue);
+    await trackSave(updateEndurance(selectedYear.value, num, "status", newValue));
     scheduleScoreRefresh();
   } catch {
     row.status = current;
@@ -505,7 +518,7 @@ async function saveTimeField(num, field, { input, navigationAnchor, enableNaviga
   row[field] = parsed;
 
   try {
-    await updateEndurance(selectedYear.value, num, field, parsed);
+    await trackSave(updateEndurance(selectedYear.value, num, field, parsed));
     scheduleScoreRefresh();
     completeCellConfirmation(num, field, input, navigationAnchor, enableNavigation);
   } catch {
@@ -538,7 +551,7 @@ async function saveNameField(num, field, { input, navigationAnchor, enableNaviga
   row[field] = newValue;
 
   try {
-    await updateEndurance(selectedYear.value, num, field, newValue);
+    await trackSave(updateEndurance(selectedYear.value, num, field, newValue));
     completeCellConfirmation(num, field, input, navigationAnchor, enableNavigation);
   } catch {
     row[field] = oldValue;
@@ -571,7 +584,7 @@ async function saveNumField(num, field, { input, navigationAnchor, enableNavigat
   row[field] = newValue;
 
   try {
-    await updateEndurance(selectedYear.value, num, field, newValue);
+    await trackSave(updateEndurance(selectedYear.value, num, field, newValue));
     scheduleScoreRefresh();
     completeCellConfirmation(num, field, input, navigationAnchor, enableNavigation);
   } catch {
@@ -591,7 +604,7 @@ async function saveDirectField(num, field, value) {
   const row = endurance.value[num];
   row[field] = normalized;
   try {
-    await updateEndurance(selectedYear.value, num, field, normalized);
+    await trackSave(updateEndurance(selectedYear.value, num, field, normalized));
     scheduleScoreRefresh();
   } catch {
     row[field] = oldValue;
@@ -656,8 +669,21 @@ function getInputGrid(el) {
   return rows.map(tr => Array.from(tr.querySelectorAll("input.cell-input:not([disabled])")));
 }
 
-function exportData() {
-  if (!dataReady.value) return;
+async function exportData() {
+  if (!canExport.value) return;
+  exportingXlsx.value = true;
+  try {
+    // 입력값과 에너지 판정을 모두 다시 읽고, 조회 도중 변경된 결과는 내보내지 않는다.
+    if (!await loadData() || pendingSaves.value) return;
+    await exportTable(buildEnduranceTable());
+  } catch {
+    error("내구 기록 XLSX를 생성할 수 없습니다.");
+  } finally {
+    exportingXlsx.value = false;
+  }
+}
+
+function buildEnduranceTable() {
   const headers = ["엔트리", "학교", "팀", "최종 기록", "주행시간", "페널티", "D1 이름", "D1 기록", "D1 출발지연", "D1 콘터치", "D1 코스이탈", "D1 페널티(초)", "교체 초과시간", "D2 이름", "D2 기록", "D2 출발지연", "D2 콘터치", "D2 코스이탈", "D2 페널티(초)", "상태", `연료 소비량(${getFuelUnit()})`, `추가 주유량(${getFuelUnit()})`, "순사용 전력량(kWh)", "보정 CO₂/100 km", "실격", "에너지 판정", "에너지 점수", "내구 진출"];
   const rows = entryList.value.map((entry) => {
     const num = entry.num;
@@ -693,7 +719,7 @@ function exportData() {
       getField(num, "qualified") ? "진출" : "",
     ];
   });
-  exportTable({ sheetName: "내구 기록", fileBase: `내구기록_${selectedYear.value}`, headers, rows });
+  return { sheetName: "내구 기록", fileBase: `내구기록_${selectedYear.value}`, headers, rows };
 }
 </script>
 
@@ -757,7 +783,7 @@ function exportData() {
         <div class="filter-group action-group">
           <label class="filter-label">&nbsp;</label>
           <div class="action-buttons">
-            <button class="action-link" :disabled="!dataReady" @click="exportData"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="action-icon"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" /></svg>XLSX</button>
+            <button class="action-link" :disabled="!canExport" :title="pendingSaves ? '저장 중입니다.' : undefined" @click="exportData"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="action-icon"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" /></svg>{{ exportingXlsx ? "생성 중" : "XLSX" }}</button>
             <router-link to="/" class="action-link nav-link">성적표</router-link>
           </div>
         </div>

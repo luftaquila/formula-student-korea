@@ -53,7 +53,29 @@ test.describe("Score export", () => {
     await expect(download).toBeEnabled();
   });
 
-  test("XLSX export from endurance page downloads a file", async ({ page }) => {
+  test("blocks the endurance export while a verdict is being saved", async ({ page }) => {
+    const url = "**/competition/api/v1/score/score/endurance";
+    const release = Promise.withResolvers();
+    await page.route(url, async (route) => {
+      await release.promise;
+      await route.fulfill({ status: 503 });
+    });
+    await page.goto("/score/endurance");
+    const download = page.getByRole("button", { name: "XLSX" });
+    await expect(download).toBeEnabled();
+    const sent = page.waitForRequest(url);
+    await page.locator(".endurance-table .status-btn").first().click();
+    try {
+      await sent;
+      await expect(download).toBeDisabled();
+    } finally {
+      release.resolve();
+    }
+    await expectNotification(page, "error", "저장에 실패했습니다.");
+    await expect(download).toBeEnabled();
+  });
+
+  test("exports fresh endurance inputs and scores after a failed calculation", async ({ page }) => {
     await page.goto("/score/endurance");
     await waitForPageReady(page);
 
@@ -62,9 +84,18 @@ test.describe("Score export", () => {
     await expect(xlsxBtn).toBeVisible();
     await expect(page.locator(".action-buttons button.action-link").filter({ hasText: "CSV" })).toHaveCount(0);
 
-    // Listen for the download event
+    await expect(xlsxBtn).toBeEnabled();
+    const score = `**/competition/api/v1/score/score?year=${YEAR}`;
+    await page.route(score, route => route.fulfill({ status: 503 }), { times: 1 });
+    await xlsxBtn.click();
+    await expectNotification(page, "error", "데이터를 가져올 수 없습니다.");
+
+    const latestScore = page.waitForResponse(score);
+    const latestInputs = page.waitForResponse(`**/competition/api/v1/score/score/endurance?year=${YEAR}`);
     const downloadPromise = page.waitForEvent("download");
     await xlsxBtn.click();
+    expect((await latestScore).ok()).toBe(true);
+    expect((await latestInputs).ok()).toBe(true);
     const download = await downloadPromise;
 
     // Verify the downloaded file name
