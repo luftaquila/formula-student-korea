@@ -471,9 +471,12 @@ function finishSettingEdit() {
   return value;
 }
 
-function settingInputRef(el) {
-  if (el) { el.focus(); el.select(); }
-}
+const vSelectOnMount = {
+  mounted(el) {
+    el.focus();
+    el.select();
+  },
+};
 
 // 점수 설정 저장
 async function handleSettingSave(eventType, key) {
@@ -1178,7 +1181,7 @@ async function exportXlsx() {
                     <td v-if="field !== 'start_delay' || evtType === '내구'" class="col-setting-value setting-cell" @click="startSettingEdit('p:'+field+':'+evtType)">
                       <input
                         v-if="editingSettingCell === 'p:'+field+':'+evtType"
-                        :ref="settingInputRef"
+                        v-select-on-mount
                         class="setting-input"
                         type="number"
                         step="any"
@@ -1219,7 +1222,7 @@ async function exportXlsx() {
                     >
                       <input
                         v-if="editingSettingCell === 's:'+key+':'+evtType"
-                        :ref="settingInputRef"
+                        v-select-on-mount
                         class="setting-input"
                         type="number"
                         step="any"
