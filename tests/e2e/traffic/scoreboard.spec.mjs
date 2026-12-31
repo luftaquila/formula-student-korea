@@ -42,6 +42,38 @@ test.describe("Traffic scoreboard", () => {
     await expect(fileSelect).toBeVisible();
   });
 
+  test("clears the previous file on a failed switch and removes the last cancelled DNS", async ({ page }) => {
+    const records = "/competition/api/v1/traffic/records";
+    const response = await page.request.post(records, {
+      data: {
+        name: "E2E-Scoreboard-DNS",
+        data: { time: new Date().toISOString(), type: "가속", entry: await trafficEntry(2), status: "DNS" },
+      },
+    });
+    expect(response.status()).toBe(201);
+    const { name, record } = await response.json();
+    const file = `${records}/${encodeURIComponent(name)}`;
+    try {
+      await page.goto("/traffic/scoreboard");
+      const picker = page.getByLabel("기록 파일");
+      const current = page.getByTestId("current-record-가속");
+      await picker.selectOption(`FSK ${YEAR} E2E-Scoreboard`);
+      await expect(current).toContainText("4.567");
+      await page.route(`**${file}`, route => route.fulfill({ status: 503 }), { times: 1 });
+      await picker.selectOption(name);
+      const retry = page.getByRole("button", { name: /다시 시도/ });
+      await expect(retry).toBeVisible();
+      await expect(current).toHaveCount(0);
+      await expect(page.getByTestId("best-record-가속")).toHaveCount(0);
+      await retry.click();
+      await expect(current).toContainText("DNS");
+      expect((await page.request.delete(`${file}/${record.rowid}`)).ok()).toBe(true);
+      await expect(current).toHaveCount(0);
+    } finally {
+      await page.request.delete(file);
+    }
+  });
+
   test("keeps the display at 16:9 across viewport sizes and fullscreen layout", async ({ page }) => {
     const display = page.locator(".display-area");
     const aspectRatioError = () => display.evaluate((element) => {
