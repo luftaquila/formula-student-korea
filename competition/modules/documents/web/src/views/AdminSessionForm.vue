@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, computed, watch } from "vue";
+import { ref, onMounted, computed } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { useNotification } from "@shared/browser/useNotification.js";
 import { request, fetchEntryYears, fetchAdminEntries, fetchVehicleTypes } from "../api.js";
@@ -17,7 +17,7 @@ const saving = ref(false);
 const years = ref([]);
 const selectedYear = ref(null);
 const isReadOnly = computed(() => selectedYear.value != null && !isCompetitionPreparationYear(selectedYear.value));
-const entries = ref([]);
+const entries = ref(null);
 
 const form = ref({
   name: "",
@@ -36,34 +36,33 @@ const originalSubmissions = ref(new Map());
 // 차량 유형 필터
 const typeFilters = ref({});
 
-async function loadYears() {
-  try {
-    years.value = await fetchEntryYears();
-    const currentYear = currentCompetitionYear();
-    selectedYear.value = years.value.includes(currentYear)
-      ? currentYear
-      : (years.value[0] ?? null);
-  } catch (e) {
-    notyf.error(e.message);
-  }
-}
-
 async function loadEntries() {
-  if (!selectedYear.value) return;
+  const year = selectedYear.value;
+  entries.value = null;
+  typeFilters.value = {};
+  if (!year) return;
   try {
-    entries.value = await fetchAdminEntries(selectedYear.value);
-    // 유형 필터 초기화 (전체 활성)
-    const types = [...new Set(Object.values(entries.value).map((e) => e.type).filter(Boolean))];
-    typeFilters.value = Object.fromEntries(types.map((t) => [t, true]));
+    const [teams, colors] = await Promise.all([
+      fetchAdminEntries(year),
+      fetchVehicleTypes(year).catch(() => []),
+    ]);
+    if (year !== selectedYear.value) return;
+    entries.value = teams;
+    typeColorMap.value = Object.fromEntries(colors.map(v => [v.name, v.color]));
+    const types = new Set(Object.values(teams).map(e => e.type).filter(Boolean));
+    typeFilters.value = Object.fromEntries([...types].map(t => [t, true]));
   } catch (e) {
-    notyf.error(e.message);
+    if (year === selectedYear.value) notyf.error(e.message);
   }
 }
 
-watch(selectedYear, () => { loadEntries(); loadTypeColors(); });
+function onYearChange() {
+  form.value.teams = [];
+  loadEntries();
+}
 
 const entryList = computed(() =>
-  Object.entries(entries.value)
+  Object.entries(entries.value ?? {})
     .map(([num, e]) => ({ num: Number(num), ...e }))
     .sort((a, b) => a.num - b.num),
 );
@@ -119,11 +118,11 @@ function localToUTC(datetimeLocal) {
 }
 
 async function loadSession() {
-  if (!isEdit.value) { loading.value = false; return; }
   try {
     const res = await request(`/api/admin/sessions/${route.params.id}/status`);
     const data = await res.json();
     const s = data.session;
+    years.value = [s.year];
     selectedYear.value = s.year;
     form.value = {
       name: s.name,
@@ -140,13 +139,11 @@ async function loadSession() {
     );
   } catch {
     router.push("/admin");
-  } finally {
-    loading.value = false;
   }
 }
 
 async function save() {
-  if (isReadOnly.value) return;
+  if (isReadOnly.value || !entries.value) return;
   if (!form.value.name.trim()) { notyf.error("세션 이름을 입력하세요."); return; }
   if (!form.value.start || !form.value.end) { notyf.error("시간을 모두 입력하세요."); return; }
   if (form.value.teams.length === 0) { notyf.error("대상 팀을 선택하세요."); return; }
@@ -209,18 +206,21 @@ async function save() {
   }
 }
 
-async function loadTypeColors() {
-  if (!selectedYear.value) return;
-  try {
-    const vtList = await fetchVehicleTypes(selectedYear.value);
-    typeColorMap.value = Object.fromEntries(vtList.map(v => [v.name, v.color]));
-  } catch { /* 색상 로드 실패 시 기본값 사용 */ }
-}
-
 onMounted(async () => {
-  await loadYears();
-  await Promise.all([loadEntries(), loadTypeColors()]);
-  await loadSession();
+  try {
+    if (isEdit.value) {
+      await loadSession();
+    } else {
+      years.value = await fetchEntryYears();
+      const current = currentCompetitionYear();
+      selectedYear.value = years.value.includes(current) ? current : (years.value[0] ?? null);
+    }
+    await loadEntries();
+  } catch (e) {
+    notyf.error(e.message);
+  } finally {
+    loading.value = false;
+  }
 });
 </script>
 
@@ -243,7 +243,7 @@ onMounted(async () => {
           <form @submit.prevent="save" class="session-form">
             <div class="form-group">
               <label>연도</label>
-              <select v-model="selectedYear" class="form-select" :disabled="isEdit">
+              <select v-model="selectedYear" class="form-select" :disabled="isEdit" @change="onYearChange">
                 <option v-for="y in years" :key="y" :value="y">{{ y }}</option>
               </select>
             </div>
@@ -307,7 +307,7 @@ onMounted(async () => {
               </div>
             </div>
 
-            <button type="submit" class="btn btn-primary" :disabled="saving || isReadOnly">
+            <button type="submit" class="btn btn-primary" :disabled="saving || isReadOnly || !entries">
               {{ saving ? "저장 중..." : isEdit ? "수정" : "생성" }}
             </button>
           </form>
