@@ -245,13 +245,15 @@ async function handlePublicationToggle(enabled) {
   try {
     const state = await updateScorePublication(year, enabled);
     if (seq === publicationSeq && selectedYear.value === year) publicEnabled.value = !!state.enabled;
-    success(enabled ? `${year}년 성적표를 공개했습니다.` : `${year}년 성적표 공개를 중지했습니다.`);
   } catch {
-    error("공개 상태를 변경할 수 없습니다.");
+    // 응답만 유실됐을 수 있으므로 재조회 또는 SSE로 확인된 상태로 안내한다.
     if (seq === publicationSeq) await loadPublication();
   } finally {
     if (seq === publicationSeq) publicationLoading.value = false;
   }
+  if (selectedYear.value !== year || publicEnabled.value === null) return;
+  if (publicEnabled.value !== enabled) return error("공개 상태를 변경할 수 없습니다.");
+  success(enabled ? `${year}년 성적표를 공개했습니다.` : `${year}년 성적표 공개를 중지했습니다.`);
 }
 
 // 검차 결과
