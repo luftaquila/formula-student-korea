@@ -177,12 +177,12 @@ function toggleActive(entry) {
                   <option v-for="vt in vehicleTypes" :key="vt.id" :value="vt.id">{{ vt.name }}</option>
                 </select>
                 <button
-                  v-else-if="entry.type"
+                  v-else-if="entry.type || !readonly"
                   type="button"
                   class="badge team-mobile-entry-type team-mobile-entry-button"
                   :class="'badge-type-' + getTypeColor(entry.type)"
                   @click.stop="startEdit(entry, 'type')"
-                >{{ entry.type }}</button>
+                >{{ entry.type || "유형 선택" }}</button>
               </div>
               <input
                 v-if="isEditing(entry, 'univ')"

@@ -129,6 +129,15 @@ test.describe("Entry team management", () => {
     await expect(row.locator("td.col-team .cell-text")).toHaveText("수정한 팀명");
     await expect(row.locator("td.col-type")).toHaveText("-");
 
+    await page.setViewportSize({ width: 390, height: 844 });
+    const typeButton = row.locator("button.team-mobile-entry-type");
+    await typeButton.click();
+    await row.locator("select.team-mobile-edit-control").selectOption({ label: "EV" });
+    await expect(typeButton).toHaveText("EV");
+    await typeButton.click();
+    await row.locator("select.team-mobile-edit-control").selectOption("");
+    await expect(typeButton).toHaveText("유형 선택");
+
     // Teams are retained for audit. Deactivate the temporary team so it cannot
     // affect operational modules or later active-team assertions.
     page.on("dialog", (dialog) => dialog.accept());
