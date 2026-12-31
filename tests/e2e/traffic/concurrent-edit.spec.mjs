@@ -90,7 +90,7 @@ test.describe("Traffic record concurrent edit guard", () => {
     const ocCell = firstRow.locator(".penalty-cell").nth(1);
     const initialOcText = await ocCell.locator(".penalty-text").textContent();
 
-    // Focus on cones input for record 1 (triggers editingConesId)
+    // Focus on cones input for record 1
     const conesCell = firstRow.locator(".penalty-cell").first();
     await conesCell.click();
     const conesInput = conesCell.locator(".penalty-input");
@@ -118,7 +118,7 @@ test.describe("Traffic record concurrent edit guard", () => {
     await expect(ocCell.locator(".penalty-text")).toHaveText("7", { timeout: 5000 });
   });
 
-  test("SSE update applies immediately for different record", async ({ page }) => {
+  test("SSE updates a different record without resetting the active input", async ({ page }) => {
     await page.goto("/traffic/record");
     await waitForPageReady(page);
 
@@ -143,6 +143,8 @@ test.describe("Traffic record concurrent edit guard", () => {
     await conesCell.click();
     const conesInput = conesCell.locator(".penalty-input");
     await expect(conesInput).toBeVisible();
+    const nextCones = String(Number(await conesInput.inputValue()) + 1);
+    await conesInput.fill(nextCones);
 
     // Get the rowid of the second record via API
     const recordsRes = await page.request.get(`/competition/api/v1/traffic/records/${FULL_TABLE_NAME}`);
@@ -158,7 +160,8 @@ test.describe("Traffic record concurrent edit guard", () => {
     const ocCell2 = secondRow.locator(".penalty-cell").nth(1);
     await expect(ocCell2.locator(".penalty-text")).toHaveText("4", { timeout: 5000 });
 
-    // Clean up
+    await expect(conesInput).toHaveValue(nextCones);
     await conesInput.blur();
+    await expect(conesCell.locator(".penalty-text")).toHaveText(nextCones);
   });
 });

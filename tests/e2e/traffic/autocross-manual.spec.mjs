@@ -4,6 +4,8 @@ import {
   advanceTestClock,
   expectNotification,
   expectNotificationAfter,
+  forceSSEReconnect,
+  installSSEEventProbe,
   installTestClock,
   setCustomEventName,
   storageStatePath,
@@ -27,11 +29,12 @@ test.describe("Autocross manual mode measurement", () => {
 
   test.beforeEach(async ({ page }) => {
     await installTestClock(page);
+    await installSSEEventProbe(page, ["init"]);
     await page.goto("/traffic/autocross");
     await waitForPageReady(page);
   });
 
-  test("enables manual mode and measures a record (start → finish)", async ({ page }) => {
+  test("measures a record and increments the latest penalty after reconnecting", async ({ page }) => {
     const manualToggle = page.getByTestId("manual-mode-toggle");
     await expect(manualToggle).toBeVisible();
     await manualToggle.click();
@@ -57,6 +60,19 @@ test.describe("Autocross manual mode measurement", () => {
     await expect(savedSection).toContainText("측정 기록");
 
     await expectNotification(page, "success", "기록 저장");
+
+    const url = `/competition/api/v1/traffic/records/FSK ${YEAR} E2E-Autocross`;
+    const [record] = await (await page.request.get(url)).json();
+    await forceSSEReconnect(page);
+    const edit = await page.request.patch(`${url}/${record.rowid}`, { data: { field: "cones", value: "2" } });
+    expect(edit.ok()).toBe(true);
+    await advanceTestClock(page, 2000);
+    await expect(page.getByTestId("quick-cones")).toHaveValue("2");
+    const save = page.waitForResponse((res) => res.request().method() === "PATCH" && res.ok());
+    await page.getByTestId("quick-cones-plus").click();
+    await save;
+    const [updated] = await (await page.request.get(url)).json();
+    expect(updated.cones).toBe(3);
   });
 
   test("records DNF when DNF button is clicked", async ({ page }) => {

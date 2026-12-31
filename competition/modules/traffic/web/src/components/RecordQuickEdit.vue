@@ -1,7 +1,8 @@
 <script setup>
 import { computed, onUnmounted, reactive, ref, watch } from "vue";
 import { useNotification } from "@shared/browser/useNotification.js";
-import { deleteRecordRow, updateRecord } from "../composables/useApi";
+import { useSSE } from "../composables/useSSE";
+import { deleteRecordRow, fetchRecord, updateRecord } from "../composables/useApi";
 import RecordStatusControl from "./RecordStatusControl.vue";
 
 const props = defineProps({
@@ -12,6 +13,9 @@ const props = defineProps({
 const emit = defineEmits(["update", "remove", "save-state", "finalize"]);
 const { notyf } = useNotification();
 
+const { reconnected } = useSSE();
+const countsCurrent = ref(true);
+const drafts = reactive({ cones: null, oc: null });
 const state = reactive({
   status: null,
   result: null,
@@ -36,7 +40,11 @@ function normalizeCount(value) {
   return Number.isFinite(parsed) ? Math.max(0, parsed) : 0;
 }
 
-function syncRecord(record) {
+function syncRecord(record, previous) {
+  if (previous?.name !== record.name || previous?.rowid !== record.rowid || previous?.time !== record.time) {
+    drafts.cones = drafts.oc = null;
+  }
+  countsCurrent.value = true;
   state.status = record?.status ?? null;
   state.result = Number.isInteger(record?.result) ? record.result : null;
   state.scoreboard = record?.scoreboard ? 1 : 0;
@@ -45,6 +53,25 @@ function syncRecord(record) {
 }
 
 watch(() => props.record, syncRecord, { immediate: true, deep: true });
+
+// 재접속 중에는 오래된 횟수로 증감하지 않는다. 직접 입력 중인 값은 유지한다.
+watch(reconnected, async (_, __, onCleanup) => {
+  const current = props.record;
+  let cancelled = false;
+  onCleanup(() => { cancelled = true; });
+  countsCurrent.value = false;
+  try {
+    const rows = await fetchRecord(current.name);
+    if (cancelled || props.record !== current) return;
+    const row = rows.find((r) => r.rowid === current.rowid && r.time === current.time && r.num === current.num);
+    if (row) emit("update", row);
+    else emit("remove");
+  } catch (e) {
+    if (cancelled || props.record !== current) return;
+    if (e.status === 404) emit("remove");
+    notyf.error("저장된 기록을 다시 불러오지 못했습니다. 기록 관리에서 확인하세요.");
+  }
+});
 
 const isStatusSaving = computed(() => pending.status || pending.scoreboard);
 const recordLabel = computed(() => [
@@ -239,25 +266,27 @@ onUnmounted(() => {
             <button
               type="button"
               aria-label="콘터치 1 감소"
-              :disabled="disabled || pending.cones || state.cones <= 0"
+              :disabled="disabled || !countsCurrent || pending.cones || state.cones <= 0"
               @click="saveCount('cones', state.cones - 1)"
             >−</button>
             <input
               id="quick-cones"
-              :value="state.cones"
+              :value="drafts.cones ?? state.cones"
               type="number"
               min="0"
               step="1"
               inputmode="numeric"
               :disabled="disabled || pending.cones"
               data-testid="quick-cones"
+              @input="drafts.cones = $event.target.value"
+              @blur="drafts.cones = null"
               @change="onCountChange('cones', $event)"
               @keydown.enter="$event.currentTarget.blur()"
             />
             <button
               type="button"
               aria-label="콘터치 1 증가"
-              :disabled="disabled || pending.cones"
+              :disabled="disabled || !countsCurrent || pending.cones"
               data-testid="quick-cones-plus"
               @click="saveCount('cones', state.cones + 1)"
             >+</button>
@@ -270,25 +299,27 @@ onUnmounted(() => {
             <button
               type="button"
               aria-label="코스 이탈 1 감소"
-              :disabled="disabled || pending.oc || state.oc <= 0"
+              :disabled="disabled || !countsCurrent || pending.oc || state.oc <= 0"
               @click="saveCount('oc', state.oc - 1)"
             >−</button>
             <input
               id="quick-oc"
-              :value="state.oc"
+              :value="drafts.oc ?? state.oc"
               type="number"
               min="0"
               step="1"
               inputmode="numeric"
               :disabled="disabled || pending.oc"
               data-testid="quick-oc"
+              @input="drafts.oc = $event.target.value"
+              @blur="drafts.oc = null"
               @change="onCountChange('oc', $event)"
               @keydown.enter="$event.currentTarget.blur()"
             />
             <button
               type="button"
               aria-label="코스 이탈 1 증가"
-              :disabled="disabled || pending.oc"
+              :disabled="disabled || !countsCurrent || pending.oc"
               data-testid="quick-oc-plus"
               @click="saveCount('oc', state.oc + 1)"
             >+</button>
