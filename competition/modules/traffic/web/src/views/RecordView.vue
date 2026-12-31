@@ -29,7 +29,7 @@ const measureToggle = computed(() =>
     ? { to: "/record", label: "🔌 유선 계측" }
     : { to: "/wireless/record", label: "📡 무선 계측" },
 );
-const { recordFiles, selectedFile, lastUpdate, lastEntriesUpdate, eventModes, recordVisibility } = useSSE();
+const { recordFiles, selectedFile, lastUpdate, lastEntriesUpdate, reconnected, eventModes, recordVisibility } = useSSE();
 const entryStore = useEntryStore();
 
 const records = ref([]);
@@ -50,8 +50,8 @@ const addResultValue = computed(() => {
 });
 
 // 인라인 편집 상태
-const editingConesId = ref(null);
-const editingOcId = ref(null);
+const editingPenalty = ref(null);
+watch(selectedFile, () => { editingPenalty.value = null; });
 
 // 상세 팝업 상태
 const detailPopup = ref(null); // { name, rowid } | null
@@ -86,8 +86,7 @@ onActivated(() => {
 onDeactivated(() => {
   isActive.value = false;
   detailPopup.value = null;
-  editingConesId.value = null;
-  editingOcId.value = null;
+  editingPenalty.value = null;
 });
 
 function updateMatchesSelectedFile(update) {
@@ -132,7 +131,7 @@ const sortedRecords = computed(() => {
 });
 
 function isEditingRow(rowid) {
-  return editingConesId.value === rowid || editingOcId.value === rowid;
+  return editingPenalty.value?.rowid === rowid;
 }
 
 // 편집 종료 시 호출: 편집 중 보류된 SSE 갱신이 있고 그 행 편집이 끝났으면 데이터 재동기.
@@ -171,6 +170,7 @@ watch(lastUpdate, (update) => {
       refreshRecords();
     }
   } else if (update.type === "remove" && update.record) {
+    if (isEditingRow(update.record.rowid)) editingPenalty.value = null;
     records.value = records.value.filter((record) => record.rowid !== update.record.rowid);
   } else if (update.type === "delete") {
     if (!recordFiles.value.includes(selectedFile.value)) {
@@ -182,8 +182,8 @@ watch(lastUpdate, (update) => {
   }
 });
 
-watch(lastEntriesUpdate, (update) => {
-  if (!update || !selectedFile.value) return;
+watch([lastEntriesUpdate, reconnected], () => {
+  if (!selectedFile.value) return;
   if (!isActive.value) {
     missedUpdate.value = true;
     return;
@@ -191,33 +191,24 @@ watch(lastEntriesUpdate, (update) => {
   refreshRecords();
 });
 
-// 데이터만 갱신 (정렬 상태 유지, fetch 순서 역전 방지)
+function loadRecords() {
+  if (!selectedFile.value) return;
+  loading.value = true;
+  records.value = [];
+  sortKey.value = "time";
+  sortOrder.value = "desc";
+  return refreshRecords();
+}
+
+// 파일을 여는 도중 SSE가 재연결돼도 마지막 조회가 로딩 표시를 해제한다.
 async function refreshRecords() {
   if (!selectedFile.value) return;
   const seq = ++fetchSeq;
   try {
     const data = await fetchRecord(selectedFile.value);
     if (seq === fetchSeq) records.value = data;
-  } catch (e) {
-    if (seq === fetchSeq) notyf.error(`기록을 불러오지 못했습니다.`);
-  }
-}
-
-// 파일 선택 시 데이터 로드 (정렬 상태 초기화, fetch 순서 역전 방지)
-async function loadRecords() {
-  if (!selectedFile.value) return;
-  loading.value = true;
-  sortKey.value = "time";
-  sortOrder.value = "desc";
-  const seq = ++fetchSeq;
-  try {
-    const data = await fetchRecord(selectedFile.value);
-    if (seq === fetchSeq) records.value = data;
-  } catch (e) {
-    if (seq === fetchSeq) {
-      notyf.error(`기록을 불러오지 못했습니다.`);
-      records.value = [];
-    }
+  } catch {
+    if (seq === fetchSeq) notyf.error("기록을 불러오지 못했습니다.");
   } finally {
     if (seq === fetchSeq) loading.value = false;
   }
@@ -373,51 +364,29 @@ async function handleDetailSave(detail) {
   }
 }
 
-function startConesEdit(rowid) {
-  editingConesId.value = rowid;
+function startPenaltyEdit(record, field) {
+  if (isEditingRow(record.rowid) && editingPenalty.value.field === field) return;
+  editingPenalty.value = { rowid: record.rowid, field, draft: null };
 }
 
-function conesInputRef(el) {
-  if (el) { el.focus(); el.select(); }
+function focusPenalty(el) {
+  if (el && el !== document.activeElement) { el.focus(); el.select(); }
 }
 
-async function handleConesChange(record, value) {
-  editingConesId.value = null;
-  const numValue = parseInt(value, 10) || 0;
-  if (numValue !== (record.cones || 0)) {
+async function savePenalty(record) {
+  if (!isEditingRow(record.rowid)) return;
+  const { field, draft } = editingPenalty.value;
+  editingPenalty.value = null;
+  const name = selectedFile.value;
+  const value = parseInt(draft, 10) || 0;
+  if (draft !== null && value !== (record[field] || 0)) {
     try {
-      const result = await updateRecord(selectedFile.value, record.rowid, "cones", String(numValue));
-      const idx = records.value.findIndex((r) => r.rowid === record.rowid);
-      if (idx !== -1) {
-        records.value[idx].cones = result.cones;
-      }
+      const result = await updateRecord(name, record.rowid, field, String(value));
+      if (name !== selectedFile.value) return;
+      const row = records.value.find((r) => r.rowid === record.rowid);
+      if (row) row[field] = result[field];
     } catch (e) {
-      notyf.error(`콘터치 저장 실패: ${e.message}`);
-    }
-  }
-  flushMissedUpdate(record.rowid);
-}
-
-function startOcEdit(rowid) {
-  editingOcId.value = rowid;
-}
-
-function ocInputRef(el) {
-  if (el) { el.focus(); el.select(); }
-}
-
-async function handleOcChange(record, value) {
-  editingOcId.value = null;
-  const numValue = parseInt(value, 10) || 0;
-  if (numValue !== (record.oc || 0)) {
-    try {
-      const result = await updateRecord(selectedFile.value, record.rowid, "oc", String(numValue));
-      const idx = records.value.findIndex((r) => r.rowid === record.rowid);
-      if (idx !== -1) {
-        records.value[idx].oc = result.oc;
-      }
-    } catch (e) {
-      notyf.error(`코스 이탈 저장 실패: ${e.message}`);
+      notyf.error(`${field === "cones" ? "콘터치" : "코스 이탈"} 저장 실패: ${e.message}`);
     }
   }
   flushMissedUpdate(record.rowid);
@@ -692,31 +661,24 @@ async function handleAddRecord() {
                   {{ formatResult(record.result) }}
                 </button>
               </td>
-              <td class="penalty-cell center col-shrink" @click="startConesEdit(record.rowid)">
+              <td
+                v-for="field in ['cones', 'oc']"
+                :key="field"
+                class="penalty-cell center col-shrink"
+                @click="startPenaltyEdit(record, field)"
+              >
                 <input
-                  v-if="editingConesId === record.rowid"
-                  :ref="conesInputRef"
+                  v-if="isEditingRow(record.rowid) && editingPenalty.field === field"
+                  :ref="focusPenalty"
                   class="penalty-input"
                   type="number"
                   min="0"
-                  :value="record.cones || 0"
-                  @blur="handleConesChange(record, $event.target.value)"
+                  :value="editingPenalty.draft ?? record[field] ?? 0"
+                  @input="editingPenalty.draft = $event.target.value"
+                  @blur="savePenalty(record)"
                   @keyup.enter="$event.target.blur()"
                 />
-                <span v-else class="penalty-text">{{ record.cones || 0 }}</span>
-              </td>
-              <td class="penalty-cell center col-shrink" @click="startOcEdit(record.rowid)">
-                <input
-                  v-if="editingOcId === record.rowid"
-                  :ref="ocInputRef"
-                  class="penalty-input"
-                  type="number"
-                  min="0"
-                  :value="record.oc || 0"
-                  @blur="handleOcChange(record, $event.target.value)"
-                  @keyup.enter="$event.target.blur()"
-                />
-                <span v-else class="penalty-text">{{ record.oc || 0 }}</span>
+                <span v-else class="penalty-text">{{ record[field] || 0 }}</span>
               </td>
               <td class="center col-status">
                 <RecordStatusControl
