@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, onActivated, onDeactivated, onUnmounted, reactive, ref, watch } from "vue";
 import { useNotification } from "@shared/browser/useNotification.js";
 import { useSSE } from "../composables/useSSE";
 import { deleteRecordRow, fetchRecord, updateRecord } from "../composables/useApi";
@@ -55,7 +55,7 @@ function syncRecord(record, previous) {
 watch(() => props.record, syncRecord, { immediate: true, deep: true });
 
 // 재접속 중에는 오래된 횟수로 증감하지 않는다. 직접 입력 중인 값은 유지한다.
-watch(reconnected, async (_, __, onCleanup) => {
+const refreshCounts = watch(reconnected, async (_, __, onCleanup) => {
   const current = props.record;
   let cancelled = false;
   onCleanup(() => { cancelled = true; });
@@ -72,6 +72,9 @@ watch(reconnected, async (_, __, onCleanup) => {
     notyf.error("저장된 기록을 다시 불러오지 못했습니다. 기록 관리에서 확인하세요.");
   }
 });
+
+onDeactivated(refreshCounts.pause);
+onActivated(refreshCounts.resume);
 
 const isStatusSaving = computed(() => pending.status || pending.scoreboard);
 const recordLabel = computed(() => [

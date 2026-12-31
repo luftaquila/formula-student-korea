@@ -73,6 +73,25 @@ test.describe("Autocross manual mode measurement", () => {
     await save;
     const [updated] = await (await page.request.get(url)).json();
     expect(updated.cones).toBe(3);
+
+    await page.getByRole("button", { name: "적색등" }).click();
+    await page.locator('.nav-tabs a[href$="/record"]').click();
+    await page.locator(".file-toolbar .form-select").selectOption(`FSK ${YEAR} E2E-Autocross`);
+    const cones = page.locator(".data-table .penalty-text").first();
+    await expect(cones).toHaveText("3");
+
+    let reads = 0;
+    page.on("request", (request) => {
+      if (request.method() === "GET" && decodeURIComponent(new URL(request.url()).pathname) === url) reads++;
+    });
+    await forceSSEReconnect(page);
+    const correction = await page.request.patch(`${url}/${record.rowid}`, { data: { field: "cones", value: "1" } });
+    expect(correction.ok()).toBe(true);
+    await advanceTestClock(page, 2000);
+    await expect(cones).toHaveText("1");
+    expect(reads).toBe(1);
+    await page.locator('.nav-tabs a[href$="/autocross"]').click();
+    await expect(page.getByTestId("quick-cones")).toHaveValue("1");
   });
 
   test("records DNF when DNF button is clicked", async ({ page }) => {
