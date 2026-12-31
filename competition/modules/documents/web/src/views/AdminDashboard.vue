@@ -19,6 +19,7 @@ useTableHeadBand({ tableRef, scrollerRef: tableScrollerRef, bandRef: headBandRef
 
 const BASE_URL = "/competition/api/v1/documents";
 const loading = ref(true);
+const loadFailed = ref(false);
 const years = ref([]);
 const selectedYear = ref(null);
 const isReadOnly = computed(() => selectedYear.value != null && !isCompetitionPreparationYear(selectedYear.value));
@@ -60,41 +61,65 @@ function getTypeColor(type) {
 }
 
 async function loadYears() {
+  loading.value = true;
+  loadFailed.value = false;
   try {
     years.value = await fetchEntryYears();
     const currentYear = currentCompetitionYear();
     selectedYear.value = years.value.includes(currentYear)
       ? currentYear
       : (years.value[0] ?? null);
-  } catch (e) { notyf.error(e.message); }
+    if (!selectedYear.value) loading.value = false;
+  } catch (e) {
+    notyf.error(e.message);
+    loadFailed.value = true;
+    loading.value = false;
+  }
 }
 
+let loadSeq = 0;
 async function loadData() {
-  if (!selectedYear.value) { loading.value = false; return; }
+  const year = selectedYear.value;
+  if (!year) return;
+  const seq = ++loadSeq;
+  const isCurrent = () => seq === loadSeq && year === selectedYear.value;
   loading.value = true;
+  loadFailed.value = false;
+  closeAllDropdowns();
   try {
-    const [sessRes, entryData, teamRes, studRes] = await Promise.all([
-      request(`/api/admin/sessions?year=${selectedYear.value}`),
-      fetchAdminEntries(selectedYear.value),
-      request(`/api/admin/student-teams?year=${selectedYear.value}`),
-      request("/api/admin/students"),
+    const [sessionData, entryData, mappings, accounts] = await Promise.all([
+      request(`/api/admin/sessions?year=${year}`).then(res => res.json()),
+      fetchAdminEntries(year),
+      request(`/api/admin/student-teams?year=${year}`).then(res => res.json()),
+      request("/api/admin/students").then(res => res.json()),
     ]);
-    sessions.value = await sessRes.json();
-    entries.value = entryData;
-    studentTeams.value = await teamRes.json();
-    students.value = await studRes.json();
-
-    await Promise.all(sessions.value.map(async (s) => {
+    if (!isCurrent()) return;
+    await Promise.all(sessionData.map(async (s) => {
       try {
         const res = await request(`/api/admin/sessions/${s.id}/status`);
         s._status = (await res.json()).status;
       } catch { s._status = []; }
     }));
-  } catch (e) { notyf.error(e.message); }
-  finally { loading.value = false; }
+    if (!isCurrent()) return;
+    sessions.value = sessionData;
+    entries.value = entryData;
+    studentTeams.value = mappings;
+    students.value = accounts;
+  } catch (e) {
+    if (!isCurrent()) return;
+    loadFailed.value = true;
+    notyf.error(e.message);
+  } finally {
+    if (isCurrent()) loading.value = false;
+  }
 }
 
-watch(selectedYear, () => { loadData(); loadTypeColors(); });
+watch(selectedYear, (year) => {
+  entries.value = {};
+  typeColorMap.value = {};
+  loadData();
+  loadTypeColors(year);
+});
 
 // 엔트리 리스트 (필터 + 검색 + 정렬)
 const entryList = computed(() => {
@@ -245,10 +270,10 @@ function submissionCellClass(session, sub) {
   return "cell-none";
 }
 
-async function loadTypeColors() {
-  if (!selectedYear.value) return;
+async function loadTypeColors(year) {
   try {
-    const vtList = await fetchVehicleTypes(selectedYear.value);
+    const vtList = await fetchVehicleTypes(year);
+    if (selectedYear.value !== year) return;
     typeColorMap.value = Object.fromEntries(vtList.map(v => [v.name, v.color]));
   } catch { /* 색상 로드 실패 시 기본값 사용 */ }
 }
@@ -273,9 +298,8 @@ function downloadYearArchive() {
   window.open(`${BASE_URL}/admin/years/${selectedYear.value}/archive`, "_blank");
 }
 
-onMounted(async () => {
-  await loadYears();
-  await loadTypeColors();
+onMounted(() => {
+  loadYears();
   document.addEventListener("click", closeAllDropdowns);
 });
 onUnmounted(() => {
@@ -327,6 +351,10 @@ onUnmounted(() => {
 
     <div v-if="loading" class="loading">
       <div class="loading-spinner"></div>
+    </div>
+    <div v-else-if="loadFailed" class="empty-state">
+      데이터를 불러오지 못했습니다.
+      <button class="btn btn-ghost btn-sm" @click="selectedYear ? loadData() : loadYears()">다시 시도</button>
     </div>
 
     <template v-else>

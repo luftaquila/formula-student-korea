@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { drainBrowserEvents, storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
 import {
   PDF_CONTENT,
   createDocumentSession,
@@ -93,6 +93,40 @@ test.describe("Documents admin year-level actions", () => {
     const sessionYear = page.locator(".session-form select.form-select");
     await expect(sessionYear).toBeVisible();
     await expectDescendingYearsWithCurrentSelected(sessionYear);
+  });
+
+  test("keeps assignments on the selected year across late and failed roster loads", async ({ page }) => {
+    await exposeYears(page, [NEXT_YEAR]);
+    const release = Promise.withResolvers();
+    const current = `**${API}/admin/entries?year=${YEAR}`;
+    await page.route(`**${API}/admin/sessions?*`, route => route.fulfill({ json: [] }));
+    await page.route(`**${API}/admin/entries?*`, async route => {
+      const year = Number(new URL(route.request().url()).searchParams.get("year"));
+      if (year === YEAR) await release.promise;
+      await route.fulfill({ json: { 7: { univ: "U", team: `Team ${year}` } } });
+    });
+    const started = page.waitForRequest(current);
+    const response = page.waitForResponse(current);
+    await page.goto("/documents/admin");
+    const select = page.locator(".filter-bar select.filter-input").first();
+    const name = page.locator(".main-table tbody .entry-name");
+    try {
+      await started;
+      await select.selectOption(String(NEXT_YEAR));
+      await expect(name).toHaveText(`U Team ${NEXT_YEAR}`);
+    } finally {
+      release.resolve();
+    }
+    await (await response).finished();
+    await drainBrowserEvents(page);
+    await expect(name).toHaveText(`U Team ${NEXT_YEAR}`);
+    await page.route(current, route => route.fulfill({ status: 503 }), { times: 1 });
+    await select.selectOption(String(YEAR));
+    const retry = page.getByRole("button", { name: "다시 시도" });
+    await expect(retry).toBeVisible();
+    await expect(page.locator(".student-select")).toHaveCount(0);
+    await retry.click();
+    await expect(name).toHaveText(`U Team ${YEAR}`);
   });
 
   test("edits only the session year's roster and blocks saving if that roster fails", async ({ page }) => {
