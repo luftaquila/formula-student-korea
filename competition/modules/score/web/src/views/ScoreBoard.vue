@@ -19,7 +19,11 @@ const { lastInspectionUpdate, lastAnswerUpdate, lastTrafficRecordUpdate, lastMan
 const selectedYear = ref(currentCompetitionYear());
 const availableYears = ref([]);
 const loading = ref(true);
+const loadedYear = ref(null);
+const dataReady = computed(() => loadedYear.value === selectedYear.value);
 const exportingXlsx = ref(false);
+const pendingSaves = ref(0);
+const canExport = computed(() => dataReady.value && !pendingSaves.value && !exportingXlsx.value);
 const publicationLoading = ref(false);
 const publicEnabled = ref(false);
 const searchQuery = ref("");
@@ -135,19 +139,8 @@ const entryList = computed(() => {
   });
 });
 
-onMounted(async () => {
-  try {
-    const years = await fetchEntryYears();
-    availableYears.value = years;
-    if (availableYears.value.length && !availableYears.value.includes(selectedYear.value)) {
-      selectedYear.value = availableYears.value[0];
-    }
-    await loadYearData();
-  } catch (e) {
-    error("데이터를 가져올 수 없습니다.");
-  }
-  loading.value = false;
-
+onMounted(() => {
+  loadYearData();
   document.addEventListener("click", handleOutsideClick);
 });
 
@@ -179,6 +172,7 @@ async function loadData() {
   cancelRefresh("refresh");
   const year = selectedYear.value;
   const seq = ++scoreDataSeq;
+  if (!dataReady.value) loading.value = true;
   try {
     const data = await fetchScore(year);
     if (seq !== scoreDataSeq || selectedYear.value !== year) return;
@@ -189,22 +183,42 @@ async function loadData() {
     penalties.value = data.penalties || {};
     settings.value = data.settings || {};
     energy.value = data.energy || { teams: {}, config: {}, references: {} };
-    sortKey.value = null;
-    sortOrder.value = "asc";
+    loadedYear.value = year;
   } catch (e) {
     if (seq === scoreDataSeq && selectedYear.value === year) error("데이터를 가져올 수 없습니다.");
+  } finally {
+    if (seq === scoreDataSeq && selectedYear.value === year) loading.value = false;
   }
 }
 
-function loadYearData() {
+async function loadYearData() {
+  if (!availableYears.value.length) {
+    loading.value = true;
+    try {
+      availableYears.value = await fetchEntryYears();
+      if (availableYears.value.length && !availableYears.value.includes(selectedYear.value)) {
+        selectedYear.value = availableYears.value[0];
+      }
+    } catch {
+      error("데이터를 가져올 수 없습니다.");
+      loading.value = false;
+      return;
+    }
+  }
+  sortKey.value = null;
+  sortOrder.value = "asc";
   return Promise.all([loadData(), loadTypeColors(), loadPublication()]);
 }
 
-async function onYearChange() {
-  loading.value = true;
+function onYearChange() {
+  loadedYear.value = null;
+  entries.value = {};
+  typeColorMap.value = {};
+  editingManualCell.value = null;
+  finishSettingEdit();
+  expandedRows.value.clear();
   detailExpandedTeam.value = null;
-  await loadYearData();
-  loading.value = false;
+  loadYearData();
 }
 
 let publicationSeq = 0;
@@ -262,27 +276,32 @@ function getAdjustedResult(eventType, rec) {
   return calculateAdjustedResult(eventType, rec, pen);
 }
 
-// 사전 계산된 점수 캐시 (events/penalties/settings 변경 시 자동 재계산)
-const scoreCache = computed(() => {
+// 화면은 반응형 데이터로, 공식 파일은 다운로드 시점에 조회한 데이터로 계산한다.
+const scoreCache = computed(() => calculateScoreCache({
+  entries: entries.value, events: events.value, penalties: penalties.value,
+  settings: settings.value, manualScores: manualScores.value, energy: energy.value,
+}));
+
+function calculateScoreCache({ entries, events, penalties, settings, manualScores, energy }) {
   const bestAdjustedMap = {}; // eventType → best adjusted time
   const eventScoreMap = {}; // eventType → { num → score }
   const totalScoreMap = {}; // num → total score
 
   // 1. 종목별 최고 기록 산출
-  for (const evt of events.value) {
+  for (const evt of events) {
     let best = null;
     for (const rec of Object.values(evt.records)) {
-      const adj = getAdjustedResult(evt.type, rec);
+      const adj = calculateAdjustedResult(evt.type, rec, penalties[evt.type]);
       if (adj != null && adj >= 0 && (best === null || adj < best)) best = adj;
     }
     bestAdjustedMap[evt.type] = best;
   }
 
   // 2. 종목별 팀 점수 산출
-  for (const evt of events.value) {
+  for (const evt of events) {
     const scores = {};
     const best = bestAdjustedMap[evt.type];
-    const s = settings.value[evt.type] || {};
+    const s = settings[evt.type] || {};
     const total = s.total ?? 0;
     const finish = s.finish ?? 0;
     const cutoff = (s.cutoff ?? 0) / 100;
@@ -290,7 +309,7 @@ const scoreCache = computed(() => {
     for (const [num, rec] of Object.entries(evt.records)) {
       if (rec.status === "DNF" || rec.status === "DSQ") { scores[num] = 0; continue; }
       if (rec.status === "DNS") { scores[num] = null; continue; }
-      const my = getAdjustedResult(evt.type, rec);
+      const my = calculateAdjustedResult(evt.type, rec, penalties[evt.type]);
       if (my == null) { scores[num] = null; continue; }
       if (my <= 0) { scores[num] = finish; continue; }
       if (best == null || best <= 0 || cutoff <= 1) { scores[num] = null; continue; }
@@ -302,21 +321,21 @@ const scoreCache = computed(() => {
   }
 
   // 3. 총점 산출
-  for (const num of Object.keys(entries.value)) {
+  for (const num of Object.keys(entries)) {
     let t = 0;
-    for (const evt of events.value) {
+    for (const evt of events) {
       const s = eventScoreMap[evt.type]?.[num];
       if (s != null) t += s;
     }
-    t += manualScores.value[num]?.report ?? 0;
-    t += getEnergyScore(num) ?? 0;
-    t += manualScores.value[num]?.bonus ?? 0;
-    t -= manualScores.value[num]?.deduction ?? 0;
+    t += manualScores[num]?.report ?? 0;
+    t += getEnergyScore(num, energy) ?? 0;
+    t += manualScores[num]?.bonus ?? 0;
+    t -= manualScores[num]?.deduction ?? 0;
     totalScoreMap[num] = parseFloat(t.toFixed(2));
   }
 
   return { bestAdjustedMap, eventScoreMap, totalScoreMap };
-});
+}
 
 // 종목별 최고 페널티 반영 기록 (가장 빠른 팀)
 function getBestAdjusted(eventType) {
@@ -337,8 +356,8 @@ function getEnergyResult(num) {
   return energy.value.teams?.[num] || null;
 }
 
-function getEnergyScore(num) {
-  const result = getEnergyResult(num);
+function getEnergyScore(num, source = energy.value) {
+  const result = source.teams?.[num];
   return result?.status === "SCORED" ? result.score : result?.status === "DSQ" ? 0 : null;
 }
 
@@ -396,14 +415,17 @@ async function handleManualSave(teamNum, scoreType, value) {
   const oldValue = manualScores.value[teamNum]?.[scoreType] ?? null;
   if (numValue === oldValue) return;
 
-  if (!manualScores.value[teamNum]) manualScores.value[teamNum] = {};
-  manualScores.value[teamNum][scoreType] = numValue;
-
+  manualScores.value[teamNum] ??= {};
+  const scores = manualScores.value[teamNum];
+  scores[scoreType] = numValue;
+  pendingSaves.value++;
   try {
     await updateManualScore(selectedYear.value, teamNum, scoreType, numValue);
   } catch {
-    manualScores.value[teamNum][scoreType] = oldValue;
+    scores[scoreType] = oldValue;
     error("점수 저장에 실패했습니다.");
+  } finally {
+    pendingSaves.value--;
   }
 }
 
@@ -428,15 +450,17 @@ async function handlePenaltySave(eventType, field) {
   const oldValue = current[field] ?? 0;
   if (numValue === oldValue) return;
 
-  if (!penalties.value[eventType]) penalties.value[eventType] = { cone_penalty: 0, oc_penalty: 0, start_delay: 0 };
-  penalties.value[eventType][field] = numValue;
-
+  penalties.value[eventType] ??= current;
+  const p = penalties.value[eventType];
+  p[field] = numValue;
+  pendingSaves.value++;
   try {
-    const p = penalties.value[eventType];
     await updatePenalty(selectedYear.value, eventType, p.cone_penalty, p.oc_penalty, p.start_delay);
   } catch {
-    penalties.value[eventType][field] = oldValue;
+    p[field] = oldValue;
     error("페널티 설정 저장에 실패했습니다.");
+  } finally {
+    pendingSaves.value--;
   }
 }
 
@@ -494,14 +518,17 @@ async function handleSettingSave(eventType, key) {
   const oldValue = settings.value[eventType]?.[key] ?? null;
   if (numValue === oldValue) return;
 
-  if (!settings.value[eventType]) settings.value[eventType] = {};
-  settings.value[eventType][key] = numValue;
-
+  settings.value[eventType] ??= {};
+  const config = settings.value[eventType];
+  config[key] = numValue;
+  pendingSaves.value++;
   try {
     await updateSetting(selectedYear.value, eventType, key, numValue);
   } catch {
-    settings.value[eventType][key] = oldValue;
+    config[key] = oldValue;
     error("점수 설정 저장에 실패했습니다.");
+  } finally {
+    pendingSaves.value--;
   }
 }
 
@@ -634,31 +661,12 @@ watch(lastManualScoreUpdate, (update) => {
   manualScores.value[team_num][score_type] = value;
 });
 
-// SSE 이벤트 후 score 스냅샷 갱신. loadData와 같은 세대를 써서
-// 나중에 완료된 이전 요청이 entries/events/energy를 되돌리지 못하게 한다.
-async function refreshEventData() {
-  const year = selectedYear.value;
-  const seq = ++scoreDataSeq;
-  try {
-    const data = await fetchScore(year);
-    if (seq !== scoreDataSeq || selectedYear.value !== year) return;
-    entries.value = data.entries;
-    inspection.value = data.inspection;
-    events.value = data.events;
-    manualScores.value = data.manualScores || {};
-    penalties.value = data.penalties || {};
-    settings.value = data.settings || {};
-    energy.value = data.energy || { teams: {}, config: {}, references: {} };
-  } catch (e) {
-    if (seq === scoreDataSeq && selectedYear.value === year) error("데이터를 가져올 수 없습니다.");
-  }
-}
-
 function invalidateAndRefreshScoreData() {
+  if (!availableYears.value.length) return;
   // 직접 반영한 SSE 값을 변경 전에 시작한 스냅샷이 되돌리지 못하게
   // 진행 중인 요청을 즉시 무효화하고, 디바운스된 전체 스냅샷으로 확정한다.
   scoreDataSeq++;
-  debounceRefresh("refresh", refreshEventData);
+  debounceRefresh("refresh", loadData);
 }
 
 // SSE로 페널티 설정 실시간 반영
@@ -812,23 +820,15 @@ function toggleCornerWeight(num) {
 }
 
 async function exportXlsx() {
-  if (exportingXlsx.value) return;
+  if (!canExport.value) return;
+  const year = selectedYear.value;
   exportingXlsx.value = true;
   try {
-    const endurance = await fetchEndurance(selectedYear.value);
+    const [score, endurance] = await Promise.all([fetchScore(year), fetchEndurance(year)]);
     const model = buildOfficialScoreWorkbookModel({
-      score: {
-        year: selectedYear.value,
-        entries: entries.value,
-        inspection: inspection.value,
-        events: events.value,
-        manualScores: manualScores.value,
-        penalties: penalties.value,
-        settings: settings.value,
-        energy: energy.value,
-      },
+      score: { ...score, year },
       endurance,
-      scoreCache: scoreCache.value,
+      scoreCache: calculateScoreCache(score),
     });
     await downloadOfficialScoreWorkbook(model);
   } catch {
@@ -879,7 +879,7 @@ async function exportXlsx() {
         <div class="filter-group action-group">
           <label class="filter-label">&nbsp;</label>
           <div class="action-buttons">
-            <button class="action-link" :disabled="exportingXlsx" @click="exportXlsx"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="action-icon"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" /></svg>{{ exportingXlsx ? "생성 중" : "XLSX" }}</button>
+            <button class="action-link" :disabled="!canExport" :title="pendingSaves ? '저장 중입니다.' : undefined" @click="exportXlsx"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="action-icon"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" /></svg>{{ exportingXlsx ? "생성 중" : "XLSX" }}</button>
             <router-link to="/endurance" class="action-link nav-link">내구 입력</router-link>
           </div>
         </div>
@@ -902,7 +902,7 @@ async function exportXlsx() {
               <input
                 type="checkbox"
                 :checked="publicEnabled"
-                :disabled="publicationLoading"
+                :disabled="publicationLoading || !dataReady"
                 role="switch"
                 :aria-checked="publicEnabled"
                 @change="handlePublicationToggle($event.target.checked)"
@@ -923,6 +923,10 @@ async function exportXlsx() {
       </div>
       <div class="card-body table-body team-table-body">
         <div v-if="loading" class="loading"><div class="loading-spinner"></div></div>
+        <div v-else-if="!dataReady" class="empty-state">
+          성적표를 불러오지 못했습니다.
+          <button class="btn btn-ghost btn-sm" @click="loadYearData">다시 시도</button>
+        </div>
         <div v-else class="sticky-host team-table-sticky-host">
           <div ref="headBandRef" class="head-band team-table-head-band" data-testid="score-team-sticky-header"></div>
           <div ref="headScrollerRef" class="table-container team-table-scroll" data-testid="score-team-table-scroll">
@@ -1168,7 +1172,7 @@ async function exportXlsx() {
     </div>
 
     <!-- 페널티 + 점수 설정 -->
-    <div class="bottom-row" v-if="events.length > 0 && canManage">
+    <div class="bottom-row" v-if="dataReady && events.length > 0 && canManage">
       <div class="card setting-card">
         <div class="card-body table-body">
           <div class="table-container">
