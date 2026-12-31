@@ -1995,7 +1995,7 @@ describe('File size limit', () => {
 describe('Session update - team removal cleanup', () => {
   let cleanupSessionId;
 
-  it('removes submissions when team is removed from session', async () => {
+  it('removes a team and its files only after confirmation of its latest submission', async () => {
     // Create a new student mapping for team 3
     await client.post('/api/admin/student-teams', {
       cookie: chiefCookie,
@@ -2031,19 +2031,26 @@ describe('Session update - team removal cleanup', () => {
     const team3Before = beforeData.status.find(s => s.team_num === 3);
     assert.ok(team3Before?.submission, 'team 3 should have submission before removal');
 
-    // Update session to remove team 3
-    const updateRes = await client.put(`/api/admin/sessions/${cleanupSessionId}`, {
+    const update = (confirmedSubmissions) => client.put(`/api/admin/sessions/${cleanupSessionId}`, {
       cookie: chiefCookie,
-      body: {
-        name: 'Cleanup Test',
-        start_at: '2020-01-01T00:00',
-        end_at: '2030-12-31T23:59',
-        late_end_at: '',
-        max_file_size: 52428800,
-        teams: [1], // removed team 3
-        allowed_extensions: '',
-      },
+      body: { ...beforeData.session, teams: [1], confirmedSubmissions },
     });
+    // An upload arrived after the editor opened, or replaced the file shown there.
+    assert.equal((await update()).status, 409);
+    const replacement = await uploadFile(cleanupSessionId, student2Cookie, [
+      { name: 'new.pdf', type: 'application/pdf', content: Buffer.from('replacement') },
+    ]);
+    assert.equal(replacement.status, 200);
+    const latest = await replacement.json();
+    assert.equal((await update({ 3: team3Before.submission.id })).status, 409);
+    const files = db.prepare(`
+      SELECT s.storage_dir, f.stored_name FROM submission s
+      JOIN submission_file f ON f.submission_id = s.id WHERE s.session_id = ?
+    `).all(id);
+    assert.equal(files.length, 2);
+    for (const file of files) assert.ok(fs.existsSync(path.join(uploadsDir, file.storage_dir, file.stored_name)));
+
+    const updateRes = await update({ 3: latest.id });
     assert.equal(updateRes.status, 200);
 
     // Verify team 3's submission is cleaned up
@@ -2059,11 +2066,11 @@ describe('Session update - team removal cleanup', () => {
     const detail = JSON.parse(audit.detail);
     assert.deepEqual(detail.before_teams, [1, 3]);
     assert.deepEqual(detail.after_teams, [1]);
-    assert.equal(detail.deleted_submissions.length, 1);
-    assert.equal(detail.deleted_submissions[0].id, team3Before.submission.id);
+    assert.deepEqual(detail.deleted_submissions.map(s => s.id).sort((a, b) => a - b), [team3Before.submission.id, latest.id]);
     assert.equal(detail.deleted_submissions[0].team_num, 3);
-    assert.equal(detail.file_cleanup.length, 1);
-    assert.equal(detail.file_cleanup[0].submission_id, team3Before.submission.id);
+    assert.equal(detail.file_cleanup.length, 2);
+    assert.ok(detail.file_cleanup.every(item => item.removed));
+    for (const file of files) assert.ok(!fs.existsSync(path.join(uploadsDir, file.storage_dir, file.stored_name)));
     assert.equal(detail.file_cleanup[0].team_num, 3);
     assert.equal(detail.file_cleanup[0].removed, true);
     assert.equal(detail.file_cleanup[0].error, null);

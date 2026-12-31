@@ -500,7 +500,7 @@ mutation endpoint. `answer_updated_by`, `answer_updated_at`, `memo_updated_by`, 
 | GET | `/admin/entries` | `documents.operate` | `?year=` | `{ num: { univ, team, type, active } }` | 계정 할당·제출 대상 선택을 위한 전체 엔트리 목록. 비활성 팀도 포함 |
 | GET | `/admin/sessions` | `documents.operate` | `?year=` | `[{ id, name, notice, start_at, end_at, ... }]` | All sessions |
 | POST | `/admin/sessions` | `documents.manage` | `{ name, notice?, start_at, end_at, late_end_at?, max_file_size?, allowed_extensions?, year, teams: [int] }` | `{ id }` | Create session |
-| PUT | `/admin/sessions/:id` | `documents.manage` | `{ name, notice?, start_at, end_at, late_end_at?, max_file_size?, allowed_extensions?, teams: [int] }` | 200 | Update session (cleans up removed teams' submissions) |
+| PUT | `/admin/sessions/:id` | `documents.manage` | `{ name, notice?, start_at, end_at, late_end_at?, max_file_size?, allowed_extensions?, teams: [int], confirmedSubmissions?: { [team_num]: submission_id } }` | 200 | Removing a team with submissions deletes its files and requires its latest submission ID from the status response. Missing or stale confirmation returns 409 without changes. |
 | DELETE | `/admin/sessions/:id` | `documents.manage` | — | 200 | Delete session + all files |
 | GET | `/admin/sessions/:id/status` | `documents.operate` | — | `{ session, status: [{ team_num, submission, files, prevSubmission, prevFiles, submissionCount }] }` | Per-team submission status (`submissionCount` = 누적 제출 횟수, 직전 1건은 `prevSubmission`) |
 | GET | `/admin/submissions/:subId/files/:fileId` | `documents.operate` | — | File stream | Admin file download (PDF/text/image/AV → `inline`, other → `attachment`) |
