@@ -582,7 +582,7 @@ describe('Student-team mapping (admin API)', () => {
     const team = { team_num: 2, year: 2026 };
     const original = 'assigned@test.invalid';
     const replacement = 'replacement@test.invalid';
-    const other = { team_num: 3, year: team.year, email: 'taken@test.invalid' };
+    const other = { team_num: 4, year: team.year, email: 'taken@test.invalid' };
     for (const body of [{ ...team, email: original }, other]) {
       const added = await client.post(url, { cookie: chiefCookie, body });
       assert.equal(added.status, 201);
