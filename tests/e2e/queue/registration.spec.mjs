@@ -1,3 +1,4 @@
+import { exitCurrentBooth } from "../helpers/booth.mjs";
 import { test, expect } from "@playwright/test";
 import {
   expectNotification,
@@ -17,8 +18,8 @@ async function clearOwnedRegistration(request) {
   });
   expect([200, 400]).toContain(enter.status());
   if (enter.status() === 200) {
-    const exit = await request.post(`/competition/api/v1/queue/admin/booths/${TYPE}/1/exit`);
-    expect(exit.status()).toBe(200);
+    const exit = await exitCurrentBooth(TYPE, 1, ENTRY_NUM);
+    expect(exit?.status).toBe(200);
   }
 
   const penalty = await request.delete(`/competition/api/v1/queue/admin/penalties/${TYPE}/${ENTRY_NUM}`);

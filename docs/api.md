@@ -245,7 +245,7 @@ the automatic notification toggle.
 | Method | Path | Role | Request | Response | Description |
 |--------|------|------|---------|----------|-------------|
 | GET | `/admin/history/status` | `queue.operate` | — | `{ type: [num, ...] }` | 검차별 재검 이력 보유 팀 목록 (현재 연도) |
-| DELETE | `/admin/history/:type` | `queue.manage` | — | 200 | Clear inspection history + booth occupancy for type |
+| DELETE | `/admin/history/:type` | `queue.manage` | — | 200 | Clear inspection history, release booths and discard unfinished visits for this type. Completed visit statistics are retained. |
 
 ### Booth Management
 
@@ -255,8 +255,10 @@ the automatic notification toggle.
 | PATCH | `/admin/booths/:type/config` | `queue.manage` | `{ count }` | 200 | Change booth count (1-100) |
 | PATCH | `/admin/booths/:type/:boothNum` | `queue.operate` | `{ active: bool }` | 200 | Toggle booth active/inactive |
 | POST | `/admin/booths/:type/:boothNum/enter` | `queue.operate` | `{ num }` | 200 | Move team from queue to booth |
-| PATCH | `/admin/booths/:type/:boothNum/timer` | `queue.operate` | `{ paused: bool }` | Booth status | Pause or resume only the displayed inspection timer |
-| POST | `/admin/booths/:type/:boothNum/exit` | `queue.operate` | — | 200 | Complete inspection, record history |
+| PATCH | `/admin/booths/:type/:boothNum/timer` | `queue.operate` | `{ occupied_by, entered_at, paused: bool }` | Booth status | Pause or resume the displayed visit |
+| POST | `/admin/booths/:type/:boothNum/exit` | `queue.operate` | `{ occupied_by, entered_at }` | 200 | Complete inspection, record history |
+
+Timer and exit requests require the displayed booth's team number and entry timestamp. Missing fields return 400. A different visit returns 409 without changing the booth or inspection history.
 
 ### Statistics
 

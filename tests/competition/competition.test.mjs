@@ -605,7 +605,7 @@ describe("Competition modular monolith", () => {
       for (const boothNum of [1, 2]) {
         const response = await client.post(
           `/competition/api/v1/queue/admin/booths/battery/${boothNum}/exit`,
-          { cookie: official },
+          { cookie: official, body: { occupied_by: 80 + boothNum, entered_at: 1 } },
         );
         assert.equal(response.status, 200, await response.clone().text());
       }
@@ -685,10 +685,12 @@ describe("Competition modular monolith", () => {
         { cookie: official, body: { num: 81 } },
       );
       assert.equal(currentEnter.status, 200, await currentEnter.clone().text());
-      assert.deepEqual(created.db.prepare(`
-        SELECT occupied_by, occupied_team_id FROM booth
+      const { occupied_by, occupied_team_id, entered_at } = created.db.prepare(`
+        SELECT occupied_by, occupied_team_id, entered_at FROM booth
         WHERE inspection = 'battery' AND booth_num = 1
-      `).get(), { occupied_by: 81, occupied_team_id: replacement.id });
+      `).get();
+      assert.equal(occupied_by, 81);
+      assert.equal(occupied_team_id, replacement.id);
       assert.equal(created.db.prepare(`
         SELECT team_id FROM booth_log
         WHERE inspection = 'battery' AND booth_num = 1 AND year = ? AND exited_at IS NULL
@@ -697,7 +699,7 @@ describe("Competition modular monolith", () => {
 
       const currentExit = await client.post(
         "/competition/api/v1/queue/admin/booths/battery/1/exit",
-        { cookie: official },
+        { cookie: official, body: { occupied_by, entered_at } },
       );
       assert.equal(currentExit.status, 200, await currentExit.clone().text());
       assert.equal(created.db.prepare(`

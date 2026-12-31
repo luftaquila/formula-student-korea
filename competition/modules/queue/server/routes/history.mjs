@@ -49,11 +49,13 @@ export function registerHistoryRoutes({
           year,
         );
 
-        // 부스 상태 초기화: 해당 검차 종류의 모든 부스 점유 해제
+        // 점유 해제 시 미완료 입차만 정리하고 퇴차가 끝난 통계는 보존한다.
+        db.prepare("DELETE FROM booth_log WHERE inspection = ? AND year = ? AND exited_at IS NULL")
+          .run(type, year);
         db.prepare(
           `
         UPDATE booth
-        SET occupied_by = NULL, entered_at = NULL, timer_paused_at = NULL, timer_paused_ms = 0
+        SET occupied_by = NULL, occupied_team_id = NULL, entered_at = NULL, timer_paused_at = NULL, timer_paused_ms = 0
         WHERE inspection = ?
       `,
         ).run(type);

@@ -1,3 +1,4 @@
+import { exitCurrentBooth } from "../helpers/booth.mjs";
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
 import { storageStatePath, waitForPageReady, scoreTable } from "../helpers/utils.mjs";
@@ -25,10 +26,7 @@ async function apiEnterBooth(num, boothNum = 1) {
 }
 
 async function apiExitBooth(boothNum = 1) {
-  return fetch(`${BASE_URL}/competition/api/v1/queue/admin/booths/${INSPECTION_TYPE}/${boothNum}/exit`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Cookie: getAuthCookie("operationsOperator") },
-  });
+  return exitCurrentBooth(INSPECTION_TYPE, boothNum);
 }
 
 async function apiGetQueue() {

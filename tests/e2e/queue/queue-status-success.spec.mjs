@@ -1,3 +1,4 @@
+import { exitCurrentBooth } from "../helpers/booth.mjs";
 import { test, expect } from "@playwright/test";
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
@@ -55,7 +56,7 @@ test.describe("Unified public queue lookup", () => {
       await page.request.post(`/competition/api/v1/queue/admin/booths/${TYPE}/1/enter`, {
         data: { num: ENTRY_NUM },
       });
-      await page.request.post(`/competition/api/v1/queue/admin/booths/${TYPE}/1/exit`);
+      await exitCurrentBooth(TYPE, 1, ENTRY_NUM);
     }
   });
 
@@ -88,7 +89,7 @@ test.describe("Unified public queue lookup", () => {
       await page.request.post(`/competition/api/v1/queue/admin/booths/${TYPE}/1/enter`, {
         data: { num: ENTRY_NUM },
       });
-      await page.request.post(`/competition/api/v1/queue/admin/booths/${TYPE}/1/exit`);
+      await exitCurrentBooth(TYPE, 1, ENTRY_NUM);
     }
   });
 });

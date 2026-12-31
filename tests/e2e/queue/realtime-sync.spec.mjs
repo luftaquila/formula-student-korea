@@ -1,3 +1,4 @@
+import { exitCurrentBooth } from "../helpers/booth.mjs";
 import { test, expect } from "@playwright/test";
 import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
 import { getAuthCookie, BASE_URL } from "../helpers/auth.mjs";
@@ -19,10 +20,7 @@ async function apiCancel(type, num) {
 }
 
 async function apiExitBooth(type, boothNum) {
-  await fetch(`${BASE_URL}/competition/api/v1/queue/admin/booths/${type}/${boothNum}/exit`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Cookie: getAuthCookie("operationsOperator") },
-  });
+  return exitCurrentBooth(type, boothNum);
 }
 
 async function apiEnterBooth(type, boothNum, num) {

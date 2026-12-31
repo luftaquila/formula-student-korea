@@ -119,16 +119,17 @@ export async function enterBooth(type, boothNum, num) {
   });
 }
 
-export async function exitBooth(type, boothNum) {
-  await request(`/api/admin/booths/${type}/${boothNum}/exit`, {
+export async function exitBooth(type, { booth_num, occupied_by, entered_at }) {
+  await request(`/api/admin/booths/${type}/${booth_num}/exit`, {
     method: "POST",
+    body: JSON.stringify({ occupied_by, entered_at }),
   });
 }
 
-export async function setBoothTimerPaused(type, boothNum, paused) {
-  const res = await request(`/api/admin/booths/${type}/${boothNum}/timer`, {
+export async function setBoothTimerPaused(type, { booth_num, occupied_by, entered_at }, paused) {
+  const res = await request(`/api/admin/booths/${type}/${booth_num}/timer`, {
     method: "PATCH",
-    body: JSON.stringify({ paused }),
+    body: JSON.stringify({ occupied_by, entered_at, paused }),
   });
   return res.json();
 }

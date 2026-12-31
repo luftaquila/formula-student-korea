@@ -253,7 +253,7 @@ async function exitBoothAction(boothNum) {
   const occupant = entries.value[booth.occupied_by];
   if (!confirm(`${currentTabName.value}${boothNum} 출차 확인\n#${booth.occupied_by} ${occupant?.univ ?? ""} ${occupant?.team ?? ""}`)) return;
   try {
-    await exitBooth(currentTab.value, boothNum);
+    await exitBooth(currentTab.value, booth);
     success(`엔트리 ${booth.occupied_by}번 ${currentTabName.value}${boothNum} 출차`);
     await refreshQueue(currentTab.value);
   } catch (e) {
@@ -267,7 +267,7 @@ async function toggleBoothTimerAction(booth) {
   const paused = booth.timer_paused_at != null;
   pendingBoothTimerKey.value = key;
   try {
-    const updated = await setBoothTimerPaused(currentTab.value, booth.booth_num, !paused);
+    const updated = await setBoothTimerPaused(currentTab.value, booth, !paused);
     Object.assign(booth, updated);
     syncElapsedTimers();
     success(`${currentTabName.value}${booth.booth_num} 타이머를 ${paused ? "재개" : "중단"}했습니다.`);
