@@ -508,9 +508,13 @@ describe("Competition modular monolith", () => {
     try {
       const team = created.teams.createTeam(YEAR + 1, { number: 7, university: "Next U", name: "Next T" });
       const mapped = await client.post(`${api}/admin/student-teams`, {
-        cookie: admin, body: { email, team_num: 7, year: YEAR + 1 },
+        cookie: admin, body: { email: "first@test.invalid", team_num: 7, year: YEAR + 1 },
       });
       assert.equal(mapped.status, 201, await mapped.clone().text());
+      const replaced = await client.put(`${api}/admin/student-teams`, {
+        cookie: admin, body: { email, expected_email: "first@test.invalid", team_num: 7, year: YEAR + 1 },
+      });
+      assert.equal(replaced.status, 200, await replaced.clone().text());
       assert.equal(created.db.prepare(
         "SELECT team_id FROM student_team WHERE email = ? AND year = ?",
       ).get(email, YEAR + 1).team_id, team.id);

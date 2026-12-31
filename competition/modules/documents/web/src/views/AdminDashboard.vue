@@ -187,31 +187,39 @@ function closeAllDropdowns() {
   dropdownOpen.value = {};
 }
 
-async function reloadStudentTeams() {
-  const res = await request(`/api/admin/student-teams?year=${selectedYear.value}`);
-  studentTeams.value = await res.json();
+async function reloadStudentTeams(year) {
+  if (selectedYear.value !== year) return;
+  try {
+    const res = await request(`/api/admin/student-teams?year=${year}`);
+    const mappings = await res.json();
+    if (selectedYear.value === year) studentTeams.value = mappings;
+  } catch (e) { notyf.error(e.message); }
 }
 
 async function assignStudent(teamNum, email) {
   dropdownOpen.value[teamNum] = false;
   const current = teamStudentMap.value[teamNum];
   if (current === email) return;
+  const year = selectedYear.value;
   try {
-    if (current) await request(`/api/admin/student-teams/${encodeURIComponent(current)}/${selectedYear.value}`, { method: "DELETE" });
-    if (email) await request("/api/admin/student-teams", {
-      method: "POST",
-      body: JSON.stringify({ email, team_num: teamNum, year: selectedYear.value }),
+    await request("/api/admin/student-teams", {
+      method: current ? "PUT" : "POST",
+      body: JSON.stringify({ email, team_num: teamNum, year, expected_email: current }),
     });
-    await reloadStudentTeams();
-  } catch (e) { notyf.error(e.message); }
+  } catch (e) {
+    notyf.error(e.message);
+    if (e.status !== 409) return;
+  }
+  await reloadStudentTeams(year);
 }
 
 async function clearStudent(teamNum) {
   const current = teamStudentMap.value[teamNum];
   if (!current) return;
+  const year = selectedYear.value;
   try {
-    await request(`/api/admin/student-teams/${encodeURIComponent(current)}/${selectedYear.value}`, { method: "DELETE" });
-    await reloadStudentTeams();
+    await request(`/api/admin/student-teams/${encodeURIComponent(current)}/${year}`, { method: "DELETE" });
+    await reloadStudentTeams(year);
   } catch (e) { notyf.error(e.message); }
 }
 

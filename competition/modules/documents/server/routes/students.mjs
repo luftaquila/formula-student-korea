@@ -42,54 +42,50 @@ export function registerStudentsRoutes({ app, logger, db, dbRun, launchOpenSessi
     res.json(rows);
   });
 
-  // POST /api/admin/student-teams - 학생-팀 매핑 추가
-  app.post("/api/admin/student-teams", (req, res) => {
-    const { email, team_num, year } = req.body;
-    if (!email?.trim()) return res.status(400).send("이메일을 입력하세요.");
+  app.post("/api/admin/student-teams", saveStudentTeam);
+  app.put("/api/admin/student-teams", saveStudentTeam);
+
+  function saveStudentTeam(req, res) {
+    const replacing = req.method === "PUT";
+    const { email, expected_email, team_num, year } = req.body;
+    if (typeof email !== "string" || !email.trim()) return res.status(400).send("이메일을 입력하세요.");
+    if (replacing && (typeof expected_email !== "string" || !expected_email.trim())) {
+      return res.status(400).send("기존 학생 이메일이 필요합니다.");
+    }
     const numTeam = Number(team_num);
     if (!Number.isInteger(numTeam) || numTeam < 1)
       return res.status(400).send("올바르지 않은 팀 번호입니다.");
     const yearCheck = validateYear(year);
     if (!yearCheck.valid) return res.status(400).send(yearCheck.error);
     const numYear = yearCheck.value;
+    const next = email.trim().toLowerCase();
+    const previous = replacing ? expected_email.trim().toLowerCase() : undefined;
+    const action = replacing ? "student_team.replace" : "student_team.create";
+    const context = { team_num: numTeam, year: numYear, previous_email: previous };
 
-    const result = dbRun(() =>
-      db
-        .prepare("INSERT INTO student_team (email, team_num, year) VALUES (?, ?, ?)")
-        .run(email.trim().toLowerCase(), numTeam, numYear),
+    const result = dbRun(() => replacing
+      ? db.prepare("UPDATE student_team SET email = ? WHERE team_num = ? AND year = ? AND email = ?")
+          .run(next, numTeam, numYear, previous)
+      : db.prepare("INSERT INTO student_team (email, team_num, year) VALUES (?, ?, ?)")
+          .run(next, numTeam, numYear),
     );
-
     if (!result.success) {
-      if (result.error.includes("UNIQUE")) {
-        logger.warn(
-          req,
-          "student_team.create",
-          { error: "duplicate", team_num: numTeam, year: numYear },
-          email.trim().toLowerCase(),
-        );
-        return res.status(400).send("이미 등록된 이메일이거나 해당 팀에 이미 학생이 있습니다.");
+      const duplicate = result.internalError?.startsWith("UNIQUE constraint failed");
+      logger.warn(req, action, { ...context, error: duplicate ? "duplicate" : result.internalError || result.error }, next);
+      if (duplicate) {
+        return res.status(replacing ? 409 : 400).send("이미 등록된 이메일이거나 해당 팀에 이미 학생이 있습니다.");
       }
-      logger.warn(
-        req,
-        "student_team.create",
-        { error: result.internalError || result.error },
-        email.trim().toLowerCase(),
-      );
       return res.status(result.status).send(result.error);
     }
+    if (!result.result.changes) {
+      logger.warn(req, action, { ...context, error: "mapping_changed" }, next);
+      return res.status(409).send("담당 학생이 변경되었습니다. 다시 확인하세요.");
+    }
 
-    logger.log(
-      req,
-      "student_team.create",
-      { team_num: Number(team_num), year: Number(year) },
-      email.trim().toLowerCase(),
-    );
-    res
-      .status(201)
-      .json({ email: email.trim().toLowerCase(), team_num: Number(team_num), year: Number(year) });
-
-    launchOpenSessionNotification(req, email.trim().toLowerCase(), numTeam, numYear);
-  });
+    logger.log(req, action, context, next);
+    res.status(replacing ? 200 : 201).json({ email: next, team_num: numTeam, year: numYear });
+    if (next !== previous) launchOpenSessionNotification(req, next, numTeam, numYear);
+  }
 
   // DELETE /api/admin/student-teams/:email/:year - 학생-팀 매핑 삭제
   app.delete("/api/admin/student-teams/:email/:year", (req, res) => {

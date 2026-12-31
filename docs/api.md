@@ -513,6 +513,7 @@ mutation endpoint. `answer_updated_by`, `answer_updated_at`, `memo_updated_by`, 
 | GET | `/admin/students` | `documents.operate` | — | `[{ email, name, realname, phone }]` | Active student users (fetched from auth service) |
 | GET | `/admin/student-teams` | `documents.operate` | `?year=` | `[{ email, team_num, year }]` | Student-team mappings |
 | POST | `/admin/student-teams` | `documents.manage` | `{ email, team_num, year }` | `{ email, team_num, year }` | Add student-team mapping |
+| PUT | `/admin/student-teams` | `documents.manage` | `{ email, expected_email, team_num, year }` | `{ email, team_num, year }` | Replace the assigned student in one update. A changed assignment or an email already assigned that year returns 409 and preserves the existing mappings. |
 | DELETE | `/admin/student-teams/:email/:year` | `documents.manage` | — | 200 | Remove student-team mapping |
 
 ## Email Service (port 9900)
