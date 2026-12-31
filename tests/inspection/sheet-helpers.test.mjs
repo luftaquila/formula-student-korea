@@ -166,6 +166,9 @@ describe('Inspection status map', () => {
       'pass', 'fail', 'na', 'unanswered', 'answered', 'answered',
     ]);
     assert.deepEqual(status.counts, { pass: 1, fail: 1, na: 1, answered: 2, unanswered: 1 });
+    assert.deepEqual(status.values, {
+      1: 'PASS', 2: 'FAIL', 3: 'N/A', 4: '', 5: '42', 6: JSON.stringify({ '0_0': '1' }),
+    });
     assert.equal(status.completed, 5);
     assert.equal(status.total, 6);
     assert.equal(status.percent, 83);

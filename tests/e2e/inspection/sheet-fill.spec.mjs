@@ -249,7 +249,7 @@ test.describe("Inspection sheet filling", () => {
     const resultPassBtn = page.locator(".result-toggle button").filter({ hasText: "PASS" });
     await expect(resultPassBtn).toBeDisabled();
 
-    const completionChanges = await completeInspectionCategory({
+    const { changes: completionChanges } = await completeInspectionCategory({
       year: YEAR,
       teamNum,
       category,

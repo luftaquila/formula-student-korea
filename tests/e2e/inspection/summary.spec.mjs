@@ -301,7 +301,7 @@ test.describe("Inspection summary dashboard", () => {
     const template = await templateRes.json();
     const firstCategory = template[0];
     const firstCatId = firstCategory.id;
-    const completionChanges = await completeInspectionCategory({
+    const { changes: completionChanges, review } = await completeInspectionCategory({
       year: YEAR,
       teamNum: TEAM,
       category: firstCategory,
@@ -310,7 +310,7 @@ test.describe("Inspection summary dashboard", () => {
 
     // Set category result to PASS for the team
     await apiPage.request.put("/competition/api/v1/inspection/sheet/category-result", {
-      data: { year: YEAR, team_num: TEAM, category_id: firstCatId, result: "PASS" },
+      data: { year: YEAR, team_num: TEAM, category_id: firstCatId, result: "PASS", ...review },
     });
 
     await context.close();

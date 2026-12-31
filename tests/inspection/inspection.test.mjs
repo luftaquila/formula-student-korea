@@ -155,7 +155,10 @@ describe('Next-year Inspection preparation', () => {
       assert.equal(memo.status, 200, await memo.clone().text());
 
       const result = await client.put('/api/sheet/category-result', {
-        body: { year: NEXT_YEAR, team_num: 9090, category_id: categoryId, result: 'PASS' },
+        body: {
+          year: NEXT_YEAR, team_num: 9090, category_id: categoryId, result: 'PASS',
+          expectedResult: '', expectedAnswers: { [itemId]: 'PASS' },
+        },
         cookie: officialCookie,
       });
       assert.equal(result.status, 200, await result.clone().text());
@@ -1308,7 +1311,10 @@ describe('Category Result', () => {
     assert.equal(answer.status, 200);
 
     const completed = await client.put('/api/sheet/category-result', {
-      body: { year: CURRENT_YEAR, team_num: 1, category_id: resultCategoryId, result: 'PASS' },
+      body: {
+        year: CURRENT_YEAR, team_num: 1, category_id: resultCategoryId, result: 'PASS',
+        expectedResult: '', expectedAnswers: { [resultItemId]: 'N/A' },
+      },
       cookie: officialCookie,
     });
     assert.equal(completed.status, 200);
@@ -1329,6 +1335,35 @@ describe('Category Result', () => {
     assert.equal(clearedResult.status, 200);
   });
 
+  it('rejects PASS when a completed answer or the verdict changed since review', async () => {
+    const team = { year: CURRENT_YEAR, team_num: 2 };
+    const verdict = { ...team, category_id: resultCategoryId };
+    const pass = (expectedAnswer, expectedResult = '') => client.put('/api/sheet/category-result', {
+      body: { ...verdict, result: 'PASS', expectedResult, expectedAnswers: { [resultItemId]: expectedAnswer } },
+      cookie: officialCookie,
+    });
+    for (const [expectedValue, value] of [['', 'PASS'], ['PASS', 'N/A']]) {
+      const saved = await client.put('/api/sheet/answer', {
+        body: { ...team, item_id: resultItemId, expectedValue, value },
+        cookie: adminCookie,
+      });
+      assert.equal(saved.status, 200);
+    }
+    assert.equal((await pass('PASS')).status, 409);
+    const unreviewed = await client.put('/api/sheet/category-result', {
+      body: { ...verdict, result: 'PASS' }, cookie: officialCookie,
+    });
+    assert.equal(unreviewed.status, 409);
+    const failed = await client.put('/api/sheet/category-result', {
+      body: { ...verdict, result: 'FAIL' }, cookie: adminCookie,
+    });
+    assert.equal(failed.status, 200);
+    assert.equal((await pass('N/A')).status, 409);
+    const data = await (await client.get(`/api/sheet/data/${CURRENT_YEAR}/2`, { cookie: officialCookie })).json();
+    assert.equal(data.results[resultCategoryId], 'FAIL');
+    assert.equal((await pass('N/A', 'FAIL')).status, 200);
+  });
+
   it('PUT /api/sheet/category-result allows FAIL while responses are incomplete', async () => {
     const res = await client.put('/api/sheet/category-result', {
       body: { year: CURRENT_YEAR, team_num: 1, category_id: resultCategoryId, result: 'FAIL' },
@@ -1341,7 +1376,10 @@ describe('Category Result', () => {
 
   it('PUT /api/sheet/category-result allows PASS for a category without response items', async () => {
     const res = await client.put('/api/sheet/category-result', {
-      body: { year: CURRENT_YEAR, team_num: 1, category_id: emptyCategoryId, result: 'PASS' },
+      body: {
+        year: CURRENT_YEAR, team_num: 1, category_id: emptyCategoryId, result: 'PASS',
+        expectedResult: '', expectedAnswers: {},
+      },
       cookie: officialCookie,
     });
     assert.equal(res.status, 200);
@@ -1493,7 +1531,10 @@ describe('Data Queries', () => {
       cookie: officialCookie,
     });
     await client.put('/api/sheet/category-result', {
-      body: { year: CURRENT_YEAR, team_num: 10, category_id: dataCategoryId, result: 'PASS' },
+      body: {
+        year: CURRENT_YEAR, team_num: 10, category_id: dataCategoryId, result: 'PASS',
+        expectedResult: '', expectedAnswers: { [dataItemId]: 'PASS' },
+      },
       cookie: officialCookie,
     });
   });

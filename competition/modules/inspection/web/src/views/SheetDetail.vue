@@ -431,13 +431,33 @@ async function onCategoryResultToggle(catId, val) {
   const categoryName = template.value.find(cat => Number(cat.id) === Number(catId))?.name || "카테고리";
   const action = newVal ? `${newVal} 상태로 변경` : `${current} 상태 해제`;
   if (!confirm(`"${categoryName}" 카테고리를 ${action}하시겠습니까?`)) return;
-  if (newVal === "PASS") await answerQueue.flushAll();
-  setCategoryResult(catId, newVal);
+  const review = newVal === "PASS"
+    ? { expectedResult: current, expectedAnswers: inspectionStatusMap.value.values }
+    : null;
+  if (review) await answerQueue.flushAll();
   try {
-    await updateSheetCategoryResult({ year, team_num: num, category_id: catId, result: newVal });
+    await updateSheetCategoryResult({ year, team_num: num, category_id: catId, result: newVal, ...review });
+    if (getCategoryResult(catId) === current) setCategoryResult(catId, newVal);
   } catch (e) {
-    setCategoryResult(catId, current);
-    error(e?.status === 409 ? "모든 문항을 입력한 뒤 PASS할 수 있습니다." : "저장에 실패했습니다.");
+    error(e.status === 409 ? e.message : "저장에 실패했습니다.");
+    if (review && e.status === 409) await refreshReviewedCategory(catId, review);
+  }
+}
+
+async function refreshReviewedCategory(catId, { expectedResult, expectedAnswers }) {
+  try {
+    const data = await fetchSheetData(year, num);
+    if (getCategoryResult(catId) === expectedResult) setCategoryResult(catId, data.results[catId] ?? "");
+    for (const [id, value] of Object.entries(expectedAnswers)) {
+      const itemId = Number(id);
+      if (answerQueue.isDirty(itemId) || getAnswer(itemId) !== value) continue;
+      const answer = data.answers[itemId] ?? emptyServerRecord();
+      applyAnswer(itemId, {
+        value: answer.value, updated_at: answer.answer_updated_at, updated_by: answer.answer_updated_by,
+      });
+    }
+  } catch {
+    error("변경된 검차 내용을 불러오지 못했습니다. 새로고침 후 다시 확인하세요.");
   }
 }
 

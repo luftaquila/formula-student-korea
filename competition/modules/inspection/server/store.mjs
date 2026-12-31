@@ -78,7 +78,7 @@ export function createInspectionStore({ db, parseExcludedTypes }) {
     const rows = db
       .prepare(
         `
-    SELECT item.answer_type, item.remarks, item.calculation, answer.value
+    SELECT item.id, item.answer_type, item.remarks, item.calculation, answer.value
     FROM sheet_template AS category
     JOIN sheet_template AS subcategory ON subcategory.parent_id = category.id
     JOIN sheet_template AS item_group ON item_group.parent_id = subcategory.id
@@ -90,7 +90,7 @@ export function createInspectionStore({ db, parseExcludedTypes }) {
       )
       .all(year, teamNum, categoryId, year);
 
-    let total = 0;
+    const answers = {};
     let completed = 0;
     for (const row of rows) {
       const state = getInspectionItemState(
@@ -102,10 +102,13 @@ export function createInspectionStore({ db, parseExcludedTypes }) {
         row.value ?? "",
       );
       if (!state) continue;
-      total += 1;
+      answers[row.id] = row.value ?? "";
       if (state !== "unanswered") completed += 1;
     }
-    return { total, completed, complete: completed === total };
+    const current = db.prepare(
+      "SELECT result FROM sheet_category_result WHERE year = ? AND team_num = ? AND category_id = ?",
+    ).get(year, teamNum, categoryId);
+    return { answers, total: Object.keys(answers).length, completed, result: current?.result ?? "" };
   }
 
   function getInspectionSummary(year) {

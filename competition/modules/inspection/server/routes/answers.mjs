@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { isCompetitionPreparationYear } from "../../../../../shared/common/competition-year.mjs";
 import { parseCalculationConfig } from "../../lib/calculations.mjs";
 
@@ -361,47 +362,20 @@ export function registerAnswersRoutes({
     });
     if (!templateCat) return;
 
-    if (catResult === "PASS") {
-      const completion = dbRun(() => getCategoryCompletion(year, team_num, category_id));
-      if (!completion.success) {
-        logger.warn(
-          req,
-          "category_result.update",
-          {
-            error: completion.internalError || completion.error,
-            phase: "category_completion_lookup",
-            year,
-            category_id,
-          },
-          `#${team_num}`,
-        );
-        return res.status(completion.status).send(completion.error);
-      }
-      if (!completion.result.complete) {
-        logger.warn(
-          req,
-          "category_result.update",
-          {
-            error: "category_incomplete",
-            reason: "category_pass_requires_complete_responses",
-            year,
-            category_id,
-            completed: completion.result.completed,
-            total: completion.result.total,
-            requested_result: catResult,
-          },
-          `#${team_num}`,
-        );
-        return res.status(409).send("모든 문항을 입력한 뒤 PASS할 수 있습니다.");
-      }
-    }
-
     const r = dbRun(() =>
-      db
-        .prepare(
+      db.transaction(() => {
+        if (catResult === "PASS") {
+          const { answers, completed, total, result } = getCategoryCompletion(year, team_num, category_id);
+          if (completed !== total) return { incomplete: true, completed, total };
+          if (req.body.expectedResult !== result || !isDeepStrictEqual(req.body.expectedAnswers, answers)) {
+            return { conflict: true };
+          }
+        }
+        db.prepare(
           "INSERT INTO sheet_category_result (year, team_num, category_id, result) VALUES (?, ?, ?, ?) ON CONFLICT(year, team_num, category_id) DO UPDATE SET result = excluded.result",
-        )
-        .run(year, team_num, category_id, catResult ?? ""),
+        ).run(year, team_num, category_id, catResult ?? "");
+        return { saved: true };
+      })(),
     );
 
     if (!r.success) {
@@ -412,6 +386,22 @@ export function registerAnswersRoutes({
         `#${team_num}`,
       );
       return res.status(r.status).send(r.error);
+    }
+
+    if (!r.result.saved) {
+      const { incomplete, completed, total } = r.result;
+      logger.warn(
+        req,
+        "category_result.update",
+        {
+          error: incomplete ? "category_incomplete" : "category_review_changed",
+          year, category_id, completed, total, requested_result: catResult,
+        },
+        `#${team_num}`,
+      );
+      return res.status(409).send(incomplete
+        ? "모든 문항을 입력한 뒤 PASS할 수 있습니다."
+        : "응답 또는 판정이 변경되었습니다. 다시 확인한 뒤 PASS하세요.");
     }
 
     logger.log(

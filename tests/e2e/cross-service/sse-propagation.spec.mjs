@@ -75,7 +75,7 @@ test.describe("Cross-service SSE propagation", () => {
     expect(category).toBeTruthy();
     expect(category.name).toBe("전기 검차");
     const categoryId = category.id;
-    const completionChanges = await completeInspectionCategory({
+    const { changes: completionChanges, review } = await completeInspectionCategory({
       year: YEAR,
       teamNum,
       category,
@@ -115,6 +115,7 @@ test.describe("Cross-service SSE propagation", () => {
           team_num: teamNum,
           category_id: categoryId,
           result: "PASS",
+          ...review,
         }),
       },
     );

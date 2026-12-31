@@ -52,6 +52,7 @@ export function formatStopwatchElapsed(elapsedMs) {
 
 export function buildInspectionStatusMap(category, answers = {}) {
   const counts = { pass: 0, fail: 0, na: 0, answered: 0, unanswered: 0 };
+  const values = {};
   const subcategories = (category?.subcategories || []).map((sub, subIndex) => ({
     id: sub.id,
     name: sub.name,
@@ -61,6 +62,7 @@ export function buildInspectionStatusMap(category, answers = {}) {
         const value = answers[item.id]?.value ?? "";
         const state = getInspectionItemState(item, value);
         if (!state) return [];
+        values[item.id] = value;
         counts[state] += 1;
         return [{
           id: item.id,
@@ -82,6 +84,7 @@ export function buildInspectionStatusMap(category, answers = {}) {
   return {
     subcategories,
     counts,
+    values,
     completed,
     total,
     complete: completed === total,

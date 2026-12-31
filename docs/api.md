@@ -363,7 +363,7 @@ it; non-category levels always return `[]`.
 | GET | `/sheet/data/:year/:num` | `inspection.operate` | — | `{ answers, results, inspectors }` | Full sheet data; `inspectors[category_id]` is an array of real names and each answer has independent answer/memo update metadata |
 | PUT | `/sheet/answer` | `inspection.operate` | `{ year, team_num, item_id, value, expectedValue }` | `{ value, updated_at, updated_by }` | Save only if the stored answer still equals the caller's last-read value; `passfail` items accept `PASS`, `FAIL`, `N/A`, or an empty value |
 | PUT | `/sheet/memo` | `inspection.operate` | `{ year, team_num, item_id, memo, expectedMemo }` | `{ memo, updated_at, updated_by }` | Save only if the stored memo still equals the caller's last-read memo |
-| PUT | `/sheet/category-result` | `inspection.operate` | `{ year, team_num, category_id, result }` | 200 | Upsert category PASS/FAIL (broadcasts SSE); PASS returns 409 until every response item is complete, while FAIL and clearing remain available |
+| PUT | `/sheet/category-result` | `inspection.operate` | `{ year, team_num, category_id, result }` plus `expectedResult` and `expectedAnswers` for PASS | 200 | PASS returns 409 if incomplete or if the reviewed result (empty string when unset) or response values (`{ [item_id]: value }`, excluding stopwatch and computed items) differ. FAIL and clearing remain available. Successful changes broadcast SSE. |
 
 There are no answer or memo version numbers. If `expectedValue` or `expectedMemo` differs from the stored value, the server returns `409 { code: "INSPECTION_STALE_WRITE", current }` and persists nothing. The browser discards the stale local value and instructs the operator to refresh and retry.
 
