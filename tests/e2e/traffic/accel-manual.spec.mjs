@@ -18,7 +18,8 @@ test.describe("Acceleration manual mode measurement", () => {
   test.afterAll(async ({ browser }) => {
     const context = await browser.newContext({ storageState: storageStatePath("admin") });
     const page = await context.newPage();
-    for (const name of ["E2E-Test", "E2E-Live", "E2E-Live-Race", "E2E-Stale-DNF", "E2E-DNF", "E2E-Reset"]) {
+    for (const name of ["E2E-Test", "E2E-Live", "E2E-Live-Race", "E2E-Stale-DNF", "E2E-DNF", "E2E-Reset",
+      "E2E-Next-DNS", "E2E-DSQ-Finish", "E2E-DSQ-Rejected", "E2E-DNF-Cancel"]) {
       await page.request.delete(`/competition/api/v1/traffic/records/FSK ${YEAR} ${name}`);
     }
     await context.close();
@@ -284,6 +285,86 @@ test.describe("Acceleration manual mode measurement", () => {
     });
     await page.locator("button.btn-ghost", { hasText: "OFF" }).click();
     await nextAttemptStopped;
+  });
+
+  async function startRun(page, name) {
+    await page.getByTestId("manual-mode-toggle").click();
+    await setCustomEventName(page, name);
+    await page.getByTestId("event-team").selectOption("1");
+    await page.getByRole("button", { name: "녹색등" }).click();
+    await page.getByTestId("manual-sensor-1").click();
+    await advanceTestClock(page, 500);
+  }
+
+  async function records(page, name) {
+    const response = await page.request.get(`/competition/api/v1/traffic/records/FSK ${YEAR} ${name}`);
+    expect(response.ok()).toBe(true);
+    return response.json();
+  }
+
+  test("waits for the measured row and keeps the next team's DNS separate", async ({ page }) => {
+    const name = "E2E-Next-DNS";
+    await startRun(page, name);
+    const release = Promise.withResolvers();
+    await page.route("**/competition/api/v1/traffic/records", async (route) => {
+      const response = await route.fetch();
+      await release.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await page.getByTestId("manual-sensor-2").click();
+    const dns = page.locator('.event-status-panel [data-status="DNS"]');
+    await expect(dns).toBeDisabled();
+    release.resolve();
+    await expect(page.getByTestId("record-quick-edit")).toBeVisible();
+    await page.getByRole("button", { name: "적색등" }).click();
+    await page.getByTestId("event-team").selectOption("2");
+    await expectNotificationAfter(page, "success", "DNS 판정을 저장했습니다.", () => dns.click());
+    expect(await records(page, name)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ num: 1, result: expect.any(Number), status: null }),
+      expect.objectContaining({ num: 2, result: null, status: "DNS" }),
+    ]));
+  });
+
+  for (const rejected of [false, true]) {
+    test(`a finish during a pending verdict is saved only on rejection (${rejected})`, async ({ page }) => {
+      const name = rejected ? "E2E-DSQ-Rejected" : "E2E-DSQ-Finish";
+      await startRun(page, name);
+      const release = Promise.withResolvers();
+      const started = Promise.withResolvers();
+      await page.route("**/competition/api/v1/traffic/records", async (route) => {
+        started.resolve();
+        await release.promise;
+        if (rejected) await route.fulfill({ status: 409, body: "Rejected" });
+        else await route.continue();
+      }, { times: 1 });
+      await page.locator('.event-status-panel [data-status="DSQ"]').click();
+      await started.promise;
+      await page.getByTestId("manual-sensor-2").click();
+      release.resolve();
+      await expect(page.getByTestId("record-quick-edit")).toBeVisible();
+      const rows = await records(page, name);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject(rejected ? { result: expect.any(Number), status: null } : { result: null, status: "DSQ" });
+    });
+  }
+
+  test("a quick-edit DNF deletion received over SSE reopens the attempt", async ({ page }) => {
+    await startRun(page, "E2E-DNF-Cancel");
+    await page.locator('.event-status-panel [data-status="DNF"]').click();
+    const quick = page.getByTestId("record-quick-edit");
+    await expect(quick).toBeVisible();
+    const release = Promise.withResolvers();
+    await page.route("**/competition/api/v1/traffic/records/**", async (route) => {
+      const response = await route.fetch();
+      await release.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    page.once("dialog", (dialog) => dialog.accept());
+    await quick.locator('[data-status="DNF"]').click();
+    await expect(quick).not.toBeVisible();
+    release.resolve();
+    await page.getByTestId("manual-sensor-2").click();
+    await expect(quick).toBeVisible();
   });
 
   test("ignores delayed status finalization from the previous run", async ({ page }) => {

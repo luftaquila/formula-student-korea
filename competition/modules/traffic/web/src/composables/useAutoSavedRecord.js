@@ -8,6 +8,8 @@ import { fetchRecord } from "./useApi";
 export function useAutoSavedRecord({
   wireless,
   session = () => null,
+  attemptFinalized,
+  handleSensor,
 }) {
   const { lastUpdate } = useSSE();
   const recentRecord = ref(null);
@@ -15,6 +17,30 @@ export function useAutoSavedRecord({
   let runToken = 0;
   let trackedRunId = null;
   let dismissedRunId = null;
+  let pendingVerdict = null;
+
+  function trackVerdict(request) {
+    pendingVerdict = request;
+    const clear = () => {
+      if (pendingVerdict === request) pendingVerdict = null;
+    };
+    request.then(clear, clear);
+  }
+
+  async function onSensor(event) {
+    if (wireless() || attemptFinalized.value) return;
+    if (pendingVerdict) {
+      // 판정이 거절된 경우에만 원래 센서 tick으로 계측을 이어간다.
+      const token = runToken;
+      try {
+        await pendingVerdict;
+        return;
+      } catch {
+        if (token !== runToken || attemptFinalized.value) return;
+      }
+    }
+    return handleSensor(event);
+  }
 
   function assignRecord(payload) {
     if (!payload?.name || !payload?.record) return;
@@ -37,6 +63,7 @@ export function useAutoSavedRecord({
 
   function beginRun() {
     runToken += 1;
+    pendingVerdict = null;
     acceptingRecord = true;
     dismissedRunId = null;
     clearRecord();
@@ -46,6 +73,7 @@ export function useAutoSavedRecord({
   // 수신만 닫고 카드는 유지하므로 다음 측정 전까지 계속 편집할 수 있다.
   function endRun() {
     runToken += 1;
+    pendingVerdict = null;
     acceptingRecord = false;
     if (wireless()) dismissedRunId = trackedRunId;
     clearRecord();
@@ -98,6 +126,8 @@ export function useAutoSavedRecord({
       update.record.rowid === recentRecord.value.rowid
     ) {
       if (update.type === "remove") {
+        // DELETE 응답보다 SSE가 먼저 도착하면 편집 카드가 이미 사라진다.
+        if (!wireless()) attemptFinalized.value = false;
         clearRecord();
         return;
       }
@@ -137,6 +167,8 @@ export function useAutoSavedRecord({
   }, { immediate: true, deep: true });
 
   return {
+    onSensor,
+    trackVerdict,
     recentRecord,
     captureRecord,
     adoptRecord: assignRecord,

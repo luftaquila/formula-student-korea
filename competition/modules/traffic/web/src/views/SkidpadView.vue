@@ -28,9 +28,7 @@ const attemptFinalized = ref(false);
 const activeLiveAttempt = ref(null);
 const measurementRunKey = ref(0);
 
-async function onSensor({ sensor, tick, startTick }) {
-  if (props.wireless) return;
-  if (attemptFinalized.value) return;
+async function handleSensor({ sensor, tick, startTick }) {
   if (sensor !== 1) return;
 
   const prevTick = lastTick.value ?? startTick;
@@ -85,7 +83,7 @@ async function onSensor({ sensor, tick, startTick }) {
       savedRecord.value = { total: totalTime, lap2: lap2Time.value, lap4: lapTime };
       notyf.success(`스키드패드 저장: ${msToClockStr(totalTime)}`);
     } catch (e) {
-      notyf.error(`기록 저장 실패: ${e.message}`);
+      notyf.error(`기록 저장 실패: ${e.message} 기록 관리에서 저장 여부를 확인하세요.`);
     } finally {
       stopLiveAttempt(completedAttempt);
     }
@@ -156,6 +154,8 @@ function handleStatusFinalize(finalized, attempt, runKey) {
   if (finalized && attempt) stopLiveAttempt(attempt);
 }
 const {
+  onSensor,
+  trackVerdict,
   recentRecord,
   captureRecord,
   adoptRecord,
@@ -165,6 +165,8 @@ const {
   endRun,
   getRunToken,
 } = useAutoSavedRecord({
+  attemptFinalized,
+  handleSensor,
   wireless: () => props.wireless,
   session: () => serial.session,
 });
@@ -217,7 +219,11 @@ async function handleReset() {
 // 무선: 선택(팀·이벤트명)을 세션에 공유(컨트롤러만). 디바운스.
 let selectTimer = null;
 watch([eventName, selectedTeam], () => {
-  if (!props.wireless) return;
+  if (!props.wireless) {
+    endRun();
+    clearMeasurement();
+    return;
+  }
   clearTimeout(selectTimer);
   selectTimer = setTimeout(() => {
     serial.selectEvent?.(selectedEntry.value, eventName.value.trim() || null);
@@ -343,7 +349,8 @@ onUnmounted(() => clearTimeout(selectTimer));
             :record="recentRecord"
             :attempt="activeLiveAttempt"
             :run-key="measurementRunKey"
-            :disabled="!isController || resetInProgress"
+            :disabled="!isController || resetInProgress || (!wireless && !recentRecord && (attemptFinalized || lapTimes.length >= 4))"
+            @creating="trackVerdict"
             @record="handleStatusRecord"
             @update="handleStatusUpdate"
             @remove="handleStatusRemove"
@@ -351,7 +358,7 @@ onUnmounted(() => clearTimeout(selectTimer));
           />
           <button
             class="btn btn-warning btn-block mt-1"
-            :disabled="!isController || resetSubmitting || (!serial.records.length && !serial.green.active && !recentRecord)"
+            :disabled="!isController || resetSubmitting || (!serial.records.length && !serial.green.active && !recentRecord && !attemptFinalized)"
             @click="handleReset"
           >
             {{ resetSubmitting ? "초기화 요청 중…" : "초기화" }}
