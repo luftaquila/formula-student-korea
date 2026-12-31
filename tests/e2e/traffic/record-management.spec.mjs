@@ -157,6 +157,14 @@ test.describe("Traffic record management", () => {
     await expect(dsqButton).toHaveAttribute("aria-pressed", "false");
   });
 
+  test("a file from the previous competition year can be viewed but cannot receive new rows", async ({ page }) => {
+    await page.clock.setFixedTime(new Date(Date.UTC(YEAR + 1, 0, 2)));
+    await page.reload();
+    await page.locator(".file-toolbar .form-select").selectOption(TABLE_NAME);
+    await expect(page.locator(".data-table tbody")).toContainText("서울대학교");
+    await expect(page.getByRole("button", { name: "기록 추가" })).toBeDisabled();
+  });
+
   test("adds a manual record via the add form", async ({ page }) => {
     const fileSelect = page.locator(".file-toolbar .form-select");
     await fileSelect.selectOption(`FSK ${YEAR} E2E-Records`);

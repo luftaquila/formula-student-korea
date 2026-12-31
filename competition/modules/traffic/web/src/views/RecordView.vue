@@ -10,6 +10,7 @@ import {
   toggleRecordVisibility,
 } from "../composables/useApi";
 import { EVENT_TYPES } from "@shared/common/constants.js";
+import { currentCompetitionYear } from "@shared/common/competition-year.mjs";
 import { useNotification } from "@shared/browser/useNotification.js";
 import { useSSE } from "../composables/useSSE";
 import { useEntryStore } from "../stores/entry";
@@ -38,6 +39,10 @@ const sortKey = ref("time");
 const sortOrder = ref("desc");
 
 // 수동 기록 추가 폼 상태
+const manualEventName = computed(() => {
+  const prefix = `FSK ${currentCompetitionYear()} `;
+  return selectedFile.value?.startsWith(prefix) ? selectedFile.value.slice(prefix.length) : "";
+});
 const showAddForm = ref(false);
 const addType = ref(EVENT_TYPES[0]);
 const addEntry = ref(null);
@@ -450,7 +455,7 @@ async function handleToggleEventMode(eventType) {
 }
 
 async function handleAddRecord() {
-  if (!selectedFile.value || !addEntry.value) return;
+  if (!manualEventName.value || !addEntry.value) return;
 
   const entry = entryStore.getEntryByNum(addEntry.value);
   if (!entry) {
@@ -469,9 +474,7 @@ async function handleAddRecord() {
   }
 
   try {
-    // 서버가 "FSK {year} " 접두사를 자동으로 붙이므로 제거
-    const nameForApi = selectedFile.value.replace(/^FSK \d{4} /, "");
-    await addRecord(nameForApi, {
+    await addRecord(manualEventName.value, {
       time: new Date().toISOString(),
       type: addType.value,
       entry: { id: entry.id, num: entry.num, univ: entry.univ, team: entry.team },
@@ -549,7 +552,12 @@ async function handleAddRecord() {
             </svg>
             성적 반영
           </button>
-          <button class="btn btn-primary" @click="showAddForm = !showAddForm">
+          <button
+            class="btn btn-primary"
+            :disabled="!manualEventName"
+            :title="manualEventName ? undefined : '현재 연도 기록에만 추가할 수 있습니다.'"
+            @click="showAddForm = !showAddForm"
+          >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="btn-icon">
               <line x1="12" y1="5" x2="12" y2="19" />
               <line x1="5" y1="12" x2="19" y2="12" />
@@ -582,7 +590,7 @@ async function handleAddRecord() {
       </div>
 
       <!-- 수동 기록 추가 폼 -->
-      <div v-if="showAddForm" class="add-form">
+      <div v-if="showAddForm && manualEventName" class="add-form">
         <div class="add-form-fields">
           <div class="form-group">
             <label class="form-label">경기 유형</label>
