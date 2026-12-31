@@ -24,6 +24,7 @@ const lapTimes = ref([]);
 const lastTick = ref(null);
 const quickEditSaveState = ref("ready");
 const attemptFinalized = ref(false);
+const measurementRunKey = ref(0);
 
 // 유선: 랩을 기록 1건에 이어붙인다. 첫 랩 INSERT 시 받은 테이블명/rowid를 보관해 이후 랩마다 UPDATE.
 const recordName = ref(null);
@@ -32,6 +33,7 @@ const recordRowid = ref(null);
 let persistChain = Promise.resolve();
 
 function clearRun() {
+  measurementRunKey.value += 1;
   lapTimes.value = [];
   lastTick.value = null;
   recordName.value = null;
@@ -64,13 +66,11 @@ async function persistLap(entry, runToken) {
       await updateRecord(recordName.value, recordRowid.value, "detail", detail);
     }
   } catch (e) {
-    notyf.error(`기록 저장 실패: ${e.message}`);
+    notyf.error(`기록 저장 실패: ${e.message} 기록 관리에서 저장 여부를 확인하세요.`);
   }
 }
 
-function onSensor({ sensor, tick, startTick }) {
-  if (props.wireless) return;
-  if (attemptFinalized.value) return;
+function handleSensor({ sensor, tick, startTick }) {
   if (sensor !== 1) return;
 
   const prevTick = lastTick.value ?? startTick;
@@ -137,6 +137,8 @@ const lapCount = computed(() => lapMsList.value.length);
 const totalMs = computed(() => props.wireless ? session.value?.result ?? 0 : enduranceTotal(lapMsList.value));
 const totalDisplay = computed(() => msToClockStr(totalMs.value));
 const {
+  onSensor,
+  trackVerdict,
   recentRecord,
   captureRecord,
   adoptRecord,
@@ -146,6 +148,8 @@ const {
   endRun,
   getRunToken,
 } = useAutoSavedRecord({
+  attemptFinalized,
+  handleSensor,
   wireless: () => props.wireless,
   session: () => serial.session,
 });
@@ -204,7 +208,11 @@ async function handleReset() {
 // 무선: 선택(팀·이벤트명)을 세션에 공유(컨트롤러만). 디바운스.
 let selectTimer = null;
 watch([eventName, selectedTeam], () => {
-  if (!props.wireless) return;
+  if (!props.wireless) {
+    endRun();
+    clearRun();
+    return;
+  }
   clearTimeout(selectTimer);
   selectTimer = setTimeout(() => {
     serial.selectEvent?.(selectedEntry.value, eventName.value.trim() || null);
@@ -325,13 +333,15 @@ onUnmounted(() => clearTimeout(selectTimer));
             <input v-model.number="targetLaps" type="number" min="0" class="form-input" placeholder="예: 22" />
           </div>
           <EventStatusPanel
+            :key="measurementRunKey"
             :event-name="eventName"
             :entry="selectedEntry"
             event-type="내구"
             :wireless="wireless"
             :source="serial"
             :record="recentRecord"
-            :disabled="!isController || resetInProgress"
+            :disabled="!isController || resetInProgress || (!wireless && !recentRecord && (attemptFinalized || lapTimes.length > 0))"
+            @creating="trackVerdict"
             @record="adoptRecord"
             @update="mergeRecord"
             @remove="clearRecord"
@@ -339,7 +349,7 @@ onUnmounted(() => clearTimeout(selectTimer));
           />
           <button
             class="btn btn-warning btn-block mt-1"
-            :disabled="!isController || resetSubmitting || (!lapTimes.length && !serial.green.active && !recentRecord)"
+            :disabled="!isController || resetSubmitting || (!lapTimes.length && !serial.green.active && !recentRecord && !attemptFinalized)"
             @click="handleReset"
           >
             {{ resetSubmitting ? "초기화 요청 중…" : "초기화" }}

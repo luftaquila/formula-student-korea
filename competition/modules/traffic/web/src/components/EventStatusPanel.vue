@@ -15,7 +15,7 @@ const props = defineProps({
   runKey: { type: Number, default: 0 },
   disabled: { type: Boolean, default: false },
 });
-const emit = defineEmits(["record", "update", "remove", "finalize"]);
+const emit = defineEmits(["creating", "record", "update", "remove", "finalize"]);
 const { notyf } = useNotification();
 const busy = ref(false);
 
@@ -27,6 +27,7 @@ async function selectStatus(status) {
   }
   const attempt = props.attempt;
   const runKey = props.runKey;
+  const creating = !props.record && !props.wireless;
   busy.value = true;
   try {
     if (props.record) {
@@ -36,7 +37,7 @@ async function selectStatus(status) {
       const created = await props.source.setStatus(status);
       emit("record", created, runKey);
     } else {
-      const created = await addRecord(props.eventName.trim(), {
+      const request = addRecord(props.eventName.trim(), {
         time: new Date(),
         type: props.eventType,
         entry: {
@@ -48,13 +49,20 @@ async function selectStatus(status) {
         result: null,
         status,
       });
-      emit("record", created, runKey);
+      emit("creating", request);
+      emit("record", await request, runKey);
     }
     // A measured attempt stays finalized even when its special status is
     // restored to normal. Starting another attempt requires an explicit reset.
     emit("finalize", status != null || props.record?.result != null, attempt, runKey);
     notyf.success(status ? `${status} 판정을 저장했습니다.` : "판정을 해제했습니다.");
   } catch (e) {
+    if (creating && (!e.status || e.status >= 500)) {
+      // 응답이 유실돼도 서버에는 판정이 저장됐을 수 있다.
+      emit("finalize", true, attempt, runKey);
+      notyf.error("판정 저장 여부를 확인할 수 없습니다. 기록 관리에서 확인하세요.");
+      return;
+    }
     notyf.error(`판정 저장 실패: ${e.message}`);
   } finally {
     busy.value = false;
