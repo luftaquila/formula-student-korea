@@ -216,8 +216,9 @@ async function loadPublication() {
     const state = await fetchScorePublication(year);
     if (seq === publicationSeq && selectedYear.value === year) publicEnabled.value = !!state.enabled;
   } catch {
-    if (seq === publicationSeq) publicEnabled.value = false;
-    if (seq === publicationSeq) error("공개 상태를 가져올 수 없습니다.");
+    if (seq !== publicationSeq) return;
+    publicEnabled.value = false;
+    error("공개 상태를 가져올 수 없습니다.");
   } finally {
     if (seq === publicationSeq) publicationLoading.value = false;
   }
@@ -225,15 +226,16 @@ async function loadPublication() {
 
 async function handlePublicationToggle(enabled) {
   const year = selectedYear.value;
+  const seq = ++publicationSeq;
   publicationLoading.value = true;
   try {
     const state = await updateScorePublication(year, enabled);
-    if (selectedYear.value === year) publicEnabled.value = !!state.enabled;
+    if (seq === publicationSeq && selectedYear.value === year) publicEnabled.value = !!state.enabled;
     success(enabled ? `${year}년 성적표를 공개했습니다.` : `${year}년 성적표 공개를 중지했습니다.`);
   } catch {
     error("공개 상태를 변경할 수 없습니다.");
   } finally {
-    publicationLoading.value = false;
+    if (seq === publicationSeq) publicationLoading.value = false;
   }
 }
 
@@ -691,6 +693,8 @@ watch(lastEnduranceUpdate, () => {
 
 watch(lastPublicationUpdate, (update) => {
   if (!update || update.year !== selectedYear.value) return;
+  publicationSeq++;
+  publicationLoading.value = false;
   publicEnabled.value = !!update.enabled;
 });
 

@@ -31,18 +31,29 @@ test.describe("Score dashboard real-time sync via SSE", () => {
     await context.close();
   });
 
-  test("reloads the publication state on reconnect", async ({ browser }) => {
+  test("keeps newer publication events and reloads missed changes on reconnect", async ({ browser }) => {
     const page = await browser.newPage({ storageState: storageStatePath("admin") });
     await installSSEEventProbe(page, ["init"]);
-    let enabled = true;
-    await page.route("**/competition/api/v1/score/score/publication?*", (route) =>
-      route.fulfill({ json: { year: YEAR, enabled } }),
-    );
+    const publication = "**/competition/api/v1/score/score/publication?*";
+    const release = Promise.withResolvers();
+    await page.route(publication, async (route) => {
+      await release.promise;
+      await route.fulfill({ json: { year: YEAR, enabled: false } });
+    });
+    const initialRead = page.waitForRequest(publication);
     await page.goto("/score");
+    await initialRead;
     await expect.poll(() => sseEventCount(page, "init")).toBeGreaterThan(0);
+    await page.evaluate((year) => {
+      window.__e2eEventSources.at(-1).dispatchEvent(new MessageEvent("publication", {
+        data: JSON.stringify({ year, enabled: true }),
+      }));
+    }, YEAR);
+    release.resolve();
+    await expect(scoreTable(page)).toBeVisible();
     const toggle = page.locator(".publication-toggle input");
     await expect(toggle).toBeChecked();
-    enabled = false;
+    await expect(toggle).toBeEnabled();
     await forceSSEReconnect(page);
     await expect(toggle).not.toBeChecked();
     await expect(page.locator(".public-link")).toBeDisabled();
