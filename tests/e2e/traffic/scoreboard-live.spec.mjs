@@ -10,37 +10,34 @@ import {
 import { trafficEntry } from "../helpers/traffic.mjs";
 
 const YEAR = currentCompetitionYear();
-const TABLE_NAME = `FSK ${YEAR} E2E-SB-Live`;
+const EVENT_NAME = "E2E-SB-Live";
+const TABLE_NAME = `FSK ${YEAR} ${EVENT_NAME}`;
+
+async function addRecord(page, num, result, time = new Date()) {
+  const response = await page.request.post("/competition/api/v1/traffic/records", {
+    data: {
+      name: EVENT_NAME,
+      data: {
+        time: time.toISOString(),
+        type: "가속",
+        entry: await trafficEntry(num),
+        result,
+      },
+    },
+  });
+  expect(response.status()).toBe(201);
+  return (await response.json()).record;
+}
 
 test.describe("Traffic scoreboard live updates", () => {
   test.use({ storageState: storageStatePath("admin") });
 
-  // Seed initial record
-  test.beforeAll(async ({ browser }) => {
-    const context = await browser.newContext({ storageState: storageStatePath("admin") });
-    const page = await context.newPage();
-
-    await page.request.post("/competition/api/v1/traffic/records", {
-      data: {
-        name: "E2E-SB-Live",
-        data: {
-          time: new Date().toISOString(),
-          type: "가속",
-          entry: await trafficEntry(1),
-          result: 5000,
-          detail: "scoreboard live test 1",
-        },
-      },
-    });
-
-    await context.close();
+  test.beforeEach(async ({ page }) => {
+    await addRecord(page, 1, 5000, new Date(Date.now() - 60_000));
   });
 
-  test.afterAll(async ({ browser }) => {
-    const context = await browser.newContext({ storageState: storageStatePath("admin") });
-    const page = await context.newPage();
+  test.afterEach(async ({ page }) => {
     await page.request.delete(`/competition/api/v1/traffic/records/${TABLE_NAME}`);
-    await context.close();
   });
 
   test("new record appears on scoreboard via SSE", async ({ page }) => {
@@ -67,19 +64,7 @@ test.describe("Traffic scoreboard live updates", () => {
         && Math.abs(currentAnimation.startTime - bestAnimation.startTime) < 2;
     });
 
-    // Add a new record via API (SSE should push the update)
-    await page.request.post("/competition/api/v1/traffic/records", {
-      data: {
-        name: "E2E-SB-Live",
-        data: {
-          time: new Date().toISOString(),
-          type: "가속",
-          entry: await trafficEntry(2),
-          result: 4000,
-          detail: "scoreboard live test 2",
-        },
-      },
-    });
+    await addRecord(page, 2, 4000);
 
     // Verify new record appears on scoreboard via SSE
     await effectsStarted;
@@ -87,6 +72,7 @@ test.describe("Traffic scoreboard live updates", () => {
   });
 
   test("scoreboard toggle hides record from scoreboard", async ({ page }) => {
+    const entry2Record = await addRecord(page, 2, 4000);
     await page.goto("/traffic/scoreboard");
     await waitForPageReady(page);
 
@@ -100,12 +86,6 @@ test.describe("Traffic scoreboard live updates", () => {
 
     // Verify 한양대학교 (entry 2, result 4000) is shown as best record
     await expect(scoreboard).toContainText("한양대학교");
-
-    // Get records to find the entry 2 record's rowid
-    const recordsRes = await page.request.get(`/competition/api/v1/traffic/records/${TABLE_NAME}`);
-    const records = await recordsRes.json();
-    const entry2Record = records.find((r) => r.num === 2);
-    expect(entry2Record).toBeTruthy();
 
     // Toggle scoreboard off for entry 2's record
     await page.request.patch(`/competition/api/v1/traffic/records/${TABLE_NAME}/${entry2Record.rowid}`, {
@@ -128,6 +108,7 @@ test.describe("Traffic scoreboard live updates", () => {
   });
 
   test("classifying a visible record keeps it on scoreboard and shows the status", async ({ page }) => {
+    const entry2Record = await addRecord(page, 2, 4000);
     await page.goto("/traffic/scoreboard");
     await waitForPageReady(page);
 
@@ -137,11 +118,6 @@ test.describe("Traffic scoreboard live updates", () => {
     const scoreboard = page.locator(".scoreboard");
     await expect(scoreboard).toBeVisible({ timeout: 5000 });
     await expect(scoreboard).toContainText("한양대학교");
-
-    // Get entry 2's record rowid
-    const recordsRes = await page.request.get(`/competition/api/v1/traffic/records/${TABLE_NAME}`);
-    const records = await recordsRes.json();
-    const entry2Record = records.find((r) => r.num === 2);
 
     // Classification does not alter independent scoreboard visibility.
     await page.request.patch(`/competition/api/v1/traffic/records/${TABLE_NAME}/${entry2Record.rowid}`, {
@@ -165,53 +141,20 @@ test.describe("Traffic scoreboard live updates", () => {
   });
 
   test("refreshes the selected records after SSE reconnects", async ({ page }) => {
-    const eventName = "E2E-SB-Reconnect";
-    const tableName = `FSK ${YEAR} ${eventName}`;
+    await installSSEEventProbe(page, ["init"]);
+    await page.goto("/traffic/scoreboard");
+    await waitForPageReady(page);
+    await page.locator(".form-select").first().selectOption(TABLE_NAME);
 
-    await page.request.post("/competition/api/v1/traffic/records", {
-      data: {
-        name: eventName,
-        data: {
-          time: new Date(Date.now() - 60_000).toISOString(),
-          type: "가속",
-          entry: await trafficEntry(1),
-          result: 5000,
-          detail: "scoreboard reconnect baseline",
-        },
-      },
-    });
+    const current = page.getByTestId("current-record-가속");
+    await expect(current).toContainText("5.000", { timeout: 5000 });
 
-    try {
-      await installSSEEventProbe(page, ["init"]);
-      await page.goto("/traffic/scoreboard");
-      await waitForPageReady(page);
-      await page.locator(".form-select").first().selectOption(tableName);
+    const initCountBeforeReconnect = await sseEventCount(page, "init");
+    await forceSSEReconnect(page);
+    await addRecord(page, 1, 3500);
 
-      const current = page.getByTestId("current-record-가속");
-      await expect(current).toContainText("5.000", { timeout: 5000 });
-
-      const initCountBeforeReconnect = await sseEventCount(page, "init");
-      await forceSSEReconnect(page);
-
-      const response = await page.request.post("/competition/api/v1/traffic/records", {
-        data: {
-          name: eventName,
-          data: {
-            time: new Date().toISOString(),
-            type: "가속",
-            entry: await trafficEntry(1),
-            result: 3500,
-            detail: "scoreboard reconnect refresh",
-          },
-        },
-      });
-      expect(response.ok()).toBeTruthy();
-
-      await expect.poll(() => sseEventCount(page, "init"), { timeout: 8000 })
-        .toBeGreaterThan(initCountBeforeReconnect);
-      await expect(current).toContainText("3.500", { timeout: 15000 });
-    } finally {
-      await page.request.delete(`/competition/api/v1/traffic/records/${tableName}`);
-    }
+    await expect.poll(() => sseEventCount(page, "init"), { timeout: 8000 })
+      .toBeGreaterThan(initCountBeforeReconnect);
+    await expect(current).toContainText("3.500", { timeout: 15000 });
   });
 });
