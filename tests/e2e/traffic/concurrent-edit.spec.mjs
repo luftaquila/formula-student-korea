@@ -1,6 +1,7 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
 import {
+  drainBrowserEvents,
   expectSSEEventAfter,
   forceSSEReconnect,
   installSSEEventProbe,
@@ -12,6 +13,7 @@ import { trafficEntry } from "../helpers/traffic.mjs";
 const YEAR = currentCompetitionYear();
 const TABLE_NAME = `e2e-concurrent`;
 const FULL_TABLE_NAME = `FSK ${YEAR} ${TABLE_NAME}`;
+const RECORDS_URL = `**/competition/api/v1/traffic/records/${encodeURIComponent(FULL_TABLE_NAME)}`;
 
 test.describe("Traffic record concurrent edit guard", () => {
   test.use({ storageState: storageStatePath("admin") });
@@ -68,15 +70,14 @@ test.describe("Traffic record concurrent edit guard", () => {
     await installSSEEventProbe(page, ["init"]);
     await page.goto("/traffic/record");
 
-    const url = `**/competition/api/v1/traffic/records/${encodeURIComponent(FULL_TABLE_NAME)}`;
     const release = Promise.withResolvers();
-    await page.route(url, async (route) => {
+    await page.route(RECORDS_URL, async (route) => {
       const response = await route.fetch();
       await release.promise;
       await route.fulfill({ response });
     }, { times: 1 });
 
-    const first = page.waitForRequest(url);
+    const first = page.waitForRequest(RECORDS_URL);
     await page.locator(".file-toolbar .form-select").selectOption(FULL_TABLE_NAME);
     await first;
     try {
@@ -86,6 +87,69 @@ test.describe("Traffic record concurrent edit guard", () => {
       release.resolve();
       await page.unrouteAll({ behavior: "wait" });
     }
+  });
+
+  test("a live update cannot stand in for a failed initial file read", async ({ page }) => {
+    await installSSEEventProbe(page, ["records"]);
+    await page.goto("/traffic/record");
+    const release = Promise.withResolvers();
+    await page.route(RECORDS_URL, async route => {
+      await release.promise;
+      await route.fulfill({ status: 503 });
+    }, { times: 1 });
+    const started = page.waitForRequest(RECORDS_URL);
+    await page.locator(".file-toolbar .form-select").selectOption(FULL_TABLE_NAME);
+    try {
+      await started;
+      const path = `/competition/api/v1/traffic/records/${FULL_TABLE_NAME}`;
+      const rows = await (await page.request.get(path)).json();
+      const row = rows.find(record => record.num === 2);
+      await expectSSEEventAfter(page, "records", () => page.request.patch(`${path}/${row.rowid}`, {
+        data: { field: "detail", value: "updated during file read" },
+      }));
+    } finally {
+      release.resolve();
+    }
+    const retry = page.getByRole("button", { name: "다시 시도" });
+    await expect(retry).toBeVisible();
+    await expect(page.getByTitle("Excel 다운로드")).toHaveCount(0);
+    await retry.click();
+    await expect(page.locator(".data-table tbody tr")).toHaveCount(2);
+    await expect(page.getByTitle("Excel 다운로드")).toBeEnabled();
+  });
+
+  test("keeps a penalty received after the reconnect snapshot was read", async ({ page }) => {
+    await installSSEEventProbe(page, ["init", "records"]);
+    await page.goto("/traffic/record");
+    await page.locator(".file-toolbar .form-select").selectOption(FULL_TABLE_NAME);
+    const cones = page.locator(".data-table tbody tr", { hasText: "한양대학교" }).locator(".penalty-text").first();
+    await expect(cones).toBeVisible();
+
+    const snapshot = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    await page.route(RECORDS_URL, async route => {
+      const response = await route.fetch();
+      snapshot.resolve((await response.json()).find(row => row.num === 2));
+      await release.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    const refreshed = page.waitForResponse(RECORDS_URL);
+    await forceSSEReconnect(page);
+    const row = await snapshot.promise;
+    const value = String((row.cones || 0) + 1);
+    try {
+      const updated = await expectSSEEventAfter(page, "records", () => page.request.patch(
+        `/competition/api/v1/traffic/records/${FULL_TABLE_NAME}/${row.rowid}`,
+        { data: { field: "cones", value } },
+      ));
+      expect(updated.ok()).toBe(true);
+      await expect(cones).toHaveText(value);
+    } finally {
+      release.resolve();
+    }
+    await (await refreshed).finished();
+    await drainBrowserEvents(page);
+    await expect(cones).toHaveText(value);
   });
 
   test("SSE update deferred while inline editing same record", async ({ page }) => {

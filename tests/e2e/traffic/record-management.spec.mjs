@@ -248,6 +248,14 @@ test.describe("Traffic record management", () => {
     await drainBrowserEvents(page);
     await expect(table.locator("tr.is-dsq")).toHaveCount(0);
 
+    // The scoreboard shares the selection with the cached record view.
+    await page.locator('.nav-tabs a[href$="/scoreboard"]').click();
+    await page.getByLabel("기록 파일").selectOption(`FSK ${YEAR} ${tempName}`);
+    await page.locator('.nav-tabs a[href$="/record"]').click();
+    await expect(fileSelect).toHaveValue(`FSK ${YEAR} ${tempName}`);
+    await expect(table.locator("tbody tr")).toHaveCount(1);
+    await expect(table.locator("tr.is-dsq")).toHaveCount(1);
+
     // Delete the record table via API
     const deleteRes = await page.request.delete(`/competition/api/v1/traffic/records/FSK ${YEAR} ${tempName}`);
     expect(deleteRes.status()).toBe(200);
