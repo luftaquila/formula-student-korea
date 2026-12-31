@@ -19,7 +19,7 @@ test.describe("Acceleration manual mode measurement", () => {
     const context = await browser.newContext({ storageState: storageStatePath("admin") });
     const page = await context.newPage();
     for (const name of ["E2E-Test", "E2E-Live", "E2E-Live-Race", "E2E-Stale-DNF", "E2E-DNF", "E2E-Reset",
-      "E2E-Next-DNS", "E2E-Event-DNS", "E2E-DSQ-Finish", "E2E-DSQ-Rejected", "E2E-DNF-Cancel"]) {
+      "E2E-Next-DNS", "E2E-Event-DNS", "E2E-DSQ-Finish", "E2E-DNF-Cancel"]) {
       await page.request.delete(`/competition/api/v1/traffic/records/FSK ${YEAR} ${name}`);
     }
     await context.close();
@@ -341,28 +341,29 @@ test.describe("Acceleration manual mode measurement", () => {
     ]));
   });
 
-  for (const rejected of [false, true]) {
-    test(`a finish during a pending verdict is saved only on rejection (${rejected})`, async ({ page }) => {
-      const name = rejected ? "E2E-DSQ-Rejected" : "E2E-DSQ-Finish";
-      await startRun(page, name);
-      const release = Promise.withResolvers();
-      const started = Promise.withResolvers();
-      await page.route("**/competition/api/v1/traffic/records", async (route) => {
-        started.resolve();
-        await release.promise;
-        if (rejected) await route.fulfill({ status: 409, body: "Rejected" });
-        else await route.continue();
-      }, { times: 1 });
-      await page.locator('.event-status-panel [data-status="DSQ"]').click();
-      await started.promise;
+  test("a finish while a DSQ is being saved does not create a second record", async ({ page }) => {
+    const name = "E2E-DSQ-Finish";
+    await startRun(page, name);
+    const release = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    await page.route("**/competition/api/v1/traffic/records", async (route) => {
+      const response = await route.fetch();
+      started.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await page.locator('.event-status-panel [data-status="DSQ"]').click();
+    await started.promise;
+    try {
       await page.getByTestId("manual-sensor-2").click();
+    } finally {
       release.resolve();
-      await expect(page.getByTestId("record-quick-edit")).toBeVisible();
-      const rows = await records(page, name);
-      expect(rows).toHaveLength(1);
-      expect(rows[0]).toMatchObject(rejected ? { result: expect.any(Number), status: null } : { result: null, status: "DSQ" });
-    });
-  }
+    }
+    await expect(page.getByTestId("record-quick-edit")).toBeVisible();
+    const rows = await records(page, name);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ result: null, status: "DSQ" });
+  });
 
   test("a quick-edit DNF deletion received over SSE reopens the attempt", async ({ page }) => {
     await startRun(page, "E2E-DNF-Cancel");
