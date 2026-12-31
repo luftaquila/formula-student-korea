@@ -107,11 +107,13 @@ async function handleAdd(entry) {
   catch (e) { error(errorMessage(e)); }
   finally { addingEntry.value = false; }
 }
-async function handleUpdate(entry) {
+async function handleUpdate(id, changes) {
   if (rosterEditorDisabled.value) return;
-  const type = vehicleTypes.value.find((candidate) => candidate.name === entry.type);
-  try { await updateEntry({ ...entry, vehicleTypeId: type?.id ?? null }); success(`${entry.num}번 엔트리를 수정했습니다.${refreshNotice}`); await loadEntries(); }
-  catch (e) { error(errorMessage(e)); }
+  try {
+    const updated = await updateEntry(id, changes);
+    success(`${updated.number}번 엔트리를 수정했습니다.${refreshNotice}`);
+    await loadEntries();
+  } catch (e) { error(errorMessage(e)); }
 }
 async function handleActive(entry) {
   if (rosterEditorDisabled.value) return;
