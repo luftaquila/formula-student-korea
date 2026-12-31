@@ -229,12 +229,14 @@ async function loadRecords() {
 }
 
 async function handleDelete() {
-  if (!canManage.value || !selectedFile.value) return;
-  if (!confirm(`"${selectedFile.value}" 기록을 삭제하시겠습니까?`)) return;
+  const name = selectedFile.value;
+  if (!canManage.value || !name) return;
+  if (!confirm(`"${name}" 기록을 삭제하시겠습니까?`)) return;
 
   try {
-    await deleteRecord(selectedFile.value);
+    await deleteRecord(name);
     notyf.success("기록이 삭제되었습니다.");
+    if (name !== selectedFile.value) return;
     selectedFile.value = null;
     records.value = [];
   } catch (e) {
@@ -313,7 +315,10 @@ function getTypeClass(type) {
   return typeMap[type] || type;
 }
 
-function applyUpdateResult(record, result) {
+async function updateRow(record, field, value) {
+  const name = selectedFile.value;
+  const result = await updateRecord(name, record.rowid, field, value);
+  if (name !== selectedFile.value) return;
   const idx = records.value.findIndex((r) => r.rowid === record.rowid);
   if (idx !== -1) {
     records.value[idx] = { ...records.value[idx], ...result };
@@ -323,18 +328,19 @@ function applyUpdateResult(record, result) {
 
 async function handleStatus(record, status) {
   try {
-    const result = await updateRecord(selectedFile.value, record.rowid, "status", status);
-    applyUpdateResult(record, result);
+    await updateRow(record, "status", status);
   } catch (e) {
     notyf.error(`판정 변경 실패: ${e.message}`);
   }
 }
 
 async function handleStatusCancel(record) {
+  const name = selectedFile.value;
   try {
-    await deleteRecordRow(selectedFile.value, record.rowid);
-    records.value = records.value.filter((row) => row.rowid !== record.rowid);
+    await deleteRecordRow(name, record.rowid);
     notyf.success("판정 기록을 삭제했습니다.");
+    if (name !== selectedFile.value) return;
+    records.value = records.value.filter((row) => row.rowid !== record.rowid);
   } catch (e) {
     notyf.error(`판정 해제 실패: ${e.message}`);
   }
@@ -430,8 +436,7 @@ async function handleOcChange(record, value) {
 
 async function handleScoreboardToggle(record) {
   try {
-    const result = await updateRecord(selectedFile.value, record.rowid, "scoreboard");
-    applyUpdateResult(record, result);
+    await updateRow(record, "scoreboard");
   } catch (e) {
     notyf.error(`전광판 설정 실패: ${e.message}`);
   }

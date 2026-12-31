@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady, expectNotification } from "../helpers/utils.mjs";
+import { drainBrowserEvents, storageStatePath, waitForPageReady, expectNotification } from "../helpers/utils.mjs";
 import { trafficEntry } from "../helpers/traffic.mjs";
 
 const YEAR = currentCompetitionYear();
@@ -199,7 +199,7 @@ test.describe("Traffic record management", () => {
     await expect(table.locator("tbody")).toContainText("성균관대학교");
   });
 
-  test("deletes a record table", async ({ page }) => {
+  test("keeps a delayed verdict in its original file and deletes that file", async ({ page }) => {
     // Create a temporary record file to delete
     const tempName = "E2E-Delete-Test";
     const createRes = await page.request.post("/competition/api/v1/traffic/records", {
@@ -227,8 +227,26 @@ test.describe("Traffic record management", () => {
     const table = page.locator(".data-table");
     await expect(table).toBeVisible({ timeout: 5000 });
 
-    // Accept the confirmation dialog
-    page.on("dialog", (dialog) => dialog.accept());
+    const saved = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    await page.route("**/competition/api/v1/traffic/records/*/*", async (route) => {
+      const response = await route.fetch();
+      saved.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    const verdict = page.waitForResponse((res) => res.request().method() === "PATCH" && res.ok());
+    await table.locator('[data-status="DSQ"]').first().click();
+    await saved.promise;
+    try {
+      await fileSelect.selectOption(TABLE_NAME);
+      await expect(table.locator("tbody")).toContainText("한양대학교");
+    } finally {
+      release.resolve();
+    }
+    await (await verdict).finished();
+    await drainBrowserEvents(page);
+    await expect(table.locator("tr.is-dsq")).toHaveCount(0);
 
     // Delete the record table via API
     const deleteRes = await page.request.delete(`/competition/api/v1/traffic/records/FSK ${YEAR} ${tempName}`);
