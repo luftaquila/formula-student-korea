@@ -304,6 +304,7 @@ function getMemoUpdatedBy(itemId) {
 
 // 재조회 도중의 입력과 SSE는 응답·메모를 따로 보존한다.
 let pendingUpdates = null;
+const pendingVerdicts = new Map();
 
 function patchAnswer(itemId, patch) {
   Object.assign(sheetData.value.answers[itemId] ??= emptyServerRecord(), patch);
@@ -311,6 +312,7 @@ function patchAnswer(itemId, patch) {
 }
 
 function setCategoryResult(catId, result) {
+  pendingVerdicts.delete(catId);
   sheetData.value.results[catId] = result;
   if (pendingUpdates) pendingUpdates.results[catId] = result;
 }
@@ -434,21 +436,34 @@ async function onCategoryResultToggle(catId, val) {
   const review = newVal === "PASS"
     ? { expectedResult: current, expectedAnswers: inspectionStatusMap.value.values }
     : null;
-  if (review) await answerQueue.flushAll();
+  // 판정이 원래 값으로 돌아와도 후속 클릭이나 SSE보다 앞선 응답은 적용하지 않는다.
+  const request = { year, team_num: num, category_id: catId, result: newVal, ...review };
+  pendingVerdicts.set(catId, request);
+  const isCurrent = () => pendingVerdicts.get(catId) === request;
   try {
-    await updateSheetCategoryResult({ year, team_num: num, category_id: catId, result: newVal, ...review });
-    if (getCategoryResult(catId) === current) setCategoryResult(catId, newVal);
+    if (review) {
+      await answerQueue.flushAll();
+      if (!isCurrent()) return;
+    }
+    // 재연결 조회로 교체된 판정 목록에도 이전 응답을 덮어쓰지 않는다.
+    const results = sheetData.value.results;
+    await updateSheetCategoryResult(request);
+    if (isCurrent() && sheetData.value.results === results) setCategoryResult(catId, newVal);
   } catch (e) {
     error(e.status === 409 ? e.message : "저장에 실패했습니다.");
-    if (review && e.status === 409) await refreshReviewedCategory(catId, review);
+    if (review && e.status === 409) await refreshReviewedCategory(catId, request);
+  } finally {
+    if (isCurrent()) pendingVerdicts.delete(catId);
   }
 }
 
-async function refreshReviewedCategory(catId, { expectedResult, expectedAnswers }) {
+async function refreshReviewedCategory(catId, request) {
   try {
+    const results = sheetData.value.results;
     const data = await fetchSheetData(year, num);
-    if (getCategoryResult(catId) === expectedResult) setCategoryResult(catId, data.results[catId] ?? "");
-    for (const [id, value] of Object.entries(expectedAnswers)) {
+    if (sheetData.value.results !== results) return;
+    if (pendingVerdicts.get(catId) === request) setCategoryResult(catId, data.results[catId] ?? "");
+    for (const [id, value] of Object.entries(request.expectedAnswers)) {
       const itemId = Number(id);
       if (answerQueue.isDirty(itemId) || getAnswer(itemId) !== value) continue;
       const answer = data.answers[itemId] ?? emptyServerRecord();

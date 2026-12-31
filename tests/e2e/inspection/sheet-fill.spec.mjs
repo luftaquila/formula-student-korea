@@ -1,6 +1,6 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { drainBrowserEvents, storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
 import { completeInspectionCategory, restoreInspectionAnswers } from "../helpers/inspection.mjs";
 
 const YEAR = currentCompetitionYear();
@@ -262,16 +262,37 @@ test.describe("Inspection sheet filling", () => {
       return total > 0 && current === total;
     }).toBe(true);
     await expect(resultPassBtn).toBeEnabled();
-    await clickAndAcceptConfirm(page, resultPassBtn, "PASS 상태로 변경");
-
-    // Verify the button becomes active
-    await expect(resultPassBtn).toHaveClass(/btn-success/);
-
-    // Verify the tab badge shows PASS
+    const fail = page.locator(".result-toggle button").filter({ hasText: "FAIL" });
     const activeTab = page.locator(".tabs .tab.active");
-    await expect(activeTab.locator(".tab-badge")).toHaveText("PASS");
+    await clickAndAcceptConfirm(page, fail, "FAIL 상태로 변경");
+    await expect(fail).toHaveClass(/btn-danger/);
+
+    // The result returns to FAIL over SSE before the PASS response arrives.
+    const url = "**/competition/api/v1/inspection/sheet/category-result";
+    const release = Promise.withResolvers();
+    await page.route(url, async route => {
+      const response = await route.fetch();
+      await release.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    const saved = page.waitForResponse(res =>
+      res.url().endsWith("/sheet/category-result") && res.request().postDataJSON()?.result === "PASS");
+    try {
+      await clickAndAcceptConfirm(page, resultPassBtn, "PASS 상태로 변경");
+      await expect(resultPassBtn).toHaveClass(/btn-success/);
+      await expect(activeTab.locator(".tab-badge")).toHaveText("PASS");
+      await clickAndAcceptConfirm(page, fail, "FAIL 상태로 변경");
+      await expect(fail).toHaveClass(/btn-danger/);
+    } finally {
+      release.resolve();
+    }
+    await (await saved).finished();
+    await drainBrowserEvents(page);
+    await expect(activeTab.locator(".tab-badge")).toHaveText("FAIL");
 
     // Clean up: toggle off the result
+    await clickAndAcceptConfirm(page, resultPassBtn, "PASS 상태로 변경");
+    await expect(resultPassBtn).toHaveClass(/btn-success/);
     await clickAndAcceptConfirm(page, resultPassBtn, "PASS 상태 해제");
     await expect(resultPassBtn).not.toHaveClass(/btn-success/);
 
