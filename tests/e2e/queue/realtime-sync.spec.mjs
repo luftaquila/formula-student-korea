@@ -1,6 +1,6 @@
 import { exitCurrentBooth } from "../helpers/booth.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
+import { forceSSEReconnect, installSSEEventProbe, storageStatePath, waitForPageReady } from "../helpers/utils.mjs";
 import { getAuthCookie, BASE_URL } from "../helpers/auth.mjs";
 
 async function apiRegister(type, num, phone = "01000000000") {
@@ -86,10 +86,11 @@ test.describe("Queue SSE real-time sync", () => {
     }
   });
 
-  test("registration in one context reflects in admin view", async ({ browser }) => {
+  test("admin sees registrations live and reloads the selected queue on reconnect", async ({ browser }) => {
     // Open admin view
     const adminContext = await browser.newContext({ storageState: storageStatePath("operationsOperator") });
     const adminPage = await adminContext.newPage();
+    await installSSEEventProbe(adminPage, ["init"]);
     const ssePromise = adminPage.waitForResponse((res) => res.url().includes("/competition/api/v1/queue/events"));
     await adminPage.goto("/queue/admin");
     await waitForPageReady(adminPage);
@@ -114,6 +115,12 @@ test.describe("Queue SSE real-time sync", () => {
 
     // The admin page should reflect the new registration via SSE
     await expect(adminPage.locator(".queue-item").filter({ hasText: "32" })).toBeVisible({ timeout: 10000 });
+
+    // The stream's init contains booths, but no waiting rows. No queue event follows.
+    await adminPage.route("**/competition/api/v1/queue/admin/inspection/report", (route) => route.fulfill({ json: [] }));
+    await forceSSEReconnect(adminPage, "/competition/api/v1/queue/events");
+    await expect(adminPage.locator(".queue-item")).toHaveCount(0);
+    await expect(reportTab).toHaveClass(/active/);
 
     await adminContext.close();
   });

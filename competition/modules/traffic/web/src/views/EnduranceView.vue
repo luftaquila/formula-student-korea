@@ -27,8 +27,7 @@ const attemptFinalized = ref(false);
 const measurementRunKey = ref(0);
 
 // 유선: 랩을 기록 1건에 이어붙인다. 첫 랩 INSERT 시 받은 테이블명/rowid를 보관해 이후 랩마다 UPDATE.
-const recordName = ref(null);
-const recordRowid = ref(null);
+let lapRecord = null;
 // 저장 직렬화: 빠른 연속 랩이 INSERT를 중복 생성하지 않도록 순차 실행(첫 INSERT 완료 후 UPDATE).
 let persistChain = Promise.resolve();
 
@@ -36,8 +35,7 @@ function clearRun() {
   measurementRunKey.value += 1;
   lapTimes.value = [];
   lastTick.value = null;
-  recordName.value = null;
-  recordRowid.value = null;
+  lapRecord = null;
   attemptFinalized.value = false;
   persistChain = Promise.resolve();
 }
@@ -49,7 +47,7 @@ async function persistLap(entry, runToken) {
   const total = enduranceTotal(lapsMs);
   const detail = formatEnduranceDetail(lapsMs);
   try {
-    if (recordRowid.value == null) {
+    if (!lapRecord) {
       const { name, record } = await addRecord(eventName.value.trim(), {
         time: new Date(),
         type: "내구",
@@ -58,12 +56,12 @@ async function persistLap(entry, runToken) {
         detail,
       });
       if (runToken !== getRunToken()) return;
-      recordName.value = name;
-      recordRowid.value = record.rowid;
+      lapRecord = { name, rowid: record.rowid };
       captureRecord({ name, record }, runToken);
     } else {
-      await updateRecord(recordName.value, recordRowid.value, "result", total);
-      await updateRecord(recordName.value, recordRowid.value, "detail", detail);
+      const { name, rowid } = lapRecord;
+      await updateRecord(name, rowid, "result", total);
+      await updateRecord(name, rowid, "detail", detail);
     }
   } catch (e) {
     notyf.error(`기록 저장 실패: ${e.message} 기록 관리에서 저장 여부를 확인하세요.`);

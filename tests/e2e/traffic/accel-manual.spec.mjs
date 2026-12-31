@@ -19,7 +19,7 @@ test.describe("Acceleration manual mode measurement", () => {
     const context = await browser.newContext({ storageState: storageStatePath("admin") });
     const page = await context.newPage();
     for (const name of ["E2E-Test", "E2E-Live", "E2E-Live-Race", "E2E-Stale-DNF", "E2E-DNF", "E2E-Reset",
-      "E2E-Next-DNS", "E2E-DSQ-Finish", "E2E-DSQ-Rejected", "E2E-DNF-Cancel"]) {
+      "E2E-Next-DNS", "E2E-Event-DNS", "E2E-DSQ-Finish", "E2E-DSQ-Rejected", "E2E-DNF-Cancel"]) {
       await page.request.delete(`/competition/api/v1/traffic/records/FSK ${YEAR} ${name}`);
     }
     await context.close();
@@ -322,6 +322,22 @@ test.describe("Acceleration manual mode measurement", () => {
     expect(await records(page, name)).toEqual(expect.arrayContaining([
       expect.objectContaining({ num: 1, result: expect.any(Number), status: null }),
       expect.objectContaining({ num: 2, result: null, status: "DNS" }),
+    ]));
+  });
+
+  test("a DNS after switching events leaves the same team's acceleration time intact", async ({ page }) => {
+    const name = "E2E-Event-DNS";
+    await startRun(page, name);
+    await page.getByTestId("manual-sensor-2").click();
+    await expect(page.getByTestId("record-quick-edit")).toBeVisible();
+    await page.getByRole("button", { name: "적색등" }).click();
+    await page.locator('.nav-tabs a[href$="/autocross"]').click();
+    await expect(page).toHaveURL(/\/traffic\/autocross$/);
+    const dns = page.locator('.event-status-panel [data-status="DNS"]');
+    await expectNotificationAfter(page, "success", "DNS 판정을 저장했습니다.", () => dns.click());
+    expect(await records(page, name)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ num: 1, type: "가속", result: expect.any(Number), status: null }),
+      expect.objectContaining({ num: 1, type: "오토크로스", result: null, status: "DNS" }),
     ]));
   });
 

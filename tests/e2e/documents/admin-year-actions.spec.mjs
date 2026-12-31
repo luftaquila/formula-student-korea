@@ -95,6 +95,34 @@ test.describe("Documents admin year-level actions", () => {
     await expectDescendingYearsWithCurrentSelected(sessionYear);
   });
 
+  test("edits only the session year's roster and blocks saving if that roster fails", async ({ page }) => {
+    await exposeYears(page, [NEXT_YEAR]);
+    await page.route(`**${API}/admin/sessions/${sessionId}/status`, async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.session.year = NEXT_YEAR;
+      await route.fulfill({ response, json: data });
+    });
+    const years = [];
+    let fail = false;
+    await page.route(`**${API}/admin/entries?*`, (route) => {
+      const year = Number(new URL(route.request().url()).searchParams.get("year"));
+      years.push(year);
+      if (fail && year === NEXT_YEAR) return route.fulfill({ status: 503 });
+      return route.fulfill({ json: { 1: { univ: "U", team: `Team ${year}` } } });
+    });
+    await page.goto(`/documents/admin/session/${sessionId}/edit`);
+    const team = page.locator(".team-checkbox");
+    await expect(team).toContainText(`Team ${NEXT_YEAR}`);
+    await expect(team.locator("input")).toBeChecked();
+    expect(years).toEqual([NEXT_YEAR]);
+
+    fail = true;
+    await page.reload();
+    await expect(page.locator(".session-form button[type=submit]")).toBeDisabled();
+    await expect(team).toHaveCount(0);
+  });
+
   test("marks years outside the write window read-only", async ({ page }) => {
     await exposeYears(page, [NEXT_YEAR, PREV_YEAR]);
     await reuseCurrentEntriesFor(page, PREV_YEAR);
@@ -124,9 +152,12 @@ test.describe("Documents admin year-level actions", () => {
     const submit = page.locator(".session-form button[type=submit]");
     await expect(formYear).toHaveValue(String(YEAR));
     await expect(submit).toBeEnabled();
+    await page.locator(".team-checkbox input").first().check();
     await formYear.selectOption(String(PREV_YEAR));
     await expect(banner).toBeVisible();
     await expect(submit).toBeDisabled();
+    await expect(page.locator(".team-checkbox").first()).toBeVisible();
+    await expect(page.locator(".team-checkbox input:checked")).toHaveCount(0);
     await formYear.selectOption(String(NEXT_YEAR));
     await expect(banner).toHaveCount(0);
     await expect(submit).toBeEnabled();

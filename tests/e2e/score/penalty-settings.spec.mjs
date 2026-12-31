@@ -50,7 +50,7 @@ test.describe("Score penalty and score settings", () => {
     // Read current value to pick a different one (avoids no-op save if previous cleanup failed)
     const currentText = await lastConeCell.locator(".setting-text").textContent();
     const currentValue = Number(currentText) || 0;
-    const newValue = currentValue === 2 ? 4 : 2;
+    const newValue = currentValue === 2.5 ? 1.5 : 2.5;
 
     // Click to edit and wait for input to appear
     await lastConeCell.click();
@@ -59,7 +59,8 @@ test.describe("Score penalty and score settings", () => {
     await expect(input).toBeFocused();
 
     const savePromise = page.waitForResponse((res) => res.url().includes("/competition/api/v1/score/score/penalty") && res.status() === 200);
-    await input.fill(String(newValue));
+    await input.pressSequentially(String(newValue));
+    await expect(input).toHaveValue(String(newValue));
     await input.blur();
     await savePromise;
 
@@ -164,10 +165,9 @@ test.describe("Score penalty and score settings", () => {
     await expect(input).toBeVisible({ timeout: 3000 });
     await expect(input).toBeFocused();
 
-    // Keep the DOM update and blur in one browser task so an SSE refresh cannot
-    // replace the input between the two operations.
     const savePromise = page.waitForResponse((res) => res.url().includes("/competition/api/v1/score/score/setting") && res.status() === 200);
-    await input.fill(String(newValue));
+    await input.pressSequentially(String(newValue));
+    await expect(input).toHaveValue(String(newValue));
     await input.blur();
     await savePromise;
 

@@ -1,6 +1,8 @@
 import { currentCompetitionYear } from "../../../shared/common/competition-year.mjs";
 import { test, expect } from "@playwright/test";
-import { storageStatePath, waitForPageReady, scoreTable } from "../helpers/utils.mjs";
+import {
+  forceSSEReconnect, installSSEEventProbe, scoreTable, sseEventCount, storageStatePath, waitForPageReady,
+} from "../helpers/utils.mjs";
 
 const YEAR = currentCompetitionYear();
 
@@ -27,6 +29,35 @@ test.describe("Score dashboard real-time sync via SSE", () => {
       });
     } catch { /* ignore */ }
     await context.close();
+  });
+
+  test("keeps newer publication events and reloads missed changes on reconnect", async ({ browser }) => {
+    const page = await browser.newPage({ storageState: storageStatePath("admin") });
+    await installSSEEventProbe(page, ["init"]);
+    const publication = "**/competition/api/v1/score/score/publication?*";
+    const release = Promise.withResolvers();
+    await page.route(publication, async (route) => {
+      await release.promise;
+      await route.fulfill({ json: { year: YEAR, enabled: false } });
+    });
+    const initialRead = page.waitForRequest(publication);
+    await page.goto("/score");
+    await initialRead;
+    await expect.poll(() => sseEventCount(page, "init")).toBeGreaterThan(0);
+    await page.evaluate((year) => {
+      window.__e2eEventSources.at(-1).dispatchEvent(new MessageEvent("publication", {
+        data: JSON.stringify({ year, enabled: true }),
+      }));
+    }, YEAR);
+    release.resolve();
+    await expect(scoreTable(page)).toBeVisible();
+    const toggle = page.locator(".publication-toggle input");
+    await expect(toggle).toBeChecked();
+    await expect(toggle).toBeEnabled();
+    await forceSSEReconnect(page);
+    await expect(toggle).not.toBeChecked();
+    await expect(page.locator(".public-link")).toBeDisabled();
+    await page.close();
   });
 
   test("manual score edit propagates to second context via SSE", async ({ browser }) => {

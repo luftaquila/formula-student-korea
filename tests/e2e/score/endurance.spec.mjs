@@ -175,10 +175,16 @@ test.describe("Score endurance input", () => {
     score = await response.json();
     expect(score.settings?.["에너지"]?.distance_km).toBe(changedDistance);
 
+    await input.focus();
     const cleanup = await page.request.put("/competition/api/v1/score/score/setting", {
       data: { year: YEAR, event_type: "에너지", setting_key: "distance_km", value: initialDistance },
     });
     expect(cleanup.ok()).toBeTruthy();
+    await expect(input).toHaveValue(String(initialDistance ?? ""));
+    await input.press("Enter");
+    await expect(confirm).toHaveCount(0);
+    const restored = await page.request.get(`/competition/api/v1/score/score?year=${YEAR}`);
+    expect((await restored.json()).settings?.["에너지"]?.distance_km ?? null).toBe(initialDistance);
   });
 
   test("filters endurance rows by vehicle type", async ({ page }) => {
