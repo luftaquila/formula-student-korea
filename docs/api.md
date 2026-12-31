@@ -217,7 +217,7 @@ There is no team delete or roster replacement endpoint. Deactivation preserves h
 | Method | Path | Role | Request | Response | Description |
 |--------|------|------|---------|----------|-------------|
 | POST | `/admin/register/:type` | `queue.manage` or `kiosk.queue.register` | `{ num, phone }` | 201 | Register team in queue (validates entry, penalty, concurrent rules) |
-| POST | `/admin/cancel/:type` | `queue.operate` | `{ num }` | 200 | Cancel registration (applies time penalty) |
+| POST | `/admin/cancel/:type` | `queue.operate` | `{ num }` | `{ cancelPenalty: int }` | Cancel registration and return the penalty applied in minutes (0 if none) |
 | POST | `/admin/inspection/:type/:num/last-call` | `queue.operate` | — | 200 | Send the queued phone an immediate-entry last-call SMS; returns 503 when SMS configuration is unavailable and 502 when delivery fails |
 
 Last-call SMS requires a waiting team and usable SENS configuration, regardless of

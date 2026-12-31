@@ -5,6 +5,7 @@ import { currentCompetitionYear } from "@shared/common/competition-year.mjs";
 import {
   fetchEntries,
   fetchAllInspections,
+  fetchInspectionSettings,
   fetchInspectionQueue,
   fetchInspectionSummary,
   sendLastCall,
@@ -53,6 +54,7 @@ const penaltiesLoading = ref(false);
 const pendingPenaltyKey = ref("");
 const pendingPenaltyAction = ref("");
 const pendingBoothTimerKey = ref("");
+const cancelling = ref(false);
 const pendingLastCallKeys = ref(new Set());
 const penaltyClock = ref(Date.now());
 const penaltyButton = ref(null);
@@ -68,10 +70,6 @@ const currentTabName = computed(() => {
   const item = activeInspections.value.find((i) => i.type === currentTab.value);
   return item ? item.name : "";
 });
-
-const currentCancelPenalty = computed(() => (
-  inspections.value.find((item) => item.type === currentTab.value)?.cancel_penalty ?? 10
-));
 
 const currentBooths = computed(() => {
   if (!currentTab.value || !allBooths.value[currentTab.value]) return [];
@@ -294,14 +292,20 @@ function syncElapsedTimers() {
 }
 
 async function cancelEntry(num) {
-  if (!confirm(`엔트리 ${num}번을 취소하시겠습니까?\n${currentCancelPenalty.value}분간 페널티가 적용됩니다.`)) return;
-
+  if (cancelling.value) return;
+  const type = currentTab.value;
+  cancelling.value = true;
   try {
-    await cancelFromQueue(currentTab.value, num);
-    warning(`엔트리 ${num}번 취소 (${currentCancelPenalty.value}분 페널티)`);
-    await refreshQueue(currentTab.value);
+    const { cancelPenalty } = await fetchInspectionSettings(type);
+    if (type !== currentTab.value) return;
+    if (!confirm(`엔트리 ${num}번을 취소하시겠습니까?\n${cancelPenalty}분간 페널티가 적용됩니다.`)) return;
+    const applied = await cancelFromQueue(type, num);
+    warning(`엔트리 ${num}번 취소 (${applied.cancelPenalty}분 페널티)`);
+    if (type === currentTab.value) await refreshQueue(type);
   } catch (e) {
     error(e.message);
+  } finally {
+    cancelling.value = false;
   }
 }
 
@@ -669,7 +673,7 @@ function goToInspection(num) {
                     type="button"
                     :aria-label="`${item.num}번 대기 취소`"
                     title="취소"
-                    :disabled="isLastCallPending(item.num)"
+                    :disabled="cancelling || isLastCallPending(item.num)"
                     @click="cancelEntry(item.num)"
                   >
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16" aria-hidden="true">

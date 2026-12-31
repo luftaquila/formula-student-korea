@@ -377,7 +377,13 @@ test.describe("Queue booth management", () => {
     await expect.poll(() => boothCard.locator(".booth-elapsed").textContent()).not.toBe(frozenElapsed);
   });
 
-  test("cancel queued team via admin UI", async ({ page }) => {
+  test("cancels using the current penalty even when the initial inspection list is stale", async ({ page }) => {
+    await page.route("**/competition/api/v1/queue/admin/all", async (route) => {
+      const response = await route.fetch();
+      const inspections = await response.json();
+      inspections.find((item) => item.type === INSPECTION_TYPE).cancel_penalty = 15;
+      await route.fulfill({ response, json: inspections });
+    });
     // Register entry 20 via API
     await apiRegister(20);
 
@@ -393,13 +399,9 @@ test.describe("Queue booth management", () => {
     // Wait for entry to appear
     await expect(page.locator(".entry-num", { hasText: "20" })).toBeVisible({ timeout: 5000 });
 
-    // Click cancel button (X icon)
-    page.on("dialog", (dialog) => dialog.accept());
     const cancelBtn = page.locator(".queue-item", { hasText: "20" }).locator(".btn-danger");
-    await cancelBtn.click();
-
-    // Should show warning notification for cancel
-    await expect(page.locator("[data-sonner-toast]").first()).toBeVisible({ timeout: 5000 });
+    await clickAndAcceptConfirm(page, cancelBtn, "0분간");
+    await expectNotification(page, "warning", "0분 페널티");
   });
 
   test("stacks queue actions and confirms before sending a last call", async ({ page }) => {

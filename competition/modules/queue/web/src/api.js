@@ -72,10 +72,11 @@ export async function registerToQueue(type, num, phone) {
 }
 
 export async function cancelFromQueue(type, num) {
-  await request(`/api/admin/cancel/${type}`, {
+  const res = await request(`/api/admin/cancel/${type}`, {
     method: "POST",
     body: JSON.stringify({ num }),
   });
+  return res.json();
 }
 
 export async function fetchActivePenalties() {
@@ -218,6 +219,11 @@ export async function getTeamStats(num, params = {}) {
 /* ============================================
    Settings API
    ============================================ */
+export async function fetchInspectionSettings(type) {
+  const res = await request(`/api/admin/settings/${type}`);
+  return res.json();
+}
+
 export async function setInspectionSettings(type, settings) {
   const res = await request(`/api/admin/settings/${type}`, {
     method: "PATCH",
