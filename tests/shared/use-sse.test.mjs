@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createRenderer, h, nextTick, ref } from "vue";
 
-import { createSSEConnection } from "../../shared/browser/useSSE.js";
+import { createServiceSSE, createSSEConnection } from "../../shared/browser/useSSE.js";
 
 function createTestRenderer() {
   return createRenderer({
@@ -23,6 +23,37 @@ function createTestRenderer() {
     setElementText(node, text) { node.text = text; },
     parentNode(node) { return node.parent; },
     nextSibling() { return null; },
+  });
+}
+
+for (const receivedInit of [false, true]) {
+  test(`SSE signals recovery after failure ${receivedInit ? "after" : "before"} the first init`, (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    t.mock.method(Math, "random", () => 0);
+    const previous = globalThis.EventSource;
+    const sources = [];
+    globalThis.EventSource = class extends EventTarget {
+      constructor() { super(); sources.push(this); }
+      set onerror(fn) { this.addEventListener("error", fn); }
+      close() {}
+    };
+    const stream = createServiceSSE("/competition/api/v1/score", "/api/score/events");
+    const app = createTestRenderer().createApp({
+      setup() { stream.useSSE(); return () => h("div"); },
+    });
+    t.after(() => {
+      app.unmount();
+      if (previous === undefined) delete globalThis.EventSource;
+      else globalThis.EventSource = previous;
+    });
+    app.mount({ children: [] });
+    if (receivedInit) sources[0].dispatchEvent(new Event("init"));
+    sources[0].dispatchEvent(new Event("error"));
+    t.mock.timers.tick(1000);
+    sources[1].onopen();
+    assert.equal(stream.reconnected.value, null);
+    sources[1].dispatchEvent(new Event("init"));
+    assert.ok(stream.reconnected.value);
   });
 }
 
