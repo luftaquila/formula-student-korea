@@ -95,6 +95,21 @@ test.describe("Documents admin year-level actions", () => {
     await expectDescendingYearsWithCurrentSelected(sessionYear);
   });
 
+  test("distinguishes a failed status read from an excluded team and retries that session", async ({ page }) => {
+    const status = `**${API}/admin/sessions/${sessionId}/status`;
+    await page.route(status, route => route.fulfill({ status: 503 }), { times: 1 });
+    await page.goto("/documents/admin");
+    const table = page.locator(".main-table:not([data-table-head-copy])");
+    const header = table.locator("th.col-session").filter({ hasText: SESSION_NAME });
+    const index = await header.evaluate(cell => cell.cellIndex);
+    const cell = table.locator("tbody tr").filter({ hasText: "서울대학교" }).first().locator("td").nth(index);
+    await expect(cell).toHaveText("조회 실패");
+    const loaded = page.waitForResponse(status);
+    await header.getByRole("button", { name: "다시 시도" }).click();
+    expect((await loaded).ok()).toBe(true);
+    await expect(cell).toHaveClass(/cell-submitted/);
+  });
+
   test("keeps assignments on the selected year across late and failed roster loads", async ({ page }) => {
     await exposeYears(page, [NEXT_YEAR]);
     const release = Promise.withResolvers();

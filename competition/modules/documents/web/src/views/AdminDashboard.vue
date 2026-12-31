@@ -77,6 +77,18 @@ async function loadYears() {
   }
 }
 
+async function loadSessionStatus(session) {
+  session._loading = true;
+  try {
+    const res = await request(`/api/admin/sessions/${session.id}/status`);
+    session._status = (await res.json()).status;
+  } catch {
+    session._status = null;
+  } finally {
+    session._loading = false;
+  }
+}
+
 let loadSeq = 0;
 async function loadData() {
   const year = selectedYear.value;
@@ -94,12 +106,7 @@ async function loadData() {
       request("/api/admin/students").then(res => res.json()),
     ]);
     if (!isCurrent()) return;
-    await Promise.all(sessionData.map(async (s) => {
-      try {
-        const res = await request(`/api/admin/sessions/${s.id}/status`);
-        s._status = (await res.json()).status;
-      } catch { s._status = []; }
-    }));
+    await Promise.all(sessionData.map(loadSessionStatus));
     if (!isCurrent()) return;
     sessions.value = sessionData;
     entries.value = entryData;
@@ -375,6 +382,9 @@ onUnmounted(() => {
                   <th v-if="showAccount" class="col-account">계정</th>
                   <th v-for="s in sessions" :key="s.id" class="col-session">
                     <router-link :to="'/admin/session/' + s.id" class="session-link">{{ s.name }}</router-link>
+                    <button v-if="!s._status" class="btn btn-ghost btn-sm status-retry" :disabled="s._loading" @click="loadSessionStatus(s)">
+                      {{ s._loading ? "조회 중" : "다시 시도" }}
+                    </button>
                     <span class="session-date date-time-lines">
                       <span>{{ formatDateLines(s.end_at).date }}</span>
                       <span v-if="formatDateLines(s.end_at).time">{{ formatDateLines(s.end_at).time }}</span>
@@ -433,10 +443,11 @@ onUnmounted(() => {
                     v-for="s in sessions"
                     :key="s.id"
                     class="col-session"
-                    :class="[isTargetTeam(s, e.num) ? ['cell-clickable', submissionCellClass(s, getSubmissionForTeam(s, e.num))] : 'cell-not-target']"
+                    :class="s._status && (isTargetTeam(s, e.num) ? ['cell-clickable', submissionCellClass(s, getSubmissionForTeam(s, e.num))] : 'cell-not-target')"
                     @click="isTargetTeam(s, e.num) && $router.push('/admin/session/' + s.id)"
                   >
-                    <template v-if="!isTargetTeam(s, e.num)">
+                    <span v-if="!s._status" class="cell-empty">{{ s._loading ? "조회 중" : "조회 실패" }}</span>
+                    <template v-else-if="!isTargetTeam(s, e.num)">
                       <span class="cell-empty"></span>
                     </template>
                     <template v-else-if="getSubmissionForTeam(s, e.num)">
