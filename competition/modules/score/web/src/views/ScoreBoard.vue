@@ -363,30 +363,25 @@ function formatTime(time) {
 // 저장 전에 되돌아갔다. blur 시점엔 변경이 없어(`handleManualSave`의 `numValue === oldValue`)
 // 저장 요청조차 나가지 않는다 — 실패도 에러도 아니라 입력이 조용히 사라진다.
 // EnduranceInput.vue가 같은 이유로 같은 방식을 쓴다.
-const editingManualCell = ref(null); // { num, type }
-const editingManualValue = ref(null);
+const editingManualCell = ref(null); // { num, type, raw }
 
 function isEditingManual(num, type) {
   return editingManualCell.value?.num === num && editingManualCell.value?.type === type;
 }
 
 function manualDisplayValue(num, type, stored) {
-  return isEditingManual(num, type) && editingManualValue.value !== null ? editingManualValue.value : stored;
+  return isEditingManual(num, type) ? editingManualCell.value.raw : stored;
 }
 
-function handleManualFocus(num, type, event) {
-  editingManualCell.value = { num, type };
-  editingManualValue.value = event.target.value;
-}
-
+// 포커스만 받은 칸은 다른 담당자의 실시간 변경을 그대로 표시한다.
 function handleManualInput(num, type, event) {
-  if (isEditingManual(num, type)) editingManualValue.value = event.target.value;
+  editingManualCell.value = { num, type, raw: event.target.value };
 }
 
-async function handleManualBlur(num, type, event) {
-  const raw = event.target.value;
+async function handleManualBlur(num, type) {
+  if (!isEditingManual(num, type)) return;
+  const { raw } = editingManualCell.value;
   editingManualCell.value = null;
-  editingManualValue.value = null;
   await handleManualSave(num, type, raw);
 }
 
@@ -417,9 +412,9 @@ function isReportOverMax(teamNum) {
 }
 
 // 페널티 설정 저장
-async function handlePenaltySave(eventType, field, value) {
-  editingSettingCell.value = null;
-  editingSettingValue.value = null;
+async function handlePenaltySave(eventType, field) {
+  const value = finishSettingEdit();
+  if (value === null) return;
   const numValue = value === "" ? 0 : Number(value);
   if (isNaN(numValue) || numValue < 0) return;
 
@@ -458,14 +453,22 @@ function handleSettingInput(key, event) {
   if (editingSettingCell.value === key) editingSettingValue.value = event.target.value;
 }
 
-function startSettingEdit(key, stored) {
+function startSettingEdit(key) {
   if (isReadOnly.value) return;
   // 이 핸들러는 <td>에 걸려 있고 열린 <input>이 그 안에 있다. 편집 중에 입력칸을 다시
   // 클릭하면(캐럿 이동) 클릭이 <td>로 버블링되므로, 여기서 무조건 버퍼를 다시 심으면
   // 타이핑하던 값이 저장된 값으로 되돌아간다. 이미 편집 중인 칸이면 아무것도 하지 않는다.
   if (editingSettingCell.value === key) return;
   editingSettingCell.value = key;
-  editingSettingValue.value = stored == null ? "" : String(stored);
+  editingSettingValue.value = null;
+}
+
+function finishSettingEdit() {
+  // null은 입력 없음, 빈 문자열은 운영자가 직접 지운 값이다.
+  const value = editingSettingValue.value;
+  editingSettingCell.value = null;
+  editingSettingValue.value = null;
+  return value;
 }
 
 function settingInputRef(el) {
@@ -473,9 +476,9 @@ function settingInputRef(el) {
 }
 
 // 점수 설정 저장
-async function handleSettingSave(eventType, key, value) {
-  editingSettingCell.value = null;
-  editingSettingValue.value = null;
+async function handleSettingSave(eventType, key) {
+  const value = finishSettingEdit();
+  if (value === null) return;
   const numValue = value === "" ? null : Number(value);
   if (numValue !== null && isNaN(numValue)) return;
 
@@ -1050,9 +1053,8 @@ async function exportXlsx() {
                       :max="getSetting('보고서', 'total') ?? undefined"
                       :value="manualDisplayValue(entry.num, 'report', getManualScore(entry.num, 'report'))"
                       :disabled="isReadOnly"
-                      @focus="handleManualFocus(entry.num, 'report', $event)"
                       @input="handleManualInput(entry.num, 'report', $event)"
-                      @blur="handleManualBlur(entry.num, 'report', $event)"
+                      @blur="handleManualBlur(entry.num, 'report')"
                       @keyup.enter="$event.target.blur()"
                       placeholder="-"
                     />
@@ -1076,9 +1078,8 @@ async function exportXlsx() {
                       type="number"
                       :value="manualDisplayValue(entry.num, 'bonus', getManualScore(entry.num, 'bonus'))"
                       :disabled="isReadOnly"
-                      @focus="handleManualFocus(entry.num, 'bonus', $event)"
                       @input="handleManualInput(entry.num, 'bonus', $event)"
-                      @blur="handleManualBlur(entry.num, 'bonus', $event)"
+                      @blur="handleManualBlur(entry.num, 'bonus')"
                       @keyup.enter="$event.target.blur()"
                       placeholder="-"
                     />
@@ -1089,9 +1090,8 @@ async function exportXlsx() {
                       type="number"
                       :value="manualDisplayValue(entry.num, 'deduction', getManualScore(entry.num, 'deduction'))"
                       :disabled="isReadOnly"
-                      @focus="handleManualFocus(entry.num, 'deduction', $event)"
                       @input="handleManualInput(entry.num, 'deduction', $event)"
-                      @blur="handleManualBlur(entry.num, 'deduction', $event)"
+                      @blur="handleManualBlur(entry.num, 'deduction')"
                       @keyup.enter="$event.target.blur()"
                       placeholder="-"
                     />
@@ -1175,7 +1175,7 @@ async function exportXlsx() {
                 <tr v-for="{ field, label } in [{ field: 'cone_penalty', label: '콘터치' }, { field: 'oc_penalty', label: '코스이탈' }, { field: 'start_delay', label: '출발지연' }]" :key="field">
                   <td class="col-setting-label">{{ label }}</td>
                   <template v-for="evtType in [...dynamicEvents.map(e => e.type), '내구']" :key="'p-'+field+'-'+evtType">
-                    <td v-if="field !== 'start_delay' || evtType === '내구'" class="col-setting-value setting-cell" @click="startSettingEdit('p:'+field+':'+evtType, getPenalty(evtType, field))">
+                    <td v-if="field !== 'start_delay' || evtType === '내구'" class="col-setting-value setting-cell" @click="startSettingEdit('p:'+field+':'+evtType)">
                       <input
                         v-if="editingSettingCell === 'p:'+field+':'+evtType"
                         :ref="settingInputRef"
@@ -1185,7 +1185,7 @@ async function exportXlsx() {
                         min="0"
                         :value="settingDisplayValue('p:'+field+':'+evtType, getPenalty(evtType, field))"
                         @input="handleSettingInput('p:'+field+':'+evtType, $event)"
-                        @blur="handlePenaltySave(evtType, field, $event.target.value)"
+                        @blur="handlePenaltySave(evtType, field)"
                         @keyup.enter="$event.target.blur()"
                       />
                       <span v-else class="setting-text">{{ getPenalty(evtType, field) || 0 }}</span>
@@ -1215,7 +1215,7 @@ async function exportXlsx() {
                     <td
                       v-if="key === 'total' || !['보고서', '에너지'].includes(evtType)"
                       class="col-setting-value setting-cell"
-                      @click="startSettingEdit('s:'+key+':'+evtType, getSetting(evtType, key))"
+                      @click="startSettingEdit('s:'+key+':'+evtType)"
                     >
                       <input
                         v-if="editingSettingCell === 's:'+key+':'+evtType"
@@ -1226,7 +1226,7 @@ async function exportXlsx() {
                         min="0"
                         :value="settingDisplayValue('s:'+key+':'+evtType, getSetting(evtType, key))"
                         @input="handleSettingInput('s:'+key+':'+evtType, $event)"
-                        @blur="handleSettingSave(evtType, key, $event.target.value)"
+                        @blur="handleSettingSave(evtType, key)"
                         @keyup.enter="$event.target.blur()"
                       />
                       <span v-else class="setting-text">{{ getSetting(evtType, key) ?? '-' }}</span>

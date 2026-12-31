@@ -58,16 +58,20 @@ test.describe("Score dashboard real-time sync via SSE", () => {
     const currentVal = await reportInput1.inputValue();
     const newValue = Number(currentVal) === 75 ? "80" : "75";
 
+    // Leave the second operator focused on the cell without typing.
+    const table2 = scoreTable(page2);
+    const row2 = table2.locator("tbody tr.team-row").filter({ hasText: "부산대학교" });
+    const reportInput2 = row2.locator("input.manual-input").nth(0);
+    await reportInput2.click();
+
     const savePromise = page1.waitForResponse((res) => res.url().includes("/competition/api/v1/score/score/manual") && res.status() === 200);
     await reportInput1.click();
     await reportInput1.fill(newValue);
     await reportInput1.blur();
     await savePromise;
 
-    // Verify context 2 receives the update via SSE
-    const table2 = scoreTable(page2);
-    const row2 = table2.locator("tbody tr.team-row").filter({ hasText: "부산대학교" });
-    const reportInput2 = row2.locator("input.manual-input").nth(0);
+    await expect(reportInput2).toHaveValue(String(newValue));
+    await reportInput2.blur();
     await expect(reportInput2).toHaveValue(newValue, { timeout: 10000 });
 
     // Cleanup: reset to empty
@@ -121,17 +125,21 @@ test.describe("Score dashboard real-time sync via SSE", () => {
       const input1 = skidpadConeCell1.locator("input.setting-input");
       await expect(input1).toBeVisible({ timeout: 3000 });
 
-      const penaltySavePromise = page1.waitForResponse((res) => res.url().includes("/competition/api/v1/score/score/penalty") && res.status() === 200);
-      await input1.fill(String(newValue));
-      await input1.blur();
-      await penaltySavePromise;
-
-      // Verify context 2 receives the penalty update via SSE
+      // Leave the second operator focused on the cell without typing.
       const bottomRow2 = page2.locator(".bottom-row");
       await expect(bottomRow2).toBeVisible({ timeout: 5000 });
       const penaltyTable2 = page2.locator(".setting-card").first().locator("table.setting-table");
       const coneRow2 = penaltyTable2.locator("tr").filter({ hasText: "콘터치" });
       const skidpadConeCell2 = coneRow2.locator("td").nth(skidpadColumnIndex);
+      await skidpadConeCell2.click();
+
+      const penaltySavePromise = page1.waitForResponse((res) => res.url().includes("/competition/api/v1/score/score/penalty") && res.status() === 200);
+      await input1.fill(String(newValue));
+      await input1.blur();
+      await penaltySavePromise;
+
+      await expect(skidpadConeCell2.locator("input.setting-input")).toHaveValue(String(newValue));
+      await skidpadConeCell2.locator("input.setting-input").blur();
       await expect(skidpadConeCell2.locator(".setting-text")).toHaveText(String(newValue), { timeout: 10000 });
     } finally {
       try {
@@ -193,17 +201,21 @@ test.describe("Score dashboard real-time sync via SSE", () => {
     const input1 = energyTotalCell1.locator("input.setting-input");
     await expect(input1).toBeVisible({ timeout: 3000 });
 
-    const settingSavePromise = page1.waitForResponse((res) => res.url().includes("/competition/api/v1/score/score/setting") && res.status() === 200);
-    await input1.fill(String(newValue));
-    await input1.blur();
-    await settingSavePromise;
-
-    // Verify context 2 receives the setting update via SSE
+    // Leave the second operator focused on the cell without typing.
     const bottomRow2 = page2.locator(".bottom-row");
     await expect(bottomRow2).toBeVisible({ timeout: 5000 });
     const scoreTable2 = page2.locator(".setting-card").nth(1).locator("table.setting-table");
     const totalRow2 = scoreTable2.locator("tr").filter({ hasText: "총점" });
     const energyTotalCell2 = totalRow2.locator("td").nth(energyColumnIndex);
+    await energyTotalCell2.click();
+
+    const settingSavePromise = page1.waitForResponse((res) => res.url().includes("/competition/api/v1/score/score/setting") && res.status() === 200);
+    await input1.fill(String(newValue));
+    await input1.blur();
+    await settingSavePromise;
+
+    await expect(energyTotalCell2.locator("input.setting-input")).toHaveValue(String(newValue));
+    await energyTotalCell2.locator("input.setting-input").blur();
     await expect(energyTotalCell2.locator(".setting-text")).toHaveText(String(newValue), { timeout: 10000 });
 
     // Cleanup: reset to empty
