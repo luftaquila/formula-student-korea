@@ -57,6 +57,7 @@ const penaltyClock = ref(Date.now());
 const penaltyButton = ref(null);
 const penaltyCloseButton = ref(null);
 let penaltyClockTimer;
+let queueFetchSequence = 0;
 let penaltyFetchSequence = 0;
 const { elapsedTimes, syncTimers, clearAllTimers } = useBoothTimers();
 
@@ -116,6 +117,7 @@ watch(lastEntriesUpdate, async () => {
 });
 
 watch(reconnected, () => {
+  refreshQueue(currentTab.value);
   if (penaltyModalOpen.value) refreshPenaltyList();
   requestInspectionSummary();
 });
@@ -192,10 +194,12 @@ onUnmounted(() => {
 
 async function refreshQueue(type) {
   if (!type) return;
+  const sequence = ++queueFetchSequence;
   try {
-    currentQueue.value = await fetchInspectionQueue(type);
+    const queue = await fetchInspectionQueue(type);
+    if (sequence === queueFetchSequence) currentQueue.value = queue;
   } catch (e) {
-    error("대기열을 가져올 수 없습니다.");
+    if (sequence === queueFetchSequence) error("대기열을 가져올 수 없습니다.");
   }
 }
 

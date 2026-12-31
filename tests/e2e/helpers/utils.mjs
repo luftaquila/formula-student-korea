@@ -53,12 +53,12 @@ export async function sseEventCount(page, eventName) {
   return page.evaluate((name) => window.__e2eSSEEventCounts?.[name] ?? 0, eventName);
 }
 
-export async function forceSSEReconnect(page) {
-  await page.evaluate(() => {
-    const source = window.__e2eEventSources?.at(-1);
+export async function forceSSEReconnect(page, path) {
+  await page.evaluate((path) => {
+    const source = window.__e2eEventSources?.findLast((s) => !path || new URL(s.url).pathname === path);
     if (!source) throw new Error("No active EventSource to disconnect");
     source.dispatchEvent(new Event("error"));
-  });
+  }, path);
 }
 
 export async function expectSSEEventAfter(page, eventName, action) {
