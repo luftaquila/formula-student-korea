@@ -224,7 +224,7 @@ async function handleReset() {
 
 // 무선: 선택(팀·이벤트명)을 세션에 공유(컨트롤러만). 타이핑 폭주 방지 위해 디바운스.
 let selectTimer = null;
-watch([eventName, selectedTeam], () => {
+watch([eventName, selectedTeam, () => props.config.mode], () => {
   if (!props.wireless) {
     endRun();
     clearMeasurement();
